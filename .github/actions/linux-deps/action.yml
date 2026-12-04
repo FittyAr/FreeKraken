@@ -1,0 +1,11 @@
+name: Dependencias de sistema (Linux)
+description: Paquetes necesarios para compilar GPUI en Ubuntu.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
+          libx11-xcb-dev libxcb1-dev libssl-dev libzstd-dev libvulkan1 git

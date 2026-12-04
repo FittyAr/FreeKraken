@@ -1,0 +1,30 @@
+[package]
+name = "freekraken"
+description = "FreeKraken: cliente Git de escritorio libre."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "freekraken"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+freekraken-db.workspace = true
+freekraken-i18n.workspace = true
+freekraken-settings.workspace = true
+freekraken-telemetry.workspace = true
+freekraken-ui.workspace = true
+freekraken-workspace.workspace = true
+gpui-kit.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

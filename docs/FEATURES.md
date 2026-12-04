@@ -1,0 +1,345 @@
+# FreeKraken — Catálogo funcional
+
+Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoja de ruta](PLAN.md#12-hoja-de-ruta) (0–5, `+` = posterior a 1.0). Todas las funciones son gratuitas.
+
+---
+
+## 1. Repositorios
+
+| ID | Función | F |
+|---|---|---|
+| REPO-01 | Abrir un repo local con el diálogo del SO (Ctrl+O) o arrastrando una carpeta a la ventana | 1 |
+| REPO-02 | Si la carpeta no es un repo, ofrecer «Inicializar aquí». Validar `safe.directory` y ofrecer agregarla | 1 |
+| REPO-03 | Gestor de repos: recientes, favoritos, grupos (orden, color, ocultar) y búsqueda fuzzy | 1 |
+| REPO-04 | Indicadores por repo en el gestor: cambios sin commitear y ahead/behind (refresco en segundo plano) | 2 |
+| REPO-05 | Alias (nombre visible) por repo y por pestaña | 1 |
+| REPO-06 | Quitar repo de la lista, con opción de mover la carpeta a la papelera (con confirmación configurable) | 1 |
+| REPO-07 | Repo faltante: localizar, volver a clonar o quitar (y recuperar worktrees movidos) | 1 |
+| REPO-08 | Crear repo nuevo: nombre, descripción, ruta, README, plantilla .gitignore, licencia, .gitattributes, rama por defecto, LFS opcional | 2 |
+| REPO-09 | Clonar por URL u `owner/name`: ruta destino (recuerda la última), `--recursive`, protocolos inseguros bloqueados | 2 |
+| REPO-10 | Opciones de clonado: shallow (rama, profundidad, desde fecha), blobless, sparse checkout, flags personalizados | 3 |
+| REPO-11 | Clonar desde la lista de repos de una cuenta conectada (agrupados por propietario, archivados marcados) | 4 |
+| REPO-12 | Publicar un repo local en un proveedor (cuenta, organización, nombre, descripción, privado) | 4 |
+| REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, comportamiento de fork | 2 |
+| REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa | 5 |
+| REPO-15 | Mantenimiento del repo (`git maintenance run`, gc) | 5 |
+| REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa | 2 |
+| REPO-17 | Soporte de repos en WSL (Windows) | 5 |
+| REPO-18 | Soporte de repos shallow y de sparse checkout (activar, editar rutas, reaplicar, desactivar) | 3 |
+
+## 2. Pestañas y ventana
+
+| ID | Función | F |
+|---|---|---|
+| TAB-01 | Una pestaña por repo: nueva (Ctrl+T), cerrar (Ctrl+W, clic central), ir a la 1–9, ciclar con Ctrl+Tab | 1 |
+| TAB-02 | Reordenar arrastrando; tooltip con la ruta; menú: alias, cerrar, cerrar otras, abrir en gestor de archivos | 1 |
+| TAB-03 | Página de nueva pestaña: recientes, favoritos, buscar, abrir, clonar e inicializar | 1 |
+| TAB-04 | Restaurar pestañas al arrancar, por perfil | 1 |
+| TAB-05 | Grupos de pestañas de worktrees del mismo repo (borde común; se mueven y cierran juntas; desactivable) | 3 |
+| TAB-06 | Pestaña Launchpad fija a la izquierda | 4 |
+| TAB-07 | Barra de título propia con menú de la app en Windows y Linux; menú nativo en macOS | 0 |
+| TAB-08 | Zoom de 80 % a 300 % y pantalla completa | 0 |
+| TAB-09 | Instancia única: abrir una ruta o URL reenvía a la ventana existente | 5 |
+
+## 3. Grafo de commits
+
+| ID | Función | F |
+|---|---|---|
+| GRAPH-01 | Una fila por commit, el más nuevo arriba; carriles de color (paleta de 10 colores estables por carril); curvas en merges y forks | 1 |
+| GRAPH-02 | Nodos con el avatar del autor (proveedor, Gravatar o iniciales, configurable); merges como punto pequeño | 1 |
+| GRAPH-03 | Columnas: Ramas/Tags, Grafo, Mensaje (por defecto); Autor, Fecha, SHA (opcionales). Reordenar, redimensionar y ocultar; guardado por repo | 1 |
+| GRAPH-04 | Etiquetas de refs con el color del carril: icono local o de proveedor remoto; local y remoto en una sola etiqueta si apuntan al mismo commit; marca en HEAD; «+N» al hover | 1 |
+| GRAPH-05 | Nodo **WIP** arriba, unido a HEAD con línea punteada, con conteo de cambios; nombre de stash editable en la fila | 1 |
+| GRAPH-06 | Nodos de stash enganchados a su commit base | 1 |
+| GRAPH-07 | Filas WIP para otros worktrees con cambios (doble clic abre el worktree) | 3 |
+| GRAPH-08 | Fila de conflicto durante un merge o rebase | 3 |
+| GRAPH-09 | **Ghost labels**: al seleccionar o pasar el cursor sobre un commit, muestra traslúcida la rama más cercana; doble clic hace checkout | 1 |
+| GRAPH-10 | Resaltar los commits de una rama al pasar el cursor sobre ella; atenuar el resto (desactivable) | 1 |
+| GRAPH-11 | **Ocultar / Solo** ramas, remotos, tags y stashes (solo afecta a la vista) | 1 |
+| GRAPH-12 | **Fijar rama a la izquierda** (carril 0) y saltar a la rama fijada | 1 |
+| GRAPH-13 | Visibilidad inteligente: solo la rama actual, su rama objetivo y sus upstreams | 3 |
+| GRAPH-14 | Carga perezosa: N commits iniciales (por defecto 2 000, mínimo 500) y «mostrar todos» | 1 |
+| GRAPH-15 | Búsqueda (Ctrl+F) por mensaje, SHA y autor, con resaltado; Enter va a la siguiente coincidencia y Esc limpia | 1 |
+| GRAPH-16 | Filtro de autor (persona o grupo de emails) | 1 |
+| GRAPH-17 | Multiselección: dos commits → diff entre ellos; rango → diff combinado de N commits; WIP + commit → diff contra el árbol de trabajo | 1 |
+| GRAPH-18 | Indicadores de commits y tags sin publicar | 2 |
+| GRAPH-19 | Insignia de firma (verificada, no verificada, desconocida) con detalle al hover | 3 |
+| GRAPH-20 | Atribución de co-autores y bots en el nodo y el detalle | 2 |
+| GRAPH-21 | Minimapa del grafo y operadores de búsqueda (`author:`, `message:`, `file:`, `after:`, `before:`, `is:merge`, `@me`) | + |
+| GRAPH-22 | Ocultar notes, prefetch refs y refs ambiguas del grafo | 1 |
+
+## 4. Panel izquierdo
+
+| ID | Función | F |
+|---|---|---|
+| LEFT-01 | Secciones plegables con contador y «+» al hover: Local, Remoto, Worktrees, Pull Requests, Issues, Tags, Stashes, Submódulos, Gitflow | 1 (PR/Issues en 4) |
+| LEFT-02 | Filtro del panel (Ctrl+Alt+F); `origin/` filtra por remoto | 1 |
+| LEFT-03 | Ramas agrupadas en carpetas por prefijo `/`; ahead/behind respecto al upstream; marca en la rama actual | 1 |
+| LEFT-04 | Remotos con icono del proveedor; «+» añade un remoto (URL o elegir de la lista de forks) | 2 |
+| LEFT-05 | Iconos de ocultar y solo por elemento; ocultar o mostrar todo por sección | 1 |
+| LEFT-06 | Mostrar u ocultar secciones (clic derecho en un encabezado); doble clic maximiza una sección; redimensionar | 1 |
+| LEFT-07 | Multiselección (Shift / Ctrl) para acciones masivas, por ejemplo borrar ramas | 2 |
+| LEFT-08 | Doble clic en una rama hace checkout; en un tag, salta a su commit | 1/2 |
+| LEFT-09 | Tooltips: PR asociado, revisores, estado de CI, anotación del tag, ruta del worktree | 1/4 |
+| LEFT-10 | Panel plegable (Ctrl+J) | 1 |
+
+## 5. Cambios, staging y commit
+
+| ID | Función | F |
+|---|---|---|
+| STAGE-01 | Listas de archivos sin stagear y stageados, con icono de estado (modificado, nuevo, borrado, renombrado, conflicto), etiqueta LFS y submódulos | 2 |
+| STAGE-02 | Vista por ruta o por árbol; «ver todos los archivos» con filtro | 2 |
+| STAGE-03 | Stagear o quitar del stage por archivo (hover, tecla S/U), todo (Ctrl+Shift+S / Ctrl+Shift+U) o por selección múltiple | 2 |
+| STAGE-04 | Stagear, quitar del stage o descartar por **hunk** y por **línea** (clic, arrastrar rango, asa de hunk en el margen) | 2 |
+| STAGE-05 | Descartar archivo, selección o todo: los archivos se mueven a la papelera del SO (recuperable), con confirmación configurable | 2 |
+| STAGE-06 | Ignorar archivo, extensión o carpeta (se escribe en .gitignore); «ignorar y dejar de seguir» | 2 |
+| STAGE-07 | Filtro de cambios (texto + incluidos, excluidos, nuevos, modificados, borrados) y confirmación al commitear archivos ocultos por el filtro | 2 |
+| STAGE-08 | Aviso de archivos grandes (> 100 MiB) con sugerencia de LFS | 2 |
+| STAGE-09 | Aviso de finales de línea (CRLF/autocrlf) y de cambios solo de espacios | 2 |
+| STAGE-10 | Vista sin cambios con acciones sugeridas: abrir en editor o gestor de archivos, publicar rama, crear PR, ver stash | 2 |
+| COMMIT-01 | Mensaje con resumen y descripción, contador de longitud y aviso configurable | 2 |
+| COMMIT-02 | Autocompletado: `@` usuarios, `#` issues/PRs, `:` emoji | 2/4 |
+| COMMIT-03 | Co-autores con avatares (trailers `Co-authored-by`); diálogo de autores desconocidos | 2 |
+| COMMIT-04 | Opciones: amend, push tras el commit (recordado por repo), saltar hooks (`--no-verify`), signoff, commit vacío, corrector ortográfico | 2 |
+| COMMIT-05 | Plantilla de mensaje de commit por repo | 2 |
+| COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge») | 2 |
+| COMMIT-07 | Editar el mensaje de HEAD en el panel de detalle (amend de solo mensaje) | 2 |
+| COMMIT-08 | Deshacer el último commit (soft reset; el mensaje vuelve al cuadro) | 2 |
+| COMMIT-09 | Avisos: rama protegida, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta | 4 |
+| COMMIT-10 | Identidad: config global o local, o una identidad por cuenta gestionada por la app (exportable con `includeIf`) | 2/4 |
+| COMMIT-11 | Borradores de mensaje persistidos por repo y rama | 2 |
+| COMMIT-12 | Advertir al commitear archivos que aún tienen marcadores de conflicto | 3 |
+| COMMIT-13 | Restaurar uno o varios archivos desde cualquier commit al árbol de trabajo | 3 |
+
+## 6. Detalle de commit, diff, historial y blame
+
+| ID | Función | F |
+|---|---|---|
+| DIFF-01 | Panel de detalle: SHA copiable, padres, autor y committer con avatar, fechas, co-autores, mensaje completo expandible, +/− por archivo, insignia de firma, PR mergeado | 1 |
+| DIFF-02 | Modos **Hunk / Inline / Split**; vista de diff o de archivo completo | 1 |
+| DIFF-03 | Resaltado de sintaxis (tree-sitter) y resaltado intra-línea a nivel de palabra | 1 |
+| DIFF-04 | Ocultar cambios de espacios (desactiva el staging parcial mientras está activo) | 1 |
+| DIFF-05 | Expandir contexto por hunk (arriba y abajo) o el archivo completo | 1 |
+| DIFF-06 | Ajuste de línea, números de línea, tamaño de tabulación, minimapa del archivo, cambio anterior/siguiente | 1 |
+| DIFF-07 | Buscar en el diff (Ctrl+F) | 1 |
+| DIFF-08 | Diff de imágenes: lado a lado, deslizar, piel de cebolla y diferencia (png, jpg, gif, webp, bmp, ico, avif, svg rasterizado) | 1 |
+| DIFF-09 | Archivos binarios: «abrir con el programa predeterminado»; info del puntero LFS (OID, tamaño) | 1 |
+| DIFF-10 | Diffs enormes: límite suave con «mostrar de todos modos» y límite duro | 1 |
+| DIFF-11 | Diff de submódulo: SHA anterior → nuevo, estado sucio, «abrir repo» | 1 |
+| DIFF-12 | Revertir un hunk de un commit ya hecho | 3 |
+| DIFF-13 | Menú contextual del diff: copiar, seleccionar todo, stagear, quitar del stage o descartar líneas, expandir | 2 |
+| DIFF-14 | Abrir en la herramienta de diff externa (Ctrl+D) | 3 |
+| HIST-01 | Historial de un archivo (sigue renombres): lista de commits con diff o archivo completo | 1 |
+| HIST-02 | Blame: anotación por línea o bloque, color por autor, clic para ir al commit | 1 |
+| HIST-03 | Buscador fuzzy de archivos para historial o blame (Ctrl+Shift+H) | 1 |
+| HIST-04 | Comparar con una rama: listas «detrás» y «adelante», con predicción de conflictos y llamada a mergear | 3 |
+
+## 7. Ramas
+
+| ID | Función | F |
+|---|---|---|
+| BR-01 | Crear rama desde HEAD, otra rama, un commit, un tag o un issue (Ctrl+B); nombre inline o en diálogo; sanitizado y validación con las reglas del repo | 2 |
+| BR-02 | Checkout (doble clic o menú); si hay cambios: preguntar, llevarlos a la rama nueva, o hacer stash en la rama actual (configurable) | 2 |
+| BR-03 | Diálogo «tus cambios locales se sobrescribirían» con stash o descartar | 2 |
+| BR-04 | Checkout de una rama remota: crea una local con seguimiento y hace fast-forward automático | 2 |
+| BR-05 | Renombrar (aviso si ya está publicada), borrar local, remota o ambas, borrar en masa; diálogo especial si tiene un PR abierto | 2 |
+| BR-06 | Establecer o cambiar el upstream | 2 |
+| BR-07 | Fast-forward de otra rama sin hacer checkout | 2 |
+| BR-08 | Fast-forward automático tras el fetch de las ramas locales que siguen a su upstream | 2 |
+| BR-09 | Poda automática (opt-in) de ramas mergeadas con upstream eliminado | 4 |
+| BR-10 | Checkout de un commit (HEAD separado) con confirmación y banner de estado | 2 |
+| BR-11 | Selector rápido de ramas (fuzzy) en el breadcrumb de la barra de herramientas | 1 |
+| BR-12 | Progreso de checkout en repos grandes | 2 |
+
+## 8. Merge, rebase y reescritura de historia
+
+| ID | Función | F |
+|---|---|---|
+| OP-01 | Mergear una rama en la actual (Ctrl+Shift+M), con indicador limpio/conflictos/calculando por rama (`merge-tree`) | 3 |
+| OP-02 | Squash-merge en la rama actual | 3 |
+| OP-03 | Actualizar desde la rama por defecto (o upstream si es fork) | 3 |
+| OP-04 | Rebase de la rama actual sobre otra (Ctrl+Shift+E), con vista previa de N commits y aviso de force-push | 3 |
+| OP-05 | Rebase sobre un commit; «rebasear N commits seleccionados sobre <rama>» | 3 |
+| OP-06 | **Rebase interactivo visual**: pick, reword, squash, fixup, drop, edit; reordenar arrastrando; teclas P, R, S, F, D, E; restablecer, cancelar, iniciar | 3 |
+| OP-07 | Cherry-pick de un commit, varios (con la misma UI que el rebase interactivo), de merges (`-m 1`), hacia otra rama o hacia una rama nueva | 3 |
+| OP-08 | Revert de un commit (también de merges) | 3 |
+| OP-09 | Reset de la rama a un commit: soft, mixed o hard (con aviso) | 3 |
+| OP-10 | Squash de N commits seleccionados con mensaje editable; reordenar commits arrastrándolos en el grafo | 3 |
+| OP-11 | **Arrastrar y soltar**: rama sobre rama (merge, rebase, rebase interactivo, fast-forward, reset, crear PR); rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | 3 |
+| OP-12 | Banner de operación en curso con continuar, abortar y saltar; banners de éxito con «Deshacer» | 3 |
+| OP-13 | **Deshacer / rehacer** de varios niveles para commit, amend, checkout, reset, merge, rebase, cherry-pick, revert, squash, borrar rama o remoto, y descartar (Ctrl+Z / Ctrl+Y) | 2 |
+| OP-14 | Detección de conflictos con una rama objetivo: indicador en la barra con acción de merge o rebase | 3 |
+| OP-15 | Gitflow: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borrar rama, rebase sobre develop, mensaje del tag) | 3 |
+| OP-16 | Parches: crear desde un commit, varios commits o archivos; aplicar un `.patch` | 3 |
+
+## 9. Conflictos
+
+| ID | Función | F |
+|---|---|---|
+| CONF-01 | Lista de archivos en conflicto en el panel derecho, con estado resuelto o pendiente | 3 |
+| CONF-02 | **Herramienta de 3 paneles**: A (actual) arriba a la izquierda, B (entrante) arriba a la derecha, salida editable abajo; checkbox por hunk y por línea; navegar entre conflictos; buscar; guardar = marcar resuelto y stagear | 3 |
+| CONF-03 | Resolución rápida: tomar actual o tomar entrante, por archivo | 3 |
+| CONF-04 | Conflictos delete/modify: conservar o eliminar | 3 |
+| CONF-05 | Abrir en la herramienta de merge externa o en el editor | 3 |
+| CONF-06 | Mensaje de merge pre-rellenado; banner para reabrir el diálogo de conflictos | 3 |
+| CONF-07 | Detección de marcadores de conflicto (`git diff --check`) | 3 |
+| CONF-08 | Sugerencia de resolución con IA, con explicación por conflicto, nivel de confianza y aceptación por archivo (opcional) | 5 |
+
+## 10. Stash
+
+| ID | Función | F |
+|---|---|---|
+| STASH-01 | Crear stash (con nombre desde el campo WIP), pop, aplicar, borrar, editar el mensaje, ocultar | 2 |
+| STASH-02 | Stash parcial (archivos o hunks seleccionados) y aplicar archivos sueltos de un stash | 2 |
+| STASH-03 | Ver los cambios de un stash (lista de archivos + diff) | 2 |
+| STASH-04 | Stash automático al cambiar de rama (según la estrategia elegida en BR-02), asociado a la rama | 2 |
+| STASH-05 | Mensaje de stash generado con IA (opcional) | 5 |
+
+## 11. Tags
+
+| ID | Función | F |
+|---|---|---|
+| TAG-01 | Crear tag ligero o anotado en un commit; anotar uno existente | 2 |
+| TAG-02 | Push de tags (individual o `--follow-tags`); indicador de tags sin publicar | 2 |
+| TAG-03 | Borrar tag local, remoto o ambos | 2 |
+| TAG-04 | Crear rama desde un tag; merge o rebase desde un tag; anotación al hover | 2/3 |
+| TAG-05 | Sugerencia del siguiente tag a partir del anterior (semver) | 5 |
+
+## 12. Remotos y sincronización
+
+| ID | Función | F |
+|---|---|---|
+| SYNC-01 | Botón dividido de pull: fetch all, pull (ff si es posible), pull (solo ff), pull (rebase), con opción por defecto configurable | 2 |
+| SYNC-02 | Push con `--set-upstream` cuando hace falta; publicar rama | 2 |
+| SYNC-03 | Force push con `--force-with-lease` y confirmación (con «no volver a preguntar») | 2 |
+| SYNC-04 | Push rechazado por commits nuevos en el remoto: diálogo «hacer pull y reintentar» | 2 |
+| SYNC-05 | Barra de progreso ponderada por etapas en fetch, pull, push y clone, con progreso en la barra de tareas o el dock | 2 |
+| SYNC-06 | Auto-fetch configurable (0–60 min) con `--prune`; «último fetch hace X» | 2 |
+| SYNC-07 | Añadir, editar, renombrar y quitar remotos | 2 |
+| SYNC-08 | Fetch con `--recurse-submodules=on-demand` | 3 |
+| SYNC-09 | Rechazo por push protection del proveedor: mostrar las ubicaciones de los secretos, los enlaces de remediación y las opciones de bypass que ofrezca el proveedor | 4 |
+| SYNC-10 | Re-autenticación cuando faltan scopes (por ejemplo, workflows) o SSO/SAML | 4 |
+
+## 13. Autenticación y credenciales
+
+| ID | Función | F |
+|---|---|---|
+| AUTH-01 | Shim askpass y credential helper propios; respuestas desde el llavero o con un diálogo; nunca prompts en operaciones en segundo plano | 2 |
+| AUTH-02 | Credenciales HTTPS genéricas por host (usuario + contraseña o token) guardadas en el llavero; «olvidar todas» | 2 |
+| AUTH-03 | SSH: passphrases de claves (opcionalmente guardadas), hosts desconocidos con huella, uso del ssh-agent del sistema | 2 |
+| AUTH-04 | Gestión de claves SSH: generar ed25519, copiar la clave pública, subirla al proveedor conectado | 4 |
+| AUTH-05 | Certificados autofirmados: confiar por sesión o de forma persistente | 2 |
+| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git | 2 |
+| AUTH-07 | Opción de usar Git Credential Manager | 2 |
+| AUTH-08 | Firma GPG, SSH y X.509: selector de clave, firmar commits y tags por defecto, ruta del programa GPG, allowed-signers, generar clave GPG | 3 |
+
+## 14. Submódulos, worktrees, LFS y hooks
+
+| ID | Función | F |
+|---|---|---|
+| SUB-01 | Lista de submódulos: añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar | 3 |
+| SUB-02 | Submódulos desincronizados: commitear o descartar; opción de mantenerlos siempre actualizados | 3 |
+| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar la rama local o remota) | 3 |
+| WT-02 | Selector de worktrees en la barra; estado WIP y ahead/behind por worktree | 3 |
+| LFS-01 | Detectar LFS, inicializarlo (instalar hooks) y actualizar filtros globales desactualizados | 3 |
+| LFS-02 | Seguir un patrón (menú contextual → .gitattributes); pull y prune; etiqueta LFS en archivos; progreso de LFS | 3 |
+| LFS-03 | Aviso de archivos que deberían estar en LFS | 3 |
+| HOOK-01 | Ejecutar hooks (pre-commit, prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-push) con el entorno del shell de login del usuario (opcionalmente cacheado) | 2 |
+| HOOK-02 | Progreso en vivo del hook con botón de abortar; diálogo de fallo (abortar o ignorar); salida en el Activity Log | 2 |
+| HOOK-03 | `core.hooksPath` o ruta de hooks por repo | 2 |
+
+## 15. Integraciones de hosting
+
+| ID | Función | F |
+|---|---|---|
+| HOST-01 | Proveedores: GitHub (+ Enterprise Server), GitLab (+ self-managed), Bitbucket (Cloud + Data Center), Azure DevOps (+ Server), Forgejo/Gitea | 4 |
+| HOST-02 | Varias cuentas por proveedor; asignación de cuenta por repo; cerrar sesión conservando o borrando asignaciones | 4 |
+| HOST-03 | OAuth device flow o PAT; tokens de vida corta con refresco; diálogos de token inválido o caducado | 4 |
+| HOST-04 | Detectar la versión y capacidades de las instancias self-hosted | 4 |
+| HOST-05 | Avatares del proveedor e iconos de proveedor en remotos y etiquetas | 4 |
+| HOST-06 | «Ver en el proveedor»: repo, rama, commit, archivo, comparar; crear issue en el proveedor | 4 |
+| FORK-01 | Crear fork (también al hacer push sin permisos); añadir el remoto `upstream` automáticamente | 4 |
+| FORK-02 | Comportamiento del fork: contribuir al padre o uso propio (afecta a la base de los PRs, al autocompletado de issues y a «actualizar desde») | 4 |
+| PR-01 | Sección Pull Requests en el panel izquierdo: «mis PRs», «todos», filtros personalizados; iconos de CI y review; borrador | 4 |
+| PR-02 | Crear PR: título y descripción (plantillas; IA opcional), revisores, asignados, etiquetas, borrador, aviso de conflictos; PRs apilados | 4 |
+| PR-03 | Vista del PR: editar metadatos, comentarios, estado de los checks, sugerencias de código, merge del PR (merge, squash o rebase) | 4 |
+| PR-04 | Previsualizar el PR dentro de la app (diff de la rama contra la base) | 4 |
+| PR-05 | Checkout de un PR (también desde forks, con remotos temporales que se podan cuando el PR se cierra) o en un worktree nuevo | 4 |
+| PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos | 4 |
+| PR-07 | «Ver cambios de #N» y navegación por la pila de PRs, con «rebasear la pila» | 4 |
+| ISS-01 | Sección Issues: GitHub, GitLab, Jira (JQL), Azure Boards, Trello; filtros; preview al hover | 4 |
+| ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar | 4 |
+| ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |
+| LP-01 | **Launchpad**: pestañas PRs, Issues, WIPs, Todo y Pospuestos; columnas (actualizado, estado, título, autor, repo y rama, acciones); fijar y posponer; vistas filtradas guardadas | 4 |
+| NOTIF-01 | Notificaciones del SO: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en PRs o issues; al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |
+| NOTIF-02 | Notificaciones dentro de la app (toasts) con posición configurable | 2 |
+
+## 16. Productividad
+
+| ID | Función | F |
+|---|---|---|
+| CMD-01 | **Paleta de comandos** (Ctrl+P / F1): fuzzy, contextual según el estado del repo, con comandos parametrizados («Checkout <rama>», «Blame <archivo>», «Cambiar a perfil <nombre>») | 1 (completa en 5) |
+| CMD-02 | Buscador de repos (Ctrl+Shift+O dentro de la paleta) y breadcrumb de repo y rama con búsqueda | 1 |
+| TERM-01 | Terminal integrada por repo o worktree, con pestañas, autocompletado de comandos git, fuente, cursor y shell configurables, «matar todas» | 5 |
+| EDIT-01 | Editor integrado: editar, guardar (Ctrl+S), «guardar y stagear», encoding (con detección), preview de Markdown, crear y borrar archivos | 5 |
+| EXT-01 | Editores externos detectados por SO (VS Code, VSCodium, Cursor, Zed, Sublime, JetBrains, Neovim, Kate, GNOME Text Editor, Emacs, Notepad++, Xcode, …) + editor personalizado (ruta + args con `%TARGET_PATH%`); «Abrir con…» | 2 |
+| EXT-02 | Shells y terminales externas detectadas por SO (GNOME Console, Konsole, Kitty, Alacritty, WezTerm, Ghostty, Windows Terminal, PowerShell, Git Bash, WSL, iTerm/Terminal, Warp, …) + personalizada | 2 |
+| EXT-03 | Herramientas de diff y merge externas (Beyond Compare, Meld, KDiff3, P4Merge, Kaleidoscope, FileMerge, Araxis, o la configurada en git) | 3 |
+| CLI-01 | CLI `freekraken [ruta]`, `freekraken open <ruta>`, `freekraken clone [-b rama] <url\|owner/name>`; instalación en el PATH | 5 |
+| CLI-02 | Esquema de URL `freekraken://open?repo=…&branch=…&pr=…&file=…` | 5 |
+| PROF-01 | Perfiles: ajustes, pestañas, integraciones e identidad git separados; cambio rápido | 5 |
+| LOG-01 | **Activity Log**: pestañas Aplicación y Repositorio; timestamp, descripción, duración, salida de hooks; logging extendido | 0/2 |
+| LOG-02 | Ver logs, errores y rendimiento; exportar paquete de soporte | 0 |
+
+## 17. IA (opcional, BYOK, desactivada por defecto)
+
+| ID | Función | F |
+|---|---|---|
+| AI-01 | Proveedores: OpenAI, Anthropic, Gemini, Azure OpenAI, endpoint compatible con OpenAI (Ollama, LM Studio, OpenRouter); modelo por función; instrucciones personalizadas | 5 |
+| AI-02 | Generar mensaje de commit desde los cambios stageados (respeta el patrón de mensaje del repo); aviso antes de sobrescribir; botón de detener | 5 |
+| AI-03 | Explicar un commit, un rango, los cambios de trabajo o los cambios de una rama | 5 |
+| AI-04 | Generar título y descripción de PR; mensaje de stash | 5 |
+| AI-05 | Componer commits: dividir los cambios en varios commits con mensajes, validados y aplicados de forma transaccional con rollback | 5 |
+| AI-06 | Ayuda con conflictos (ver CONF-08) | 5 |
+| AI-07 | Vista previa del contenido que se envía, con redacción de secretos; registro de uso local | 5 |
+
+## 18. Preferencias
+
+| Sección | Contenido |
+|---|---|
+| General | Idioma, auto-fetch, commits iniciales del grafo, carga perezosa, abrir pestañas al arrancar, poda de ramas, ramas protegidas |
+| Perfiles | Crear, renombrar, avatar, identidad git |
+| Cuentas | Cuentas por proveedor, asignaciones de repos, cerrar sesión |
+| Git | Identidad (global, local o por cuenta), rama por defecto para repos nuevos, hooks (entorno del shell y caché), credential manager, ruta de git, ssh del sistema (Windows) |
+| SSH | Clave por defecto, generar, ssh-agent |
+| Firma | Formato (GPG, SSH, X.509), clave, firmar por defecto, programa |
+| Integraciones | Editor, shell, herramienta de diff, herramienta de merge |
+| Apariencia | Tema (claro, oscuro, alto contraste, sistema), avatares o iniciales, columnas del grafo, etiquetas en la barra, formato de fecha y hora, fechas absolutas, densidad, zoom |
+| Editor y diff | Fuente, tamaño, tabulación, EOL, resaltado, números de línea, ajuste de línea, modo de diff por defecto, ocultar espacios |
+| Terminal | Shell, fuente, tamaño, interlineado, cursor |
+| Notificaciones | SO sí/no, posición de los toasts, tipos |
+| Confirmaciones | Quitar repo, descartar, descartar de forma permanente, descartar stash, checkout de un commit, force push, deshacer commit, sobrescribir mensaje con IA, quitar worktree, commitear archivos ocultos por el filtro; estrategia al cambiar de rama con cambios; aviso de longitud del mensaje |
+| IA | Proveedores, claves, modelos por función, instrucciones, uso |
+| Privacidad | Telemetría (opt-in, ver la cola), crash reports (opt-in), retención de logs y auditoría |
+| Accesibilidad | Subrayar enlaces, marcas en el diff, alto contraste, reducir animaciones |
+| Avanzado | Logging extendido, nivel de log, OTLP endpoint, experimental |
+| Por repo | Encoding, plantilla de commit, hooks, LFS, gitflow, submódulos, sparse, comportamiento de fork, auto-push, rama objetivo para detectar conflictos |
+
+## 19. Onboarding y ciclo de vida
+
+| ID | Función | F |
+|---|---|---|
+| ONB-01 | Bienvenida: conectar cuentas (opcional), configurar nombre y email de git, elegir tema y consentimiento de telemetría | 5 |
+| ONB-02 | Vista sin repos: clonar, crear, añadir, tutorial | 1 |
+| ONB-03 | Repo tutorial guiado: editor → rama → editar → commit → push → PR | 5 |
+| UPD-01 | Auto-update (Velopack) con canales stable y beta, banner de actualización, notas de versión | 5 |
+| UPD-02 | Diálogo «Acerca de», licencias de terceros, enlaces de soporte | 5 |
+| ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar) | 2 |
+
+---
+
+## Fuera de alcance
+
+- Funciones que necesitan un servidor propio: parches compartidos en la nube, vista de equipo, workspaces en la nube, detección de solapamiento con el trabajo no publicado de compañeros.
+- Panel de ejecución de CI completo (los checks del PR sí están incluidos).
+- Revisión de código línea por línea de PRs dentro de la app (se enlaza al proveedor). Puede reconsiderarse después de 1.0.

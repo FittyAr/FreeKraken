@@ -1,0 +1,58 @@
+_version: 1
+app:
+  name: "FreeKraken"
+  tagline: "Cliente Git libre"
+tabs:
+  launchpad: "Launchpad"
+  new_tab: "Nueva pestaña"
+toolbar:
+  undo: "Deshacer"
+  redo: "Rehacer"
+  pull: "Pull"
+  push: "Push"
+  branch: "Rama"
+  stash: "Stash"
+  pop: "Pop"
+  terminal: "Terminal"
+  coming_soon: "Disponible al abrir un repositorio"
+  toggle_left: "Mostrar u ocultar panel izquierdo (Ctrl+J)"
+  toggle_right: "Mostrar u ocultar panel derecho (Ctrl+Shift+J)"
+  toggle_theme: "Cambiar tema claro u oscuro"
+left:
+  local: "Local"
+  remote: "Remoto"
+  worktrees: "Worktrees"
+  pull_requests: "Pull requests"
+  issues: "Issues"
+  tags: "Tags"
+  stashes: "Stashes"
+  submodules: "Submódulos"
+  empty: "Abre un repositorio para ver sus ramas"
+right:
+  title: "Commit"
+  empty: "Selecciona un commit o los cambios en curso"
+empty:
+  title: "No hay repositorios abiertos"
+  subtitle: "Abre, clona o crea un repositorio para empezar."
+  open: "Abrir repositorio"
+  clone: "Clonar"
+  create: "Crear repositorio"
+  recent: "Recientes"
+  no_recent: "Todavía no abriste ningún repositorio"
+consent:
+  title: "¿Nos ayudas a mejorar FreeKraken?"
+  body: "Puedes enviar estadísticas de uso anónimas y reportes de errores. Nunca incluyen rutas, URLs, nombres de ramas ni contenido. Puedes cambiarlo cuando quieras en Preferencias."
+  accept: "Compartir datos anónimos"
+  decline: "No, gracias"
+status:
+  no_repo: "Sin repositorio"
+  zoom: "%{percent} %"
+  activity_log: "Activity Log"
+activity:
+  title: "Activity Log"
+  app: "Aplicación"
+  repo: "Repositorio"
+  empty: "Sin actividad todavía"
+  started: "FreeKraken iniciado"
+  settings_reloaded: "Preferencias recargadas"
+  settings_error: "No se pudieron guardar las preferencias"

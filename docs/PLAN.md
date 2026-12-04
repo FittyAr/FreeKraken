@@ -1,0 +1,411 @@
+# FreeKraken — Plan maestro
+
+> Estado: **borrador para aprobación** · Fecha: 2026-12-04
+> Documentos relacionados: [FEATURES.md](FEATURES.md) (catálogo funcional completo) · [UI.md](UI.md) (especificación de interfaz)
+
+---
+
+## 1. Visión
+
+FreeKraken es un cliente Git de escritorio, libre y multiplataforma (Linux, Windows, macOS), escrito en Rust con GPUI. Une en una sola aplicación:
+
+- **Flujo guiado y seguro** para el trabajo diario: staging por archivo/hunk/línea, commits con co-autores, stash automático al cambiar de rama, deshacer, descartar a la papelera, avisos antes de operaciones destructivas, integración profunda con proveedores de hosting (PRs, checks, forks, notificaciones).
+- **Interfaz visual avanzada** centrada en el grafo de commits: pestañas de repos, panel izquierdo de referencias, grafo con avatares y carriles de color, nodo WIP, arrastrar-y-soltar ramas para merge/rebase, rebase interactivo visual, herramienta de conflictos de tres paneles, blame/historial, paleta de comandos, terminal integrada.
+
+Todas las funciones son gratuitas. No existen funciones "pro" ni dependencias de un servidor propio.
+
+### Principios
+
+1. **No reinventar la rueda.** Para todo lo transversal (ORM, logs, telemetría, auditoría, errores, tests, empaquetado, actualizaciones, fuzzy, i18n) se usa una librería madura del ecosistema.
+2. **Git real como fuente de verdad.** Las mutaciones y la red pasan por el binario `git` del sistema. Así se respetan hooks, firmas, credential helpers, `includeIf` y LFS exactamente como el usuario espera.
+3. **Nada se pierde.** Toda operación que mueva refs queda en un diario de operaciones con deshacer. Descartar envía archivos a la papelera del SO. Los force-push usan `--force-with-lease`.
+4. **Rápido en repos enormes.** Lecturas en Rust puro (gix), listas virtualizadas y carga perezosa del grafo. Objetivo: 60 fps al desplazar.
+5. **Privacidad por defecto.** La telemetría es opt-in, nunca envía rutas, remotos ni contenido, y se puede inspeccionar localmente.
+6. **Capas aisladas.** La lógica Git, la persistencia y las integraciones no dependen de GPUI y se testean sin interfaz.
+
+---
+
+## 2. Requisitos previos (Fase 0)
+
+- **Rust no está instalado en esta máquina.** Instalar `rustup` y fijar la toolchain en `rust-toolchain.toml` (estable reciente, ≥ 1.95, que exige gix).
+- Dependencias de sistema en Linux (CachyOS/Arch): `base-devel clang fontconfig wayland libxkbcommon libx11 vulkan-icd-loader vulkan-driver openssl zstd`, más `git` ≥ 2.45 y `git-lfs`.
+- Herramientas cargo: `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-fuzz`, `typos-cli`, `diesel_cli` (solo para generar migraciones).
+
+---
+
+## 3. Stack tecnológico
+
+Versiones verificadas en crates.io el 2026-12-04. Se fijan con `[workspace.dependencies]` al crear el proyecto.
+
+| Área | Elección | Versión | Motivo / notas |
+|---|---|---|---|
+| UI framework | **GPUI** vía `gpui-kit` (re-exporta `gpui-pre`) | 0.12 | GPUI oficial en crates.io (0.2.2) está desactualizado; el paquete standalone aún no salió. gpui-kit trae GPUI fijado y compatible |
+| Componentes UI | `gpui-kit` | 0.12 | Lista/VirtualList, Table, Tree, Input, Editor (tree-sitter), Diff, Dock, Resizable, Tabs, Menu, Command palette, Notification, TitleBar, StatusBar, temas JSON, AccessKit. Apache-2.0 |
+| Git (lectura) | `gix` (gitoxide) | 0.91 | Status, refs, revwalk, diffs de árboles, blobs, config. Rust puro, rápido, cancelable |
+| Git (escritura y red) | binario `git` del sistema | ≥ 2.45 | Commit, merge, rebase, cherry-pick, stash, push/fetch/pull, worktree, submodule, LFS, firma. Salida porcelain v2 / NUL |
+| Diff | `imara-diff` + `similar` | 0.2 / 3.2 | imara para hunks; similar para diff intra-línea y merge de 3 vías |
+| Resaltado | tree-sitter (vía gpui-kit) | 0.26/0.27 | Fallback `syntect` + `two-face` para lenguajes sin gramática |
+| **ORM / BD** | **Diesel** (`sqlite`) + `diesel_migrations` + `libsqlite3-sys` (`bundled`) | 2.4 | ORM síncrono, consultas verificadas en compilación, migraciones embebidas en el binario. Encaja con `background_spawn` de GPUI sin tokio |
+| Configuración | `serde`, `toml`/`toml_edit`, `figment2`, `schemars`, `directories` | — | Capas: defaults → usuario → repo → env. `toml_edit` conserva comentarios |
+| Logs | `tracing`, `tracing-subscriber`, `tracing-appender` | 0.1 / 0.3 / 0.2 | Logs rotativos diarios, nivel ajustable en caliente |
+| Telemetría | `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`, `tracing-opentelemetry` | 0.33 / 0.34 | Opt-in, endpoint OTLP configurable, cola local inspeccionable |
+| Crash reporting | `sentry` + `sentry-tracing` | 0.49 | Opt-in; panics y minidumps |
+| Auditoría | `Auditor` (llamada explícita) → tabla `audit_log` (Diesel) | — | Append-only, garantizado con triggers de SQLite. Registra cada comando git, sus argumentos redactados, código de salida y OIDs antes/después. No pasa por filtros de logs, así que ninguna configuración puede descartar una entrada |
+| Errores | `thiserror` (librerías), `anyhow` (app) | 2 / 1 | Errores tipados que se traducen a diálogos con acciones |
+| Async / red | executor de GPUI + `tokio` en un puente aislado (`async_bridge`) | 1.54 | tokio solo para clientes HTTP |
+| HTTP | `reqwest` (rustls) | 0.13 | |
+| GitHub | `octocrab` | 0.55 | |
+| GitLab | `gitlab` | 0.19xx | |
+| Azure DevOps | `azure_devops_rust_api` | 0.39 | |
+| Forgejo/Gitea | `forgejo-api` | 0.12 | |
+| Bitbucket | cliente fino propio sobre `reqwest` | — | No existe crate mantenido |
+| OAuth | `oauth2` (device flow + PKCE) | 5.0 | |
+| Credenciales | `keyring` / `keyring-core` + stores por SO | 4.x / 1.x | Llavero del SO (Secret Service, Keychain, Credential Manager). Verificar los nombres de los crates de store al crear el proyecto |
+| IPC askpass / instancia única | `interprocess` | — | Socket local para el shim de askpass/credential helper y para reenviar argumentos a la instancia abierta |
+| Vigilar archivos | `notify` + `notify-debouncer-full` | 9 / 0.8 | `.git/` (HEAD, refs, index) y el árbol de trabajo |
+| Papelera | `trash` | — | Descartar cambios de forma recuperable |
+| Fuzzy | `nucleo-matcher` | 0.3 | Paleta, buscador de archivos, ramas y repos |
+| i18n | `rust-i18n` | 4.2 | Ya lo usa gpui-kit. Idiomas iniciales: es, en |
+| Fechas | `jiff` | 1.1 | |
+| Terminal integrada | `alacritty_terminal` | 0.26 | El renderizador GPUI es propio |
+| Diff de imágenes | `image` (+ `image-compare`) | 0.25 | |
+| Notificaciones SO | `notify-rust` | — | |
+| Abrir archivos/URLs | `open`, `which` | — | `which` detecta editores y shells |
+| CLI | `clap` | 4 | `freekraken [ruta]`, `freekraken clone …` |
+| IA (opcional) | `genai` tras el trait `CommitMessageGenerator`, feature-gated | 0.7 | BYOK: OpenAI, Anthropic, Gemini, Ollama/LM Studio, endpoint compatible con OpenAI |
+| Auto-update + instaladores | **Velopack** | 1.2 | Updates delta. MSI/Setup en Windows, .app/DMG en macOS, AppImage en Linux |
+| Paquetes Linux extra | `cargo-packager` (deb/rpm), Flatpak más adelante | 0.11 | |
+
+### Testing y calidad
+
+| Herramienta | Uso |
+|---|---|
+| `cargo-nextest` | Runner por defecto (aislamiento por proceso) |
+| `insta` | Snapshots de parsers porcelain, layout del grafo, hunks y planes de rebase |
+| `proptest` | Invariantes del layout de carriles, round-trip de parches parciales |
+| `rstest` | Fixtures y tests parametrizados |
+| `mockall` | Mock de `GitBackend` y `HostingProvider` en tests de UI y estado |
+| `tempfile`, `assert_fs` | Repos de prueba efímeros |
+| `gpui::TestAppContext` (`#[gpui::test]`) | Tests de vistas: acciones, foco, teclado, scheduling determinista |
+| `criterion` | Benchmarks: status, revwalk y layout del grafo sobre repos grandes |
+| `cargo-llvm-cov` | Cobertura (objetivo ≥ 80 % en crates sin UI) |
+| `cargo-fuzz` | Fuzzing de parsers (status, log, diff, progreso, `merge-tree`) |
+| `cargo-deny` | Licencias (**bloquea GPL**: los crates `ui`/`git`/`theme` de Zed son GPL), advisories, fuentes |
+| `cargo-audit`, `cargo-machete`, `typos`, `clippy` pedantic | Higiene en CI |
+
+---
+
+## 4. Arquitectura
+
+### 4.1 Workspace de cargo
+
+```
+FreeKraken/
+├── Cargo.toml                 # [workspace] resolver=3, edition 2024, deps y lints centralizados
+├── rust-toolchain.toml
+├── deny.toml · typos.toml · clippy.toml · .config/nextest.toml
+├── crates/
+│   ├── app/            bin: main, CLI (clap), instancia única, deep links, init de logs/telemetría/sentry, hook de Velopack
+│   ├── workspace/      vista raíz: pestañas, dock, paneles, paleta, registro de acciones y keymap
+│   ├── ui/             capa de diseño sobre gpui-kit: tokens de tema, iconos, widgets compartidos (único crate que importa widgets de gpui-kit)
+│   ├── graph/          layout de carriles (puro, sin GPUI) + elemento canvas para pintarlo
+│   ├── graph_view/     vista del grafo: columnas, etiquetas de refs, WIP, ghost labels, hide/solo, drag & drop
+│   ├── changes_view/   panel de staging, mensaje de commit, co-autores
+│   ├── diff_view/      diff virtualizado hunk/inline/split, staging por línea, diff de imágenes y binarios
+│   ├── merge_view/     herramienta de conflictos de 3 paneles
+│   ├── rebase_view/    rebase interactivo y cherry-pick múltiple
+│   ├── blame_view/     blame e historial de archivo
+│   ├── terminal_view/  terminal integrada (alacritty_terminal + render GPUI)
+│   ├── launchpad_view/ PRs, issues y WIPs de todos los repos
+│   ├── repo_state/     entidades GPUI: Repository, watcher, refresco en segundo plano, cola de operaciones, deshacer/rehacer
+│   ├── git/            trait GitBackend, tipos de dominio, errores tipados (sin GPUI)
+│   ├── git_gix/        implementación de lectura con gix
+│   ├── git_cli/        ejecutor de git: parsers, progreso, askpass, hooks, interactive rebase
+│   ├── askpass/        bin pequeño: credential helper + SSH_ASKPASS que habla con la app por socket
+│   ├── hosting/        trait HostingProvider + github/gitlab/bitbucket/azure/forgejo, parseo de URLs remotas, OAuth
+│   ├── credentials/    wrapper del llavero
+│   ├── integrations/   detección de editores, shells, herramientas de diff/merge externas por SO
+│   ├── db/             esquema Diesel, migraciones embebidas, repositorios de datos
+│   ├── settings/       tipos serde+schemars, capas figment2, recarga en caliente
+│   ├── telemetry/      eventos tipados opt-in, OTel, Sentry, capa de auditoría
+│   ├── ai/             (feature `ai`) generación de mensajes, explicaciones y resolución de conflictos
+│   ├── async_bridge/   runtime tokio aislado ↔ executor GPUI
+│   ├── i18n/           locales rust-i18n
+│   └── test_support/   constructores de repos de prueba, helpers GPUI
+├── assets/             iconos (Lucide, ISC), fuentes (Inter, JetBrains Mono, OFL), temas JSON
+├── fuzz/
+├── benches/
+└── docs/
+```
+
+**Reglas de dependencias**, verificadas en CI con `cargo deny` y un test de grafo de crates:
+
+- `git`, `git_gix`, `git_cli`, `graph` (layout), `db`, `settings`, `hosting`, `credentials`, `telemetry` y `ai` **no dependen de GPUI**.
+- Solo `app`, `workspace`, `ui`, `*_view` y `repo_state` tocan GPUI. Cuando salga el GPUI standalone oficial, la migración queda acotada a esos crates.
+
+### 4.2 Estrategia Git híbrida
+
+Todo pasa por `trait GitBackend` (en `git`), con dos implementaciones combinadas en `repo_state`:
+
+| Operación | Backend |
+|---|---|
+| Descubrir repo, refs, ramas, tags, stashes, remotos, config | gix |
+| Revwalk del grafo (paginado, perezoso) | gix |
+| Status del árbol de trabajo e índice | gix. Fallback `git status --porcelain=v2 -z` si gix no soporta algo del repo (sparse, fsmonitor) |
+| Diffs de árbol/blob/índice | gix + imara-diff |
+| Blame | `git blame --incremental --porcelain` (más rápido en archivos grandes); gix como opción |
+| Staging parcial (hunk/línea) | parche generado + `git apply --cached --unidiff-zero` |
+| Commit, amend, firma, hooks | `git commit -F -` |
+| Merge, rebase, cherry-pick, revert, reset, checkout | git CLI |
+| Rebase interactivo / reordenar / squash / fixup | `git rebase -i` con `GIT_SEQUENCE_EDITOR` que copia un todo generado y `GIT_EDITOR=:` |
+| Predicción de conflictos | `git merge-tree --write-tree --name-only` |
+| Fetch / pull / push / clone | git CLI con `--progress` y parseo de progreso ponderado por etapas |
+| Stash (incluido parcial) | git CLI (`stash push -- <paths>`, `stash push -p` vía parche) |
+| Worktrees, submódulos, LFS, sparse checkout | git CLI |
+
+**Entorno de cada invocación:**
+
+- `GIT_TERMINAL_PROMPT=0`, `--no-optional-locks` en lecturas, `--literal-pathspecs` / `--end-of-options`.
+- `GIT_ASKPASS` y `SSH_ASKPASS` apuntan al bin `askpass`, que pide credenciales a la app por socket con un token por operación. La app responde desde el llavero o abre un diálogo. Las operaciones en segundo plano nunca muestran diálogos.
+- El credential helper se inyecta con `GIT_CONFIG_PARAMETERS` (no con `-c`), para que filtros y LFS lo hereden. Opción de preferir Git Credential Manager si está instalado.
+- El proxy del sistema se exporta como `http_proxy`/`https_proxy` sin pisar `http.proxy` del usuario.
+
+**Concurrencia por repo:** una cola de operaciones serializa las mutaciones; las lecturas son concurrentes. Las lecturas se cancelan al cambiar de selección (gix `interrupt` y `Task` de GPUI al hacer drop).
+
+### 4.3 Modelo de refresco
+
+- **Watcher** (`notify`, debounce de ~100 ms) sobre `.git/HEAD`, `.git/refs/**`, `.git/packed-refs`, `.git/index` y el árbol de trabajo (respeta `.gitignore`). Recalcula solo lo afectado: refs, status o grafo.
+- Refresco completo al recuperar el foco de la ventana y tras cada operación propia.
+- **Auto-fetch** configurable (por defecto 5 min, con jitter), con `--prune`. Después, fast-forward opcional de las ramas locales que siguen a su upstream sin estar en checkout.
+- **Indicadores de repos no activos** (cambios y ahead/behind) cada 15 min, en pausa sin foco.
+- **Hosting:** lista de PRs cada 10 min (incremental con `since`/ETag), estado de checks del PR actual cada 3 min, notificaciones por polling con ETag (o WebSocket si el proveedor lo ofrece).
+- **Poda automática de ramas locales** (opt-in): ramas mergeadas en la principal, con upstream eliminado y sin checkout en 14 días. Nunca poda ramas protegidas.
+
+### 4.4 Estado y flujo de datos (GPUI)
+
+- `Workspace` (Entity) → `Vec<RepoTab>` → cada pestaña tiene un `Entity<Repository>` (en `repo_state`) con un snapshot inmutable (`Arc<RepoSnapshot>`: refs, status, cabecera del grafo, operación en curso).
+- Las vistas observan el `Repository` (`cx.observe`) y re-renderizan. Los cálculos caros (layout del grafo, diff, resaltado) corren en `cx.background_spawn`.
+- **Acciones GPUI** (`actions!`) para todo comando. La paleta, los menús, los atajos y los menús contextuales disparan las mismas acciones. Keymap en TOML editable por el usuario, con contextos (`CommitGraph`, `Staging`, `Diff`, `MergeTool`, `Rebase`).
+- **Grafo:** el layout de carriles se calcula de forma incremental por páginas (2 000 commits iniciales, carga perezosa al desplazar). `uniform_list` pinta solo las filas visibles; cada fila dibuja su segmento de carriles con `canvas` + `PathBuilder` (curvas Bézier en merges y forks).
+
+### 4.5 Deshacer / rehacer
+
+`repo_state` mantiene un **diario de operaciones** (tabla `operation_journal`). Cada operación que mueve refs guarda:
+
+- HEAD simbólico y su OID.
+- Los OIDs de las refs afectadas antes y después.
+- Un `stash create` del árbol de trabajo cuando la operación lo modifica (checkout, reset hard, descartar).
+
+Deshacer restaura refs e índice con `update-ref` y `read-tree`, y reaplica el stash. Cubre: commit, amend, checkout, reset, merge, rebase (incluido el interactivo), cherry-pick, revert, squash, borrar rama, borrar remoto, descartar. El historial tiene varios niveles por repo y se puede ver en el Activity Log. Rehacer vuelve a aplicar el estado "después".
+
+### 4.6 Errores
+
+`GitError` tipado (`AuthRequired`, `Conflict`, `NonFastForward`, `HookFailed`, `LockFileExists`, `ProtectedBranch`, `NotARepo`, `SafeDirectory`, `LfsMissing`, `PushRejectedSecret`, …), con el stderr original. `workspace` mapea cada variante a un diálogo o notificación con acciones: «Autenticar», «Hacer pull y reintentar», «Resolver conflictos», «Eliminar index.lock», «Marcar como safe.directory», «Ver salida del hook».
+
+---
+
+## 5. Persistencia (SQLite + Diesel)
+
+Ubicación: `directories::ProjectDirs` → `data_dir/freekraken.db`. Migraciones embebidas (`embed_migrations!`) que se ejecutan al arrancar. Antes de cada migración se hace un backup automático.
+
+| Tabla | Contenido |
+|---|---|
+| `profiles` | Perfiles (identidad git, tema, pestañas abiertas, integraciones activas) |
+| `repositories` | Ruta, alias, color, favorito, faltante, gitdir, worktree principal, cuenta asignada, comportamiento de fork, último uso |
+| `repo_groups`, `repo_group_members` | Grupos del gestor de repos (orden, color, oculto) |
+| `workspaces`, `workspace_repos` | Workspaces locales (conjuntos de repos con acciones masivas) |
+| `session_tabs` | Pestañas abiertas por perfil, orden, alias y grupo de worktrees |
+| `repo_ui_state` | Columnas del grafo (orden, ancho, visibles), refs ocultas/solo, rama fijada a la izquierda, modo de diff, tamaño de paneles, filtros |
+| `commit_drafts` | Borradores de mensaje de commit por repo y rama |
+| `accounts` | Cuentas de hosting (proveedor, endpoint, login, avatar). **Los tokens van en el llavero, nunca en la BD** |
+| `hosted_repos` | Caché de metadatos remotos (permisos, fork padre, rama por defecto, archivado) |
+| `pull_requests`, `pr_checks` | Caché de PRs y estados para el panel y el Launchpad |
+| `issues` | Caché de issues para autocompletado `#` y para el panel |
+| `mentionables` | Usuarios para autocompletado `@` y co-autores (con ETag) |
+| `avatars` | Metadatos de la caché de avatares (los archivos van en `cache_dir`) |
+| `launchpad_items` | Fijados y pospuestos (pin/snooze) |
+| `operation_journal` | Diario para deshacer/rehacer (§4.5) |
+| `activity_log` | Eventos visibles para el usuario: operación, duración, salida de hooks |
+| `audit_log` | Append-only: timestamp, repo, operación, comando git, args redactados, exit code, OIDs antes/después, origen (usuario, auto-fetch, IA) |
+| `telemetry_queue` | Eventos opt-in pendientes, inspeccionables desde Preferencias |
+| `ai_usage` | Uso local de IA por proveedor y modelo (sin contenido) |
+
+Retención configurable: `activity_log` 30 días, `audit_log` 180 días. Ambos se pueden exportar a JSONL.
+
+---
+
+## 6. Configuración
+
+- `config_dir/settings.toml`: preferencias globales (esquema publicado con `schemars`, autocompletado en editores).
+- `config_dir/keymap.toml`: atajos del usuario sobre los defaults.
+- `config_dir/themes/*.json`: temas en el formato de gpui-kit.
+- `<repo>/.git/freekraken.toml`: ajustes por repo (plantilla de commit, hooks, LFS, gitflow, encoding, auto-push, modo de commit).
+- Precedencia: defaults compilados → `settings.toml` → perfil → repo → variables `FREEKRAKEN_*`.
+- Recarga en caliente con `notify`. Las escrituras desde la UI usan `toml_edit` para conservar comentarios.
+
+---
+
+## 7. Observabilidad: logs, telemetría, auditoría y crashes
+
+| Señal | Implementación | Por defecto |
+|---|---|---|
+| **Logs técnicos** | `tracing` + `tracing-appender` rotativo diario en `data_dir/logs/` (7 días). JSON opcional. Spans por operación git con duración | Siempre activos, nivel `info` |
+| **Activity Log** (visible para el usuario) | Capa `tracing` → tabla `activity_log`, con pestañas Aplicación y Repositorio | Siempre activo |
+| **Auditoría** | `Auditor::record` → `audit_log`. Triggers impiden UPDATE y el borrado de entradas de menos de un día; la purga por retención borra solo las antiguas | Siempre activa, local |
+| **Telemetría de uso** | Eventos tipados (`telemetry::Event` enum) → `telemetry_queue` → exportación OTLP con `opentelemetry-otlp` al endpoint configurado. IDs de repo hasheados; nunca rutas, URLs, nombres de rama ni contenido | **Desactivada (opt-in)**, consentimiento con fecha |
+| **Métricas de rendimiento** | Histogramas OTel: duración de status, revwalk, layout, primer pintado, fps del grafo | Locales; se exportan solo con opt-in |
+| **Crashes** | `sentry` + `sentry-tracing` (panics, minidumps). DSN configurable | **Desactivado (opt-in)** |
+| **Errores y rendimiento visibles** | Entradas de la paleta: «Ver logs», «Ver errores», «Ver rendimiento», «Exportar paquete de soporte» (logs y config redactada) | — |
+
+---
+
+## 8. Seguridad
+
+- Los tokens OAuth/PAT, las contraseñas HTTPS, las passphrases SSH y las API keys de IA van **solo** en el llavero del SO.
+- El shim `askpass` usa un socket local con un token aleatorio por operación y nunca escribe secretos en disco.
+- Verificación de claves de host SSH desconocidas con diálogo y huella.
+- Certificados autofirmados: confiar por sesión o de forma persistente por host, siempre de forma explícita.
+- La IA es opt-in por función. Antes de enviar, se muestra el diff redactado (sin archivos que coinciden con patrones de secretos: `.env`, `*.pem`, …). No hay proveedor por defecto.
+- Escaneo local de secretos opcional antes del commit y del push: patrones comunes, avisa sin bloquear. Los rechazos de push protection del proveedor se muestran con sus ubicaciones.
+- `cargo-deny` y `cargo-audit` en CI. Releases firmadas (Authenticode, notarización de Apple, firma GPG de los artefactos Linux).
+
+---
+
+## 9. Estrategia de testing
+
+| Nivel | Qué cubre | Herramientas |
+|---|---|---|
+| Unitario puro | Parsers porcelain v2, log, diff, progreso, `merge-tree`, URLs remotas, sanitizado de nombres de rama, generación de parches parciales, todo de rebase | `rstest`, `insta`, `proptest` |
+| Layout del grafo | Asignación de carriles, colores estables, merges octopus, ramas huérfanas, paginación incremental (mismo resultado que el cálculo completo) | `proptest` + `insta` (snapshot ASCII del grafo) |
+| Integración Git | Cada operación de `GitBackend` contra repos reales generados en `TempDir`, con fechas y autores fijos (`GIT_AUTHOR_DATE`, …). Incluye conflictos, hooks que fallan, LFS, submódulos, worktrees, sparse y shallow | `test_support`, `tempfile`, nextest |
+| Red / hosting | Proveedores contra un servidor HTTP falso; push/fetch contra un remoto bare local y `git daemon` | `wiremock`, `mockall` |
+| BD | Migraciones arriba/abajo, compatibilidad con la versión anterior | Diesel + SQLite en memoria |
+| UI | Acciones, navegación por teclado, drag & drop simulado, estados vacíos y de error | `#[gpui::test]`, `TestAppContext`, `mockall` de `GitBackend` |
+| Visual (no bloqueante al principio) | Capturas de las vistas principales comparadas contra referencias | contexto de test visual de GPUI (macOS) + `image-compare` |
+| Rendimiento | Status, revwalk y layout sobre linux.git y un repo sintético de 1M commits. Regresiones > 10 % fallan en CI nocturno | `criterion` |
+| Fuzzing | Parsers y aplicación de parches | `cargo-fuzz` (nocturno) |
+| Cobertura | ≥ 80 % en crates sin UI | `cargo-llvm-cov` |
+
+---
+
+## 10. CI/CD, empaquetado y distribución
+
+- **GitHub Actions**, matriz Linux / Windows / macOS (x86_64 + aarch64):
+  - `fmt --check`, `clippy -D warnings`, `nextest`, `deny`, `audit`, `machete`, `typos`, `llvm-cov`.
+  - Nocturno: benchmarks y fuzzing.
+- **Releases:** se disparan por tag; Velopack genera los instaladores y los paquetes delta; canales `stable` y `beta`.
+- **Linux:** AppImage (Velopack) + deb/rpm (`cargo-packager`), con Flatpak y AUR más adelante.
+- **Registro del esquema de URL** `freekraken://` (abrir repo, clonar, abrir PR o commit) y asociación «Abrir con FreeKraken» para carpetas.
+- **Licencia propuesta:** MIT OR Apache-2.0 (compatible con gpui-kit; obliga a excluir crates GPL). *Pendiente de confirmar.*
+
+---
+
+## 11. Internacionalización y accesibilidad
+
+- `rust-i18n` con claves en YAML. Español e inglés desde la Fase 1. Todas las cadenas de UI externalizadas desde el primer día.
+- Formatos de fecha y número según el locale (`jiff`), con opción de fechas absolutas en lugar de relativas.
+- AccessKit (vía gpui-kit): roles, nombres accesibles y anuncios en vivo del progreso y resultado de operaciones.
+- Navegación completa por teclado, foco visible y tema de alto contraste.
+- Opción de mostrar marcas de verificación en el diff (no depender solo del color) y de subrayar enlaces.
+- Zoom de 80 % a 300 %.
+
+---
+
+## 12. Hoja de ruta
+
+Cada fase termina con una release interna usable y sus criterios de aceptación. Los IDs de funciones remiten a [FEATURES.md](FEATURES.md).
+
+### Fase 0 — Fundaciones ✅ (2026-12-04)
+- Toolchain, workspace de cargo, lints, `deny.toml` y CI en las tres plataformas.
+- `app` abre una ventana GPUI con gpui-kit, tema oscuro/claro, barra de título y barra de estado.
+- `settings` (TOML + recarga), `db` (Diesel + migraciones + backup), logs, Activity Log vacío, i18n es/en.
+- `test_support`: constructor de repos de prueba.
+- Consentimiento de telemetría y crash reporting (desactivados).
+- **Aceptación:** `cargo nextest run` en verde en las tres plataformas; la ventana abre en < 300 ms; los ajustes persisten.
+
+### Fase 1 — Visor (solo lectura)
+- Abrir, añadir y quitar repos; gestor de repos (recientes, favoritos, grupos); pestañas con alias.
+- Panel izquierdo de solo lectura: ramas locales y remotas (en carpetas), tags, stashes, submódulos, worktrees; filtro.
+- **Grafo** completo: carriles de color, avatares o iniciales, etiquetas de refs, columnas configurables, nodo WIP, ghost labels, hide/solo, fijar rama a la izquierda, carga perezosa, búsqueda.
+- Panel de detalle del commit, diff hunk/inline/split con resaltado y diff intra-línea, imágenes y binarios.
+- Historial y blame de archivo; comparar dos commits o un commit con el árbol de trabajo.
+- Paleta de comandos (base) y atajos de navegación.
+- Watcher + refresco al recuperar el foco.
+- **Aceptación:** abrir linux.git y pintar las primeras filas en < 1 s; desplazamiento a 60 fps; el grafo coincide con `git log --graph` en la suite de snapshots.
+
+### Fase 2 — Flujo diario (escritura)
+- Staging por archivo, hunk y línea; descartar (a la papelera); ignorar; filtro de cambios.
+- Commit, amend, co-autores, plantilla, saltar hooks, signoff, commit vacío, autocompletado `@` `#` `:`.
+- Ramas: crear, checkout (con estrategias para cambios locales), renombrar, borrar (local y remoto), upstream.
+- Stash completo (crear, aplicar, pop, borrar, renombrar, parcial, archivos sueltos).
+- Tags (ligeros y anotados, push, borrar).
+- Fetch, pull (ff, ff-only, rebase), push, force-with-lease, publicar rama, auto-fetch, progreso.
+- Autenticación: askpass, llavero, SSH (passphrase, host desconocido), certificados.
+- Deshacer/rehacer con el diario de operaciones. Auditoría activa.
+- Hooks con salida en el Activity Log y diálogo de fallo.
+- **Aceptación:** el flujo completo clonar → rama → editar → commit parcial → push → deshacer funciona contra GitHub, GitLab y un remoto SSH propio; suite de integración en verde.
+
+### Fase 3 — Operaciones avanzadas
+- Merge (incluido squash), rebase, cherry-pick (uno o varios), revert, reset soft/mixed/hard.
+- Arrastrar y soltar en el grafo y el panel izquierdo, con menú de acción.
+- Predicción de conflictos (merge-tree) en el diálogo de merge y en la barra.
+- **Herramienta de conflictos de 3 paneles** con selección por hunk o línea, editor de salida, tomar actual/entrante, banner de continuar/abortar/saltar.
+- **Rebase interactivo visual** (pick, reword, squash, fixup, drop, edit, reordenar), reordenar y squash de commits desde el grafo.
+- Comparar ramas (ahead/behind) y «actualizar desde la rama por defecto».
+- Firma GPG/SSH/X.509 con insignia de verificación.
+- Submódulos, worktrees (pestañas agrupadas), LFS, sparse checkout, clones shallow/blobless, gitflow, parches (crear y aplicar), restaurar archivos desde un commit.
+- Herramientas externas de diff y merge.
+- **Aceptación:** todos los escenarios de conflicto de la suite (modify/modify, delete/modify, binario, submódulo) se resuelven sin salir de la app.
+
+### Fase 4 — Integraciones de hosting
+- Cuentas múltiples por proveedor y asignación de cuenta por repo: GitHub (+ Enterprise Server), GitLab (+ self-managed), Bitbucket (Cloud + Data Center), Azure DevOps (+ Server), Forgejo/Gitea. OAuth device flow y PAT.
+- Clonar desde la lista de repos remotos, crear y publicar repos, forks (crear, comportamiento, remoto upstream).
+- PRs: lista con filtros y estado, crear (plantillas, revisores, etiquetas, borrador), vista con comentarios y checks, relanzar checks, checkout de PR (incluido desde forks y en un worktree nuevo), merge del PR, previsualizar PR.
+- Issues: lista, filtros, detalle, crear, crear rama desde issue.
+- **Launchpad**: PRs, issues y WIPs de todos los repos, con pin y snooze.
+- Notificaciones de SO: checks fallidos, reviews, comentarios.
+- Avatares del proveedor y enlaces «ver en el proveedor».
+- **Aceptación:** flujo de PR de punta a punta en los cinco proveedores contra cuentas de prueba; todo funciona sin conexión con datos en caché.
+
+### Fase 5 — Productividad y pulido
+- Terminal integrada con pestañas por repo o worktree.
+- Editor integrado (gpui-kit Editor) con guardar y stagear, encoding y preview de Markdown.
+- Perfiles, workspaces locales con acciones masivas, mantenimiento del repo (`git maintenance`).
+- Detección de editores y shells externos por SO (más la opción personalizada); «Abrir con…».
+- CLI `freekraken`, esquema `freekraken://`, instancia única.
+- Onboarding: bienvenida, identidad git, repo tutorial guiado.
+- IA opcional (BYOK): mensaje de commit, explicar commit/rango/cambios, descripción de PR, mensaje de stash, componer commits, ayuda con conflictos.
+- Temas (claro, oscuro, alto contraste, personalizados), accesibilidad completa, auto-update con Velopack, instaladores firmados.
+- **Aceptación:** release 1.0 publicada con instaladores en las tres plataformas y auto-update verificado de 1.0 a 1.0.1.
+
+### Posterior a 1.0 (opcional)
+- Sesiones de agentes de código en worktrees (tarjetas de estado por worktree).
+- Minimapa del grafo, operadores de búsqueda avanzados (`author:`, `file:`, `after:`…).
+- Soporte para Jujutsu (jj) como backend alternativo.
+- Plugins o extensiones.
+
+---
+
+## 13. Riesgos y mitigaciones
+
+| Riesgo | Impacto | Mitigación |
+|---|---|---|
+| GPUI cambia de API o de forma de distribución | Alto | Aislar GPUI en `ui`/`*_view`/`workspace`; fijar la versión de gpui-kit; migrar al GPUI standalone cuando gpui-kit lo adopte |
+| gix incompleto en escritura y red | Medio | Escritura siempre vía git CLI; gix solo en lecturas, con fallback a CLI |
+| Contaminación de licencias GPL (crates de Zed) | Alto | `cargo-deny` con lista de licencias permitidas; no depender de `zed` directamente |
+| Rendimiento del grafo en repos gigantes | Medio | Layout incremental por páginas, `uniform_list` y benchmarks nocturnos con umbral |
+| Drivers Vulkan en Linux (wgpu) | Medio | Documentar requisitos, detectar el fallo y mostrar un mensaje claro |
+| APIs de hosting distintas y sin crate (Bitbucket) | Medio | Trait `HostingProvider` mínimo y cliente propio pequeño; tests con `wiremock` |
+| OAuth requiere registrar apps por proveedor | Bajo | Device flow con client IDs propios del proyecto, PAT como alternativa siempre disponible |
+| Crates de IA pre-1.0 | Bajo | Feature-gated tras un trait; desactivado por defecto |
+| Alcance enorme | Alto | Fases con criterios de aceptación; cada fase es usable por sí sola |
+
+---
+
+## 14. Decisiones pendientes
+
+1. **Licencia del proyecto:** propuesta MIT OR Apache-2.0.
+2. **Endpoint de telemetría y crashes:** ¿servidor OTLP/Sentry propio, o solo exportación local hasta que exista uno?
+3. **Registro de OAuth apps** (GitHub, GitLab, Bitbucket, Azure): ¿a nombre de quién?
+4. **Repositorio remoto:** ¿publicar en GitHub desde el inicio, público o privado?
+5. **Alcance de la Fase 1:** ¿empezar por Linux solamente y abrir Windows/macOS en la Fase 2 para ir más rápido?

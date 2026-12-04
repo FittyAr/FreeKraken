@@ -1,0 +1,65 @@
+# FreeKraken
+
+Cliente Git de escritorio libre y multiplataforma, escrito en Rust con [GPUI](https://www.gpui.rs/).
+
+Une un flujo de trabajo guiado (staging por línea, stash automático, deshacer, integración con PRs) con una interfaz visual centrada en el grafo de commits (pestañas, arrastrar y soltar, rebase interactivo visual, herramienta de conflictos de tres paneles).
+
+> **Estado:** Fase 0 — fundaciones. Todavía no abre repositorios. Ver la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta).
+
+## Documentación
+
+- [Plan maestro](docs/PLAN.md): arquitectura, stack, persistencia, observabilidad, testing y hoja de ruta.
+- [Catálogo de funciones](docs/FEATURES.md).
+- [Especificación de interfaz](docs/UI.md).
+
+## Requisitos
+
+- Rust (la versión se fija en `rust-toolchain.toml`; `rustup` la instala sola).
+- `git` ≥ 2.45.
+- Linux: `clang`, `fontconfig`, `wayland`, `libxkbcommon`, `libx11`/`libxcb`, `vulkan-icd-loader` y un driver Vulkan.
+- macOS: Xcode y sus herramientas de línea de comandos.
+- Windows: MSVC (Visual Studio 2022 con el workload de C++).
+
+## Compilar y ejecutar
+
+```bash
+cargo run
+```
+
+Modo portable (configuración y datos en una carpeta propia):
+
+```bash
+cargo run -- --data-dir ./.freekraken-dev
+```
+
+## Tests y calidad
+
+```bash
+cargo nextest run --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo deny check
+cargo machete
+typos
+```
+
+## Estructura
+
+| Crate | Responsabilidad |
+|---|---|
+| `crates/app` | Binario: CLI, arranque, ventana principal |
+| `crates/workspace` | Vista raíz: barras, paneles, acciones y atajos |
+| `crates/ui` | Capa de diseño sobre gpui-kit: tema, iconos, paleta |
+| `crates/settings` | Preferencias en TOML con capas y recarga en caliente |
+| `crates/db` | SQLite con Diesel: repos, Activity Log, auditoría, cola de telemetría |
+| `crates/telemetry` | Logs, Activity Log, auditoría, telemetría y reportes de errores (opt-in) |
+| `crates/i18n` | Traducciones (`locales/*.yml`) |
+| `crates/test_support` | Repos Git deterministas para tests |
+
+## Privacidad
+
+La telemetría de uso y los reportes de errores están **desactivados** hasta que se aceptan explícitamente. Nunca incluyen rutas, URLs, nombres de ramas ni contenido de los repositorios.
+
+## Licencia
+
+Doble licencia [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE), a elección.

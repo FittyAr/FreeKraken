@@ -1,0 +1,39 @@
+//! Servicios compartidos que la app inyecta en la vista raíz.
+
+use std::sync::Arc;
+
+use freekraken_db::Database;
+use freekraken_settings::AppPaths;
+use freekraken_telemetry::{Auditor, UsageRecorder};
+
+/// Dependencias de la UI que viven fuera de GPUI.
+#[derive(Clone)]
+pub struct Services {
+    pub paths: AppPaths,
+    pub db: Arc<Database>,
+    pub usage: UsageRecorder,
+    pub auditor: Auditor,
+}
+
+impl std::fmt::Debug for Services {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Services")
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Services {
+    /// Servicios sobre una base en memoria y directorios temporales (tests).
+    pub fn for_tests(root: &std::path::Path) -> anyhow::Result<Self> {
+        let paths = AppPaths::under(root);
+        paths.ensure()?;
+        let db = Arc::new(Database::open_in_memory()?);
+        Ok(Self {
+            paths,
+            usage: UsageRecorder::new(db.clone(), false),
+            auditor: Auditor::new(db.clone()),
+            db,
+        })
+    }
+}

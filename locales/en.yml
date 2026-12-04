@@ -1,0 +1,58 @@
+_version: 1
+app:
+  name: "FreeKraken"
+  tagline: "Free Git client"
+tabs:
+  launchpad: "Launchpad"
+  new_tab: "New tab"
+toolbar:
+  undo: "Undo"
+  redo: "Redo"
+  pull: "Pull"
+  push: "Push"
+  branch: "Branch"
+  stash: "Stash"
+  pop: "Pop"
+  terminal: "Terminal"
+  coming_soon: "Available once a repository is open"
+  toggle_left: "Show or hide left panel (Ctrl+J)"
+  toggle_right: "Show or hide right panel (Ctrl+Shift+J)"
+  toggle_theme: "Switch light or dark theme"
+left:
+  local: "Local"
+  remote: "Remote"
+  worktrees: "Worktrees"
+  pull_requests: "Pull requests"
+  issues: "Issues"
+  tags: "Tags"
+  stashes: "Stashes"
+  submodules: "Submodules"
+  empty: "Open a repository to see its branches"
+right:
+  title: "Commit"
+  empty: "Select a commit or the work in progress"
+empty:
+  title: "No repositories open"
+  subtitle: "Open, clone or create a repository to get started."
+  open: "Open repository"
+  clone: "Clone"
+  create: "Create repository"
+  recent: "Recent"
+  no_recent: "You haven't opened any repository yet"
+consent:
+  title: "Help us improve FreeKraken?"
+  body: "You can send anonymous usage statistics and crash reports. They never include paths, URLs, branch names or content. You can change this anytime in Preferences."
+  accept: "Share anonymous data"
+  decline: "No, thanks"
+status:
+  no_repo: "No repository"
+  zoom: "%{percent}%"
+  activity_log: "Activity Log"
+activity:
+  title: "Activity Log"
+  app: "Application"
+  repo: "Repository"
+  empty: "No activity yet"
+  started: "FreeKraken started"
+  settings_reloaded: "Preferences reloaded"
+  settings_error: "Preferences could not be saved"

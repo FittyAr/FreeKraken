@@ -1,0 +1,31 @@
+---
+source: crates/settings/src/lib.rs
+assertion_line: 241
+expression: "toml::to_string(&Settings::default()).unwrap()"
+---
+[general]
+restore_tabs = true
+auto_fetch_minutes = 5
+initial_graph_commits = 2000
+
+[appearance]
+theme = "dark"
+avatars = "avatar"
+density = "normal"
+absolute_dates = false
+zoom = 1.0
+
+[privacy]
+activity_log_retention_days = 30
+audit_log_retention_days = 180
+
+[privacy.telemetry]
+enabled = false
+
+[privacy.crash_reports]
+enabled = false
+
+[logging]
+level = "info"
+json = false
+retention_days = 7

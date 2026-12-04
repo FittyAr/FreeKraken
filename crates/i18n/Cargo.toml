@@ -1,0 +1,18 @@
+[package]
+name = "freekraken-i18n"
+description = "Traducciones de la interfaz de FreeKraken."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rust-i18n.workspace = true
+sys-locale.workspace = true
+
+[dev-dependencies]
+serde_norway.workspace = true
+
+[lints]
+workspace = true
