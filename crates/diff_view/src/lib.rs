@@ -1,0 +1,613 @@
+//! Vista de diff de un archivo de un commit (DIFF-02, DIFF-03, DIFF-05, parte
+//! de DIFF-06 y la comparación lado a lado de DIFF-08).
+//!
+//! El diff se calcula con gitoxide e imara-diff sobre el archivo completo y se
+//! pinta con el componente de diff de gpui-kit, que aporta la lista
+//! virtualizada, las vistas unificada y dividida, los cambios dentro de la
+//! línea, el resaltado de sintaxis (syntect) y el plegado del contexto.
+
+extern crate gpui_kit as gpui;
+
+mod preview;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use freekraken_git::{FULL_CONTEXT, FileDiff, FileStatus, GitError, Oid, RepoReader};
+use freekraken_i18n::{t, t_with};
+use freekraken_settings::{DiffLayout, DiffSettings};
+use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui::component::diff::{Diff, DiffFile, DiffHoverHighlight, DiffMode, DiffState};
+use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
+use gpui::component::{h_flex, v_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    Image, InteractiveElement as _, IntoElement, KeyBinding, ObjectFit, ParentElement as _, Render,
+    SharedString, Styled as _, StyledImage as _, Task, Window, actions, div, img, px,
+};
+
+use preview::format_size;
+
+/// Contexto de teclado de la vista.
+pub const CONTEXT: &str = "DiffView";
+
+actions!(diff_view, [CloseDiff, PreviousFile, NextFile]);
+
+/// Registra los atajos de la vista.
+pub fn init(cx: &mut App) {
+    let ctx = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseDiff, ctx),
+        KeyBinding::new("alt-up", PreviousFile, ctx),
+        KeyBinding::new("alt-down", NextFile, ctx),
+    ]);
+}
+
+/// Color de la letra de estado de un archivo.
+pub fn status_color(status: FileStatus, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match status {
+        FileStatus::Added | FileStatus::Copied => theme.success,
+        FileStatus::Deleted => theme.danger,
+        FileStatus::Renamed | FileStatus::TypeChange => theme.info,
+        FileStatus::Modified => theme.warning,
+    }
+}
+
+/// Archivo que se muestra y los demás archivos del commit, para navegar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffTarget {
+    pub commit: Oid,
+    pub path: PathBuf,
+    pub files: Arc<[PathBuf]>,
+}
+
+/// Eventos para el workspace.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiffViewEvent {
+    /// El usuario cerró la vista (Esc o el botón de volver).
+    Closed,
+    /// El usuario cambió una preferencia desde la barra.
+    SettingsChanged(DiffSettings),
+}
+
+enum Content {
+    Loading,
+    Text(Arc<FileDiff>),
+    Binary {
+        diff: Arc<FileDiff>,
+        old: Option<Arc<Image>>,
+        new: Option<Arc<Image>>,
+    },
+    Failed(SharedString),
+}
+
+/// Resultado de la carga en segundo plano.
+struct Loaded {
+    diff: FileDiff,
+    files: Vec<DiffFile>,
+    old_image: Option<Arc<Image>>,
+    new_image: Option<Arc<Image>>,
+}
+
+/// Diff de un archivo con su barra de herramientas.
+pub struct DiffView {
+    reader: Arc<dyn RepoReader>,
+    target: Option<DiffTarget>,
+    content: Content,
+    state: Entity<DiffState>,
+    settings: DiffSettings,
+    focus_handle: FocusHandle,
+    load_task: Option<Task<()>>,
+}
+
+impl EventEmitter<DiffViewEvent> for DiffView {}
+
+impl Focusable for DiffView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+fn mode(layout: DiffLayout) -> DiffMode {
+    match layout {
+        DiffLayout::Unified => DiffMode::Unified,
+        DiffLayout::Split => DiffMode::Split,
+    }
+}
+
+/// Contexto visible: todo el archivo o las líneas configuradas.
+fn context_lines(settings: &DiffSettings) -> Option<usize> {
+    (!settings.full_file).then(|| settings.clamped_context() as usize)
+}
+
+impl DiffView {
+    pub fn new(
+        reader: Arc<dyn RepoReader>,
+        settings: DiffSettings,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = cx.new(|cx| {
+            DiffState::new(Vec::new(), cx)
+                .with_mode(mode(settings.layout))
+                .with_context_lines(context_lines(&settings))
+        });
+        Self {
+            reader,
+            target: None,
+            content: Content::Loading,
+            state,
+            settings,
+            focus_handle: cx.focus_handle(),
+            load_task: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.target.is_some()
+    }
+
+    pub fn target(&self) -> Option<&DiffTarget> {
+        self.target.as_ref()
+    }
+
+    /// Diff cargado, si es de texto o binario.
+    pub fn file_diff(&self) -> Option<&FileDiff> {
+        match &self.content {
+            Content::Text(diff) | Content::Binary { diff, .. } => Some(diff),
+            Content::Loading | Content::Failed(_) => None,
+        }
+    }
+
+    /// Error de la última carga.
+    pub fn error(&self) -> Option<&SharedString> {
+        match &self.content {
+            Content::Failed(err) => Some(err),
+            _ => None,
+        }
+    }
+
+    pub fn state(&self) -> &Entity<DiffState> {
+        &self.state
+    }
+
+    pub fn settings(&self) -> &DiffSettings {
+        &self.settings
+    }
+
+    /// Muestra el diff de `target`. No hace nada si ya es el actual.
+    pub fn open(&mut self, target: DiffTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target.as_ref() == Some(&target) {
+            return;
+        }
+        self.target = Some(target.clone());
+        self.content = Content::Loading;
+        let reader = self.reader.clone();
+        let task = cx.background_spawn(async move { load(reader.as_ref(), &target) });
+        self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| this.apply(result, window, cx));
+        }));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn apply(
+        &mut self,
+        result: Result<Loaded, GitError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still_wanted = match (&result, &self.target) {
+            (Ok(loaded), Some(target)) => loaded.diff.path == target.path,
+            (Err(_), Some(_)) => true,
+            (_, None) => false,
+        };
+        if !still_wanted {
+            return;
+        }
+        self.content = match result {
+            Ok(loaded) if loaded.diff.binary || loaded.diff.too_large => Content::Binary {
+                diff: Arc::new(loaded.diff),
+                old: loaded.old_image,
+                new: loaded.new_image,
+            },
+            Ok(loaded) => {
+                self.state
+                    .update(cx, |state, cx| state.set_files(loaded.files, cx));
+                let focus = self.state.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                Content::Text(Arc::new(loaded.diff))
+            }
+            Err(err) => {
+                tracing::warn!(%err, "no se pudo calcular el diff");
+                Content::Failed(err.to_string().into())
+            }
+        };
+        cx.notify();
+    }
+
+    /// Cierra la vista y avisa al workspace.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.target.take().is_some() {
+            self.load_task = None;
+            self.content = Content::Loading;
+            self.state
+                .update(cx, |state, cx| state.set_files(Vec::new(), cx));
+            cx.emit(DiffViewEvent::Closed);
+            cx.notify();
+        }
+    }
+
+    /// Aplica preferencias que llegan de fuera (archivo de ajustes).
+    pub fn set_settings(&mut self, settings: DiffSettings, cx: &mut Context<Self>) {
+        if settings == self.settings {
+            return;
+        }
+        let new_mode = mode(settings.layout);
+        let new_context = context_lines(&settings);
+        self.state.update(cx, |state, cx| {
+            if state.mode() != new_mode {
+                state.set_mode(new_mode, cx);
+            }
+            if state.context_lines() != new_context {
+                state.set_context_lines(new_context, cx);
+            }
+        });
+        self.settings = settings;
+        cx.notify();
+    }
+
+    /// Cambia preferencias como lo hace la barra: las aplica y avisa al workspace.
+    pub fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut DiffSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.settings.clone();
+        change(&mut settings);
+        if settings != self.settings {
+            self.set_settings(settings.clone(), cx);
+            cx.emit(DiffViewEvent::SettingsChanged(settings));
+        }
+    }
+
+    /// Abre el archivo `delta` posiciones antes o después en el commit.
+    pub fn step_file(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else { return };
+        let Some(next) = neighbor(&target.files, &target.path, delta) else {
+            return;
+        };
+        let next = DiffTarget {
+            commit: target.commit,
+            path: next.clone(),
+            files: target.files.clone(),
+        };
+        self.open(next, window, cx);
+    }
+
+    fn position(&self) -> Option<(usize, usize)> {
+        let target = self.target.as_ref()?;
+        let ix = target.files.iter().position(|p| *p == target.path)?;
+        Some((ix, target.files.len()))
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let diff = self.file_diff();
+        let path = self
+            .target
+            .as_ref()
+            .map_or_default(|t| t.path.display().to_string());
+        h_flex()
+            .h(px(36.))
+            .px_2()
+            .gap_2()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .text_sm()
+            .child(
+                Button::new("diff-back")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ArrowLeft))
+                    .tooltip(t("diff.back"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .when_some(diff, |this, diff| {
+                this.child(
+                    div()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(status_color(diff.status, cx))
+                        .child(diff.status.letter().to_string()),
+                )
+            })
+            .child(div().min_w_0().truncate().child(path))
+            .when_some(diff.and_then(|d| d.old_path.as_ref()), |this, old| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(t_with(
+                            "diff.renamed_from",
+                            &[("path", &old.display().to_string())],
+                        )),
+                )
+            })
+            .when_some(diff.filter(|d| !d.binary && !d.too_large), |this, diff| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.success)
+                        .child(format!("+{}", diff.additions())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(format!("−{}", diff.deletions())),
+                )
+            })
+            .child(div().flex_1())
+            .child(self.render_controls(cx))
+    }
+
+    /// Navegación entre archivos y opciones de presentación.
+    fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let position = self.position();
+        let at_first = position.is_none_or(|(ix, _)| ix == 0);
+        let at_last = position.is_none_or(|(ix, total)| ix + 1 >= total);
+        let layout = self.settings.layout;
+
+        h_flex()
+            .gap_2()
+            .when_some(position, |this, (ix, total)| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t_with(
+                            "diff.position",
+                            &[("n", &(ix + 1).to_string()), ("total", &total.to_string())],
+                        )),
+                )
+            })
+            .child(
+                Button::new("diff-prev")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ChevronUp))
+                    .tooltip(t("diff.previous_file"))
+                    .disabled(at_first)
+                    .on_click(cx.listener(|this, _, window, cx| this.step_file(-1, window, cx))),
+            )
+            .child(
+                Button::new("diff-next")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ChevronDown))
+                    .tooltip(t("diff.next_file"))
+                    .disabled(at_last)
+                    .on_click(cx.listener(|this, _, window, cx| this.step_file(1, window, cx))),
+            )
+            .child(
+                ButtonGroup::new("diff-layout")
+                    .small()
+                    .outline()
+                    .child(
+                        Button::new("diff-unified")
+                            .icon(Icon::new(IconName::Rows2))
+                            .label(t("diff.unified"))
+                            .selected(layout == DiffLayout::Unified),
+                    )
+                    .child(
+                        Button::new("diff-split")
+                            .icon(Icon::new(IconName::Columns2))
+                            .label(t("diff.split"))
+                            .selected(layout == DiffLayout::Split),
+                    )
+                    .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
+                        let layout = if clicked.contains(&1) {
+                            DiffLayout::Split
+                        } else {
+                            DiffLayout::Unified
+                        };
+                        this.change_settings(|s| s.layout = layout, cx);
+                    })),
+            )
+            .child(
+                Button::new("diff-full-file")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::UnfoldVertical))
+                    .tooltip(t("diff.full_file"))
+                    .selected(self.settings.full_file)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_settings(|s| s.full_file = !s.full_file, cx);
+                    })),
+            )
+            .child(
+                Button::new("diff-wrap")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::TextWrap))
+                    .tooltip(t("diff.wrap"))
+                    .selected(self.settings.wrap)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_settings(|s| s.wrap = !s.wrap, cx);
+                    })),
+            )
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.content {
+            Content::Loading => message(t("diff.loading"), cx),
+            Content::Failed(err) => message(err.clone(), cx),
+            Content::Text(_) => Diff::new(&self.state)
+                .header_visible(false)
+                .soft_wrap(self.settings.wrap)
+                .hover_highlight(DiffHoverHighlight::Line)
+                .size_full()
+                .into_any_element(),
+            Content::Binary { diff, old, new } => {
+                render_binary(diff, old.as_ref(), new.as_ref(), cx)
+            }
+        }
+    }
+}
+
+impl Render for DiffView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("diff-view")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(cx.theme().background)
+            .on_action(cx.listener(|this, _: &CloseDiff, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &PreviousFile, window, cx| {
+                this.step_file(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextFile, window, cx| this.step_file(1, window, cx)))
+            .child(self.render_toolbar(cx))
+            .child(div().flex_1().min_h_0().child(self.render_body(cx)))
+    }
+}
+
+/// Archivo vecino en la lista del commit.
+fn neighbor<'a>(files: &'a [PathBuf], current: &PathBuf, delta: isize) -> Option<&'a PathBuf> {
+    let ix = files.iter().position(|p| p == current)?;
+    files.get(ix.checked_add_signed(delta)?)
+}
+
+/// Calcula el diff y prepara lo que la vista necesita, fuera del hilo de la UI.
+fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError> {
+    let diff = reader.commit_file_diff(target.commit, &target.path, FULL_CONTEXT)?;
+    if diff.binary || diff.too_large {
+        let image = |path: &std::path::Path, blob: Option<Oid>| -> Option<Arc<Image>> {
+            let format = preview::image_format(path)?;
+            let bytes = reader.blob(blob?, preview::MAX_IMAGE_BYTES).ok()??;
+            Some(Arc::new(Image::from_bytes(format, bytes)))
+        };
+        let old_path = diff.old_path.as_deref().unwrap_or(&diff.path);
+        let old_image = image(old_path, diff.old_blob);
+        let new_image = image(&diff.path, diff.new_blob);
+        return Ok(Loaded {
+            diff,
+            files: Vec::new(),
+            old_image,
+            new_image,
+        });
+    }
+    let files = DiffFile::parse(&diff.to_patch())
+        .map_err(|err| GitError::Backend(err.message().to_string()))?;
+    Ok(Loaded {
+        diff,
+        files,
+        old_image: None,
+        new_image: None,
+    })
+}
+
+fn message(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn render_binary(
+    diff: &FileDiff,
+    old: Option<&Arc<Image>>,
+    new: Option<&Arc<Image>>,
+    cx: &App,
+) -> AnyElement {
+    if diff.too_large {
+        let size = format_size(diff.old_size.max(diff.new_size));
+        return message(t_with("diff.too_large", &[("size", &size)]), cx);
+    }
+    if old.is_none() && new.is_none() {
+        let sizes = t_with(
+            "diff.binary_sizes",
+            &[
+                ("before", &format_size(diff.old_size)),
+                ("after", &format_size(diff.new_size)),
+            ],
+        );
+        return message(format!("{} · {sizes}", t("diff.binary")), cx);
+    }
+    let theme = cx.theme();
+    let side = |title: String, image: Option<&Arc<Image>>, exists: bool, size: u64| {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_2()
+            .p_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(title.to_uppercase())
+                    .when(exists, |this| this.child(format_size(size))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius)
+                    .map(|this| match image {
+                        Some(image) => this.child(
+                            img(image.clone())
+                                .max_w_full()
+                                .max_h_full()
+                                .object_fit(ObjectFit::ScaleDown),
+                        ),
+                        None => {
+                            this.text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(if exists {
+                                    t("diff.binary")
+                                } else {
+                                    t("diff.missing")
+                                })
+                        }
+                    }),
+            )
+    };
+    h_flex()
+        .size_full()
+        .child(side(
+            t("diff.before"),
+            old,
+            diff.status != FileStatus::Added,
+            diff.old_size,
+        ))
+        .child(side(
+            t("diff.after"),
+            new,
+            diff.status != FileStatus::Deleted,
+            diff.new_size,
+        ))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests;

@@ -58,5 +58,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
     ]);
     freekraken_graph_view::init(cx);
+    freekraken_diff_view::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

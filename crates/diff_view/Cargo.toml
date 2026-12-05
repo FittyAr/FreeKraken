@@ -1,0 +1,26 @@
+[package]
+name = "freekraken-diff-view"
+description = "Vista de diff de FreeKraken: unificada o dividida, con resaltado de sintaxis, cambios dentro de la línea e imágenes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+freekraken-git.workspace = true
+freekraken-i18n.workspace = true
+freekraken-settings.workspace = true
+freekraken-ui.workspace = true
+# `syntect`: resaltado de sintaxis en Rust puro (sin compilar gramáticas en C).
+gpui-kit = { workspace = true, features = ["syntect"] }
+tracing.workspace = true
+
+[dev-dependencies]
+freekraken-git-gix.workspace = true
+freekraken-test-support.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

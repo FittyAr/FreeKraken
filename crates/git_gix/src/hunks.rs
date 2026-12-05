@@ -11,7 +11,7 @@ pub(crate) fn count_changes(before: &str, after: &str) -> (u32, u32) {
 }
 
 /// Hunks con `context` líneas de contexto alrededor de cada cambio, como
-/// `git diff -U<context>`.
+/// `git diff -U<context>`. Con `u32::MAX` sale un único hunk con el archivo entero.
 pub fn build_hunks(before: &str, after: &str, context: u32) -> Vec<Hunk> {
     let input = InternedInput::new(before, after);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
@@ -28,7 +28,10 @@ pub fn build_hunks(before: &str, after: &str, context: u32) -> Vec<Hunk> {
         match groups.last_mut() {
             Some(group)
                 if change.before.start
-                    <= group.last().map_or(0, |h| h.before.end) + 2 * context =>
+                    <= group
+                        .last()
+                        .map_or(0, |h| h.before.end)
+                        .saturating_add(context.saturating_mul(2)) =>
             {
                 group.push(change);
             }
@@ -42,7 +45,7 @@ pub fn build_hunks(before: &str, after: &str, context: u32) -> Vec<Hunk> {
             let first = &group[0];
             let last = &group[group.len() - 1];
             let old_start = first.before.start.saturating_sub(context);
-            let old_end = (last.before.end + context).min(old_total);
+            let old_end = last.before.end.saturating_add(context).min(old_total);
             // El desplazamiento entre ambos lados es constante antes del primer cambio.
             let new_start = first.after.start - (first.before.start - old_start);
 
@@ -195,6 +198,17 @@ mod tests {
             numbers,
             vec![(Some(1), Some(1)), (Some(2), None), (None, Some(2))]
         );
+    }
+
+    #[test]
+    fn full_context_is_one_hunk_with_every_line() {
+        let before: String = (1..=50).map(|n| format!("{n}\n")).collect();
+        let after = before
+            .replace("3\n", "tres\n")
+            .replace("48\n", "cuarenta y ocho\n");
+        let hunks = build_hunks(&before, &after, u32::MAX);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].header(), "@@ -1,50 +1,50 @@");
     }
 
     #[test]

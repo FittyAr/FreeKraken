@@ -117,7 +117,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | DIFF-01 | Panel de detalle: SHA copiable, padres, autor y committer con avatar, fechas, co-autores, mensaje completo expandible, +/− por archivo, insignia de firma, PR mergeado | 1 |
 | DIFF-02 | Modos **Hunk / Inline / Split**; vista de diff o de archivo completo | 1 |
-| DIFF-03 | Resaltado de sintaxis (tree-sitter) y resaltado intra-línea a nivel de palabra | 1 |
+| DIFF-03 | Resaltado de sintaxis (syntect) y resaltado intra-línea a nivel de palabra | 1 |
 | DIFF-04 | Ocultar cambios de espacios (desactiva el staging parcial mientras está activo) | 1 |
 | DIFF-05 | Expandir contexto por hunk (arriba y abajo) o el archivo completo | 1 |
 | DIFF-06 | Ajuste de línea, números de línea, tamaño de tabulación, minimapa del archivo, cambio anterior/siguiente | 1 |

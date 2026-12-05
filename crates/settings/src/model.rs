@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub general: General,
     pub appearance: Appearance,
+    pub diff: DiffSettings,
     pub privacy: Privacy,
     pub logging: Logging,
 }
@@ -106,6 +107,48 @@ pub enum Density {
     #[default]
     Normal,
     Comfortable,
+}
+
+/// Vista de diff.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiffSettings {
+    pub layout: DiffLayout,
+    /// Mostrar el archivo completo en lugar de solo los hunks.
+    pub full_file: bool,
+    /// Partir las líneas largas en lugar de desplazar horizontalmente.
+    pub wrap: bool,
+    /// Líneas de contexto alrededor de cada cambio (0 a 50).
+    pub context_lines: u32,
+}
+
+impl Default for DiffSettings {
+    fn default() -> Self {
+        Self {
+            layout: DiffLayout::Unified,
+            full_file: false,
+            wrap: false,
+            context_lines: 3,
+        }
+    }
+}
+
+impl DiffSettings {
+    pub const MAX_CONTEXT_LINES: u32 = 50;
+
+    /// Contexto limitado al rango admitido.
+    pub fn clamped_context(&self) -> u32 {
+        self.context_lines.min(Self::MAX_CONTEXT_LINES)
+    }
+}
+
+/// Disposición del diff: una columna o los dos lados en paralelo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    Split,
 }
 
 /// Privacidad: telemetría y reportes de errores son opt-in.

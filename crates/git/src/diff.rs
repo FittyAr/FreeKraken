@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::Oid;
 
 /// Tipo de cambio de un archivo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,6 +76,10 @@ impl Hunk {
     }
 }
 
+/// Contexto que abarca el archivo entero: el diff trae todas las líneas y la
+/// vista decide cuántas mostrar alrededor de cada cambio.
+pub const FULL_CONTEXT: u32 = u32::MAX;
+
 /// Diff completo de un archivo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
@@ -81,8 +87,13 @@ pub struct FileDiff {
     pub old_path: Option<PathBuf>,
     pub status: FileStatus,
     pub binary: bool,
+    /// Algún lado supera el límite de tamaño y no se compararon sus líneas.
+    pub too_large: bool,
     pub old_size: u64,
     pub new_size: u64,
+    /// Blob de cada lado, para previsualizar imágenes y binarios.
+    pub old_blob: Option<Oid>,
+    pub new_blob: Option<Oid>,
     pub hunks: Vec<Hunk>,
 }
 
@@ -95,11 +106,167 @@ impl FileDiff {
         self.count(DiffLineKind::Removed)
     }
 
+    /// Parche en formato `git diff` (rutas siempre entrecomilladas). Los
+    /// binarios y los archivos demasiado grandes llevan solo la cabecera.
+    pub fn to_patch(&self) -> String {
+        use std::fmt::Write as _;
+
+        let new_path = quote(&self.path);
+        let old_path = quote(self.old_path.as_deref().unwrap_or(&self.path));
+        let mut out = String::new();
+        let _ = writeln!(out, "diff --git \"a/{old_path}\" \"b/{new_path}\"");
+        match self.status {
+            FileStatus::Added => out.push_str("new file mode 100644\n"),
+            FileStatus::Deleted => out.push_str("deleted file mode 100644\n"),
+            FileStatus::Renamed => {
+                let _ = writeln!(out, "rename from \"{old_path}\"\nrename to \"{new_path}\"");
+            }
+            FileStatus::Copied => {
+                let _ = writeln!(out, "copy from \"{old_path}\"\ncopy to \"{new_path}\"");
+            }
+            FileStatus::Modified | FileStatus::TypeChange => {}
+        }
+        let old_side = if self.status == FileStatus::Added {
+            "/dev/null".to_owned()
+        } else {
+            format!("\"a/{old_path}\"")
+        };
+        let new_side = if self.status == FileStatus::Deleted {
+            "/dev/null".to_owned()
+        } else {
+            format!("\"b/{new_path}\"")
+        };
+        if self.binary || self.too_large {
+            let _ = writeln!(out, "Binary files {old_side} and {new_side} differ");
+            return out;
+        }
+        if self.hunks.is_empty() {
+            return out;
+        }
+        let _ = writeln!(out, "--- {old_side}\n+++ {new_side}");
+        for hunk in &self.hunks {
+            out.push_str(&hunk.header());
+            out.push('\n');
+            for line in &hunk.lines {
+                out.push(match line.kind {
+                    DiffLineKind::Context => ' ',
+                    DiffLineKind::Added => '+',
+                    DiffLineKind::Removed => '-',
+                });
+                out.push_str(&line.text);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     fn count(&self, kind: DiffLineKind) -> usize {
         self.hunks
             .iter()
             .flat_map(|h| &h.lines)
             .filter(|l| l.kind == kind)
             .count()
+    }
+}
+
+/// Ruta con el escapado de Git para ir entre comillas: barras invertidas,
+/// comillas y caracteres de control en octal.
+fn quote(path: &Path) -> String {
+    use std::fmt::Write as _;
+
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() && c.is_ascii() => {
+                let _ = write!(out, "\\{:03o}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn line(kind: DiffLineKind, text: &str) -> DiffLine {
+        DiffLine {
+            kind,
+            old_line: None,
+            new_line: None,
+            text: text.to_owned(),
+        }
+    }
+
+    fn file(status: FileStatus, hunks: Vec<Hunk>) -> FileDiff {
+        FileDiff {
+            path: PathBuf::from("src/a b.rs"),
+            old_path: None,
+            status,
+            binary: false,
+            too_large: false,
+            old_size: 0,
+            new_size: 0,
+            old_blob: None,
+            new_blob: None,
+            hunks,
+        }
+    }
+
+    #[test]
+    fn modified_file_patch() {
+        let hunk = Hunk {
+            old_start: 1,
+            old_len: 2,
+            new_start: 1,
+            new_len: 2,
+            lines: vec![
+                line(DiffLineKind::Context, "fn main() {"),
+                line(DiffLineKind::Removed, "    uno();"),
+                line(DiffLineKind::Added, "    dos();"),
+            ],
+        };
+        assert_eq!(
+            file(FileStatus::Modified, vec![hunk]).to_patch(),
+            "diff --git \"a/src/a b.rs\" \"b/src/a b.rs\"\n\
+             --- \"a/src/a b.rs\"\n\
+             +++ \"b/src/a b.rs\"\n\
+             @@ -1,2 +1,2 @@\n fn main() {\n-    uno();\n+    dos();\n"
+        );
+    }
+
+    #[test]
+    fn added_deleted_renamed_and_binary() {
+        let added = file(FileStatus::Added, vec![]).to_patch();
+        assert!(added.contains("new file mode"));
+        let mut deleted = file(FileStatus::Deleted, vec![]);
+        deleted.binary = true;
+        assert!(
+            deleted
+                .to_patch()
+                .ends_with("Binary files \"a/src/a b.rs\" and /dev/null differ\n")
+        );
+        let mut renamed = file(FileStatus::Renamed, vec![]);
+        renamed.old_path = Some(PathBuf::from("viejo.rs"));
+        assert!(
+            renamed
+                .to_patch()
+                .contains("rename from \"viejo.rs\"\nrename to \"src/a b.rs\"\n")
+        );
+    }
+
+    #[test]
+    fn quotes_special_characters() {
+        assert_eq!(
+            quote(Path::new("a\"b\\c\td\u{1}ñ")),
+            "a\\\"b\\\\c\\td\\001ñ"
+        );
     }
 }

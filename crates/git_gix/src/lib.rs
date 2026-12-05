@@ -278,29 +278,39 @@ impl RepoReader for GixRepo {
             .find(|c| path_of(c.location()) == path)
             .ok_or_else(|| GitError::ObjectNotFound(path.display().to_string()))?;
         let (status, old_path, old_id, new_id) = describe_change(change);
-        let old = old_id.map(|id| blob_data(&repo, id)).transpose()?;
-        let new = new_id.map(|id| blob_data(&repo, id)).transpose()?;
-        let old_bytes = old.as_deref().unwrap_or_default();
-        let new_bytes = new.as_deref().unwrap_or_default();
-        let binary = is_binary(old_bytes) || is_binary(new_bytes);
-        let hunks = if binary {
+        let old = load_side(&repo, old_id)?;
+        let new = load_side(&repo, new_id)?;
+        let too_large = old.too_large() || new.too_large();
+        let binary = !too_large && (old.is_binary() || new.is_binary());
+        let hunks = if binary || too_large {
             Vec::new()
         } else {
-            build_hunks(
-                &String::from_utf8_lossy(old_bytes),
-                &String::from_utf8_lossy(new_bytes),
-                context,
-            )
+            build_hunks(&old.text(), &new.text(), context)
         };
         Ok(FileDiff {
             path: path.to_path_buf(),
             old_path,
             status,
             binary,
-            old_size: old_bytes.len() as u64,
-            new_size: new_bytes.len() as u64,
+            too_large,
+            old_size: old.size(),
+            new_size: new.size(),
+            old_blob: old_id.filter(|id| !id.is_null()).map(to_oid),
+            new_blob: new_id.filter(|id| !id.is_null()).map(to_oid),
             hunks,
         })
+    }
+
+    fn blob(&self, id: Oid, max_bytes: u64) -> Result<Option<Vec<u8>>> {
+        let repo = self.local();
+        let id = to_gix(id)?;
+        let header = repo
+            .find_header(id)
+            .map_err(|_| GitError::ObjectNotFound(id.to_string()))?;
+        if header.kind() != gix::object::Kind::Blob || header.size() > max_bytes {
+            return Ok(None);
+        }
+        Ok(Some(repo.find_blob(id).map_err(be)?.take_data()))
     }
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary> {
@@ -498,16 +508,58 @@ fn describe_change(
     }
 }
 
-fn blob_data(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
-    if id.is_null() {
-        return Ok(Vec::new());
+/// Contenido de un lado de un cambio.
+enum Side {
+    /// No existe (archivo añadido o borrado).
+    Missing,
+    Data(Vec<u8>),
+    /// Supera [`MAX_TEXT_BYTES`]: no se carga.
+    TooLarge(u64),
+    /// No es un blob (submódulo).
+    Other,
+}
+
+impl Side {
+    fn too_large(&self) -> bool {
+        matches!(self, Side::TooLarge(_))
     }
+
+    fn is_binary(&self) -> bool {
+        match self {
+            Side::Data(data) => is_binary(data),
+            Side::Other => true,
+            Side::Missing | Side::TooLarge(_) => false,
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match self {
+            Side::Data(data) => data.len() as u64,
+            Side::TooLarge(size) => *size,
+            Side::Missing | Side::Other => 0,
+        }
+    }
+
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Side::Data(data) => String::from_utf8_lossy(data),
+            _ => std::borrow::Cow::Borrowed(""),
+        }
+    }
+}
+
+fn load_side(repo: &gix::Repository, id: Option<gix::ObjectId>) -> Result<Side> {
+    let Some(id) = id.filter(|id| !id.is_null()) else {
+        return Ok(Side::Missing);
+    };
     let header = repo.find_header(id).map_err(be)?;
-    if header.size() > MAX_TEXT_BYTES || header.kind() != gix::object::Kind::Blob {
-        // Submódulos (commits) o blobs enormes: no se cargan.
-        return Ok(vec![0]);
+    if header.kind() != gix::object::Kind::Blob {
+        return Ok(Side::Other);
     }
-    Ok(repo.find_blob(id).map_err(be)?.take_data())
+    if header.size() > MAX_TEXT_BYTES {
+        return Ok(Side::TooLarge(header.size()));
+    }
+    Ok(Side::Data(repo.find_blob(id).map_err(be)?.take_data()))
 }
 
 /// Heurística de Git: un NUL en los primeros 8000 bytes indica binario.
@@ -520,15 +572,14 @@ fn changed_files(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec
     let mut files = Vec::with_capacity(changes.len());
     for change in &changes {
         let (status, old_path, old_id, new_id) = describe_change(change);
-        let old = old_id.map(|id| blob_data(repo, id)).transpose()?;
-        let new = new_id.map(|id| blob_data(repo, id)).transpose()?;
-        let old = old.as_deref().unwrap_or_default();
-        let new = new.as_deref().unwrap_or_default();
-        let binary = is_binary(old) || is_binary(new);
+        let old = load_side(repo, old_id)?;
+        let new = load_side(repo, new_id)?;
+        // Los archivos enormes se listan como binarios: sin contar líneas.
+        let binary = old.is_binary() || new.is_binary() || old.too_large() || new.too_large();
         let (additions, deletions) = if binary {
             (0, 0)
         } else {
-            hunks::count_changes(&String::from_utf8_lossy(old), &String::from_utf8_lossy(new))
+            hunks::count_changes(&old.text(), &new.text())
         };
         files.push(FileChange {
             path: path_of(change.location()),

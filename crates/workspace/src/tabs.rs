@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use freekraken_db::session::{self, TabToSave};
+use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent};
 use freekraken_git::RepoReader;
 use freekraken_graph_view::GraphView;
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{RepoEvent, Repository};
+use freekraken_repo_state::{DetailState, NodeId, RepoEvent, Repository};
 use freekraken_telemetry::{ACTIVITY_TARGET, RepoId, UsageEvent};
 use gpui::{
     AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Subscription, Window,
@@ -20,13 +21,15 @@ use crate::actions::{CloseTab, NextTab, OpenRepository, PreviousTab, Refresh};
 /// Perfil de sesión por defecto (los perfiles llegan más adelante).
 pub(crate) const PROFILE: &str = "default";
 
-/// Una pestaña con su repo y su grafo.
+/// Una pestaña con su repo, su grafo y su vista de diff.
 pub(crate) struct RepoTab {
     pub repo: Entity<Repository>,
     pub graph: Entity<GraphView>,
+    /// Ocupa el centro en lugar del grafo mientras tiene un archivo abierto.
+    pub diff: Entity<DiffView>,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl RepoTab {
@@ -135,15 +138,23 @@ impl Workspace {
         let repo = cx.new(|cx| Repository::new(reader, watch, cx));
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
         let graph = cx.new(|cx| GraphView::new(repo.clone(), row_height, cx));
-        let subscription = cx.subscribe(&repo, |this, repo, event, cx| {
-            this.on_repo_event(&repo, *event, cx);
-        });
+        let diff_settings = self.settings.diff.clone();
+        let diff = cx.new(|cx| DiffView::new(repo.read(cx).reader().clone(), diff_settings, cx));
+        let subscriptions = [
+            cx.subscribe(&repo, |this, repo, event, cx| {
+                this.on_repo_event(&repo, *event, cx);
+            }),
+            cx.subscribe_in(&diff, window, |this, _, event, window, cx| {
+                this.on_diff_event(event, window, cx);
+            }),
+        ];
         self.tabs.push(RepoTab {
             repo,
             graph,
+            diff,
             db_id,
             alias,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
         self.services.usage.record(&UsageEvent::RepoOpened {
@@ -161,6 +172,21 @@ impl Workspace {
         event: RepoEvent,
         cx: &mut Context<Self>,
     ) {
+        if event == RepoEvent::SelectionChanged {
+            // Otro commit seleccionado: el diff abierto ya no corresponde.
+            let selected = repo.read(cx).selected();
+            if let Some(tab) = self.tabs.iter().find(|t| t.repo == *repo) {
+                let stale = tab
+                    .diff
+                    .read(cx)
+                    .target()
+                    .is_some_and(|target| selected != Some(NodeId::Commit(target.commit)));
+                if stale {
+                    tab.diff.update(cx, DiffView::close);
+                }
+            }
+        }
+
         let is_active = self
             .active_tab()
             .is_some_and(|tab| tab.repo.entity_id() == repo.entity_id());
@@ -183,6 +209,52 @@ impl Workspace {
         }
     }
 
+    fn on_diff_event(
+        &mut self,
+        event: &DiffViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DiffViewEvent::Closed => {
+                if let Some(tab) = self.active_tab() {
+                    let graph = tab.graph.clone();
+                    window.focus(&graph.focus_handle(cx), cx);
+                }
+            }
+            DiffViewEvent::SettingsChanged(diff) => {
+                let diff = diff.clone();
+                for tab in &self.tabs {
+                    tab.diff
+                        .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
+                }
+                self.update_settings(cx, |settings| settings.diff = diff);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Abre el diff de `path` en el commit seleccionado de la pestaña activa.
+    pub fn open_file_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let DetailState::Ready(detail) = tab.repo.read(cx).detail().clone() else {
+            return;
+        };
+        let target = DiffTarget {
+            commit: detail.info.oid,
+            path,
+            files: detail.files.iter().map(|f| f.path.clone()).collect(),
+        };
+        let diff = tab.diff.clone();
+        diff.update(cx, |diff, cx| diff.open(target, window, cx));
+        cx.notify();
+    }
+
+    /// Vista de diff de la pestaña activa (para tests y para la barra de estado).
+    pub fn active_diff(&self) -> Option<Entity<DiffView>> {
+        self.active_tab().map(|tab| tab.diff.clone())
+    }
+
     pub(crate) fn active_tab(&self) -> Option<&RepoTab> {
         self.active.and_then(|ix| self.tabs.get(ix))
     }
@@ -192,8 +264,13 @@ impl Workspace {
             return;
         }
         self.active = Some(ix);
-        let graph = self.tabs[ix].graph.clone();
-        window.focus(&graph.focus_handle(cx), cx);
+        let tab = &self.tabs[ix];
+        let focus = if tab.diff.read(cx).is_open() {
+            tab.diff.focus_handle(cx)
+        } else {
+            tab.graph.focus_handle(cx)
+        };
+        window.focus(&focus, cx);
         self.save_session(cx);
         cx.notify();
     }

@@ -9,7 +9,7 @@ mod error;
 mod oid;
 mod refs;
 
-pub use diff::{DiffLine, DiffLineKind, FileChange, FileDiff, FileStatus, Hunk};
+pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
 pub use error::GitError;
 pub use oid::{Oid, ParseOidError};
 pub use refs::{
@@ -129,8 +129,12 @@ pub trait RepoReader: Send + Sync {
 
     fn commit_detail(&self, oid: Oid) -> Result<CommitDetail>;
 
-    /// Diff de un archivo de un commit respecto a su primer padre.
+    /// Diff de un archivo de un commit respecto a su primer padre. Con
+    /// [`FULL_CONTEXT`] los hunks traen el archivo completo.
     fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff>;
+
+    /// Contenido de un blob, hasta `max_bytes`. `None` si es más grande.
+    fn blob(&self, id: Oid, max_bytes: u64) -> Result<Option<Vec<u8>>>;
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary>;
 }

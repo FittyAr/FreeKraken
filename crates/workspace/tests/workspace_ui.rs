@@ -200,6 +200,57 @@ fn selecting_a_commit_loads_its_detail(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn commit_files_open_a_diff_that_esc_closes(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("dos");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    let head: freekraken_git::Oid = repo.head().parse().unwrap();
+    active.update(h.cx, |r, cx| r.select(NodeId::Commit(head), cx));
+    h.cx.run_until_parked();
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_file_diff("README.md".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let diff = ws.read_with(h.cx, |w, _| w.active_diff()).unwrap();
+    diff.read_with(h.cx, |d, _| {
+        assert!(d.is_open());
+        let file = d.file_diff().expect("diff cargado");
+        assert_eq!(file.path, std::path::Path::new("README.md"));
+        assert_eq!((file.additions(), file.deletions()), (2, 0));
+    });
+
+    // Cambiar la disposición se guarda en las preferencias.
+    diff.update(h.cx, |d, cx| {
+        d.change_settings(|s| s.layout = freekraken_settings::DiffLayout::Split, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        saved_settings(&h.services).diff.layout,
+        freekraken_settings::DiffLayout::Split
+    );
+
+    // Esc vuelve al grafo.
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert!(diff.read_with(h.cx, |d, _| !d.is_open()));
+
+    // Seleccionar otro commit cierra el diff abierto.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_file_diff("README.md".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    active.update(h.cx, |r, cx| r.select_relative(1, cx));
+    h.cx.run_until_parked();
+    assert!(diff.read_with(h.cx, |d, _| !d.is_open()));
+}
+
+#[gpui::test]
 fn tabs_close_cycle_and_restore(cx: &mut TestAppContext) {
     let h = open(cx);
     let a = sample_repo("a");

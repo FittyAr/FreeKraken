@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 freekraken-db.workspace = true
+freekraken-diff-view.workspace = true
 freekraken-git.workspace = true
 freekraken-graph-view.workspace = true
 freekraken-i18n.workspace = true

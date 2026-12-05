@@ -194,6 +194,12 @@ impl Workspace {
                     .update(cx, |graph, cx| graph.set_row_height(height, cx));
             }
         }
+        if settings.diff != self.settings.diff {
+            for tab in &self.tabs {
+                let diff = settings.diff.clone();
+                tab.diff.update(cx, |view, cx| view.set_settings(diff, cx));
+            }
+        }
         self.settings = settings;
         tracing::info!(target: ACTIVITY_TARGET, "{}", t("activity.settings_reloaded"));
         cx.refresh_windows();
@@ -201,7 +207,11 @@ impl Workspace {
     }
 
     /// Cambia las preferencias desde la UI y las guarda en segundo plano.
-    fn update_settings(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Settings)) {
+    pub(crate) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Settings),
+    ) {
         edit(&mut self.settings);
         let path = self.services.paths.settings_file();
         let snapshot = self.settings.clone();
@@ -479,7 +489,12 @@ impl Workspace {
             .bg(cx.theme().background)
             .when(pending_consent, |this| this.child(self.render_consent(cx)));
         if let Some(tab) = self.active_tab() {
-            return center.child(div().flex_1().min_h_0().child(tab.graph.clone()));
+            let body = if tab.diff.read(cx).is_open() {
+                tab.diff.clone().into_any_element()
+            } else {
+                tab.graph.clone().into_any_element()
+            };
+            return center.child(div().flex_1().min_h_0().child(body));
         }
         center.child(
             v_flex()

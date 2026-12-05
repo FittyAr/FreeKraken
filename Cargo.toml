@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 # Crates internos
 freekraken-db = { path = "crates/db" }
+freekraken-diff-view = { path = "crates/diff_view" }
 freekraken-git = { path = "crates/git" }
 freekraken-git-gix = { path = "crates/git_gix" }
 freekraken-graph = { path = "crates/graph" }

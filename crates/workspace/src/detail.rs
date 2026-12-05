@@ -7,7 +7,8 @@
     reason = "funciones de render declarativas; se mantienen como métodos para acceder al estado"
 )]
 
-use freekraken_git::{CommitDetail, FileStatus, Oid, Signature};
+use freekraken_diff_view::status_color;
+use freekraken_git::{CommitDetail, Oid, Signature};
 use freekraken_graph_view::format::full_date;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{DetailState, GraphItem, NodeId};
@@ -16,21 +17,11 @@ use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
 use crate::Workspace;
-
-fn status_color(status: FileStatus, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match status {
-        FileStatus::Added | FileStatus::Copied => theme.success,
-        FileStatus::Deleted => theme.danger,
-        FileStatus::Renamed | FileStatus::TypeChange => theme.info,
-        FileStatus::Modified => theme.warning,
-    }
-}
 
 impl Workspace {
     pub(crate) fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -79,6 +70,11 @@ impl Workspace {
         let same_committer =
             info.author.name == info.committer.name && info.author.email == info.committer.email;
         let additions: u32 = detail.files.iter().map(|f| f.additions).sum();
+        // Archivo cuyo diff está abierto, para resaltarlo en la lista.
+        let open_path = self.active_tab().and_then(|tab| {
+            let target = tab.diff.read(cx).target()?;
+            (target.commit == info.oid).then(|| target.path.clone())
+        });
         let deletions: u32 = detail.files.iter().map(|f| f.deletions).sum();
 
         v_flex()
@@ -163,6 +159,8 @@ impl Workspace {
                 v_flex().children(detail.files.iter().enumerate().map(|(ix, file)| {
                     let color = status_color(file.status, cx);
                     let path = file.path.display().to_string();
+                    let is_open = open_path.as_ref() == Some(&file.path);
+                    let file_path = file.path.clone();
                     let tooltip: SharedString = match &file.old_path {
                         Some(old) => format!("{} → {path}", old.display()).into(),
                         None => path.clone().into(),
@@ -171,8 +169,15 @@ impl Workspace {
                         .id(("file", ix))
                         .h(px(22.))
                         .gap_2()
+                        .px_1()
+                        .rounded(cx.theme().radius)
                         .text_xs()
+                        .cursor_pointer()
+                        .when(is_open, |this| this.bg(cx.theme().list_active))
                         .hover(|s| s.bg(cx.theme().list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_file_diff(file_path.clone(), window, cx);
+                        }))
                         .tooltip(move |window, cx| {
                             gpui::component::tooltip::Tooltip::new(tooltip.clone())
                                 .build(window, cx)

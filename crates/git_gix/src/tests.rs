@@ -311,6 +311,45 @@ fn binary_files_have_no_hunks() {
     assert!(diff.hunks.is_empty());
     assert_eq!(diff.new_size, 5);
     assert!(gix.commit_detail(oid(&head)).unwrap().files[0].binary);
+
+    // El blob se puede leer para previsualizarlo, salvo que supere el límite.
+    let blob = diff.new_blob.unwrap();
+    assert_eq!(gix.blob(blob, 100).unwrap(), Some(vec![0u8, 1, 2, 3, 0]));
+    assert_eq!(gix.blob(blob, 4).unwrap(), None);
+    assert_eq!(diff.old_blob, None);
+}
+
+#[test]
+fn full_context_diff_is_the_whole_file() {
+    let repo = TestRepo::new();
+    let before: String = (1..=40).map(|n| format!("{n}\n")).collect();
+    repo.commit("n.txt", &before, "Base");
+    let after = before.replacen("20\n", "veinte\n", 1);
+    let head = repo.commit("n.txt", &after, "Cambia");
+    let diff = open(&repo)
+        .commit_file_diff(oid(&head), Path::new("n.txt"), freekraken_git::FULL_CONTEXT)
+        .unwrap();
+    assert_eq!(diff.hunks.len(), 1);
+    assert_eq!(diff.hunks[0].lines.len(), 41);
+    assert!(diff.to_patch().contains("@@ -1,40 +1,40 @@\n 1\n"));
+}
+
+#[test]
+fn huge_files_are_flagged_instead_of_diffed() {
+    let repo = TestRepo::new();
+    let line = "x".repeat(1023) + "\n";
+    let big = line.repeat(9 * 1024);
+    repo.commit("grande.txt", &big, "Grande");
+    let head = repo.commit("grande.txt", &(big.clone() + "fin\n"), "Más");
+    let gix = open(&repo);
+    let diff = gix
+        .commit_file_diff(oid(&head), Path::new("grande.txt"), 3)
+        .unwrap();
+    assert!(diff.too_large);
+    assert!(!diff.binary);
+    assert!(diff.hunks.is_empty());
+    assert!(diff.new_size > 9 * 1024 * 1024);
+    assert!(gix.commit_detail(oid(&head)).unwrap().files[0].binary);
 }
 
 #[test]
