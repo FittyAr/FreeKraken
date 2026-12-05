@@ -18,7 +18,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Repo = 'FittyAr/FreeKraken'
 # Clave pública de las releases (la misma que packaging/minisign.pub).
-$PubKeyDefault = 'PENDIENTE'
+$PubKeyDefault = 'RWTQF7xZNMuYlAvFsM0w7DlYzUdQq7oQRIhTF5mvWEVwyTpL48BbWTFa'
 $PubKey = if ($env:FREEKRAKEN_PUBKEY) { $env:FREEKRAKEN_PUBKEY } else { $PubKeyDefault }
 
 function Say($Text) { Write-Host "freekraken: $Text" }

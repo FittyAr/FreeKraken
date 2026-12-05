@@ -276,4 +276,9 @@ fn install_scripts_embed_the_release_key() {
     let ps1 = include_str!("../../../scripts/install.ps1");
     assert!(sh.contains(&format!("PUBKEY_DEFAULT=\"{key}\"")));
     assert!(ps1.contains(&format!("$PubKeyDefault = '{key}'")));
+    // La clave incluida en la app es válida.
+    assert!(matches!(
+        Updater::new(DEFAULT_REPO, file, "1.0.0"),
+        Ok(_) | Err(UpdateError::UnsupportedTarget)
+    ));
 }

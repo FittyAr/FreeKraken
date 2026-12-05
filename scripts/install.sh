@@ -17,7 +17,7 @@ set -eu
 
 REPO="FittyAr/FreeKraken"
 # Clave pública de las releases (la misma que packaging/minisign.pub).
-PUBKEY_DEFAULT="PENDIENTE"
+PUBKEY_DEFAULT="RWTQF7xZNMuYlAvFsM0w7DlYzUdQq7oQRIhTF5mvWEVwyTpL48BbWTFa"
 PUBKEY="${FREEKRAKEN_PUBKEY:-$PUBKEY_DEFAULT}"
 PREFIX="${FREEKRAKEN_PREFIX:-$HOME/.local}"
 
