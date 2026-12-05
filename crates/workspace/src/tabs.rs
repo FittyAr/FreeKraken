@@ -7,7 +7,7 @@ use std::sync::Arc;
 use freekraken_db::session::{self, TabToSave};
 use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent};
 use freekraken_git::{Oid, RepoReader};
-use freekraken_graph_view::GraphView;
+use freekraken_graph_view::{GraphView, GraphViewEvent};
 use freekraken_history_view::{BlameView, FileHistoryView, HistoryEvent};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{DetailState, NodeId, RepoEvent, Repository};
@@ -35,7 +35,7 @@ pub(crate) struct RepoTab {
     pub blame: Entity<BlameView>,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl RepoTab {
@@ -157,7 +157,9 @@ impl Workspace {
         let watch = self.services.watch_files;
         let repo = cx.new(|cx| Repository::new(reader, watch, cx));
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
-        let graph = cx.new(|cx| GraphView::new(repo.clone(), row_height, cx));
+        let graph_settings = self.settings.graph.clone();
+        let graph =
+            cx.new(|cx| GraphView::new(repo.clone(), row_height, graph_settings, window, cx));
         let diff_settings = self.settings.diff.clone();
         let reader = repo.read(cx).reader().clone();
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
@@ -175,6 +177,16 @@ impl Workspace {
             }),
             cx.subscribe_in(&blame, window, |this, _, event, window, cx| {
                 this.on_history_event(event, window, cx);
+            }),
+            cx.subscribe(&graph, |this, _, event: &GraphViewEvent, cx| match event {
+                GraphViewEvent::SettingsChanged(graph) => {
+                    let graph = graph.clone();
+                    for tab in &this.tabs {
+                        tab.graph
+                            .update(cx, |view, cx| view.set_settings(graph.clone(), cx));
+                    }
+                    this.update_settings(cx, |settings| settings.graph = graph);
+                }
             }),
         ];
         self.tabs.push(RepoTab {

@@ -7,6 +7,7 @@
 extern crate gpui_kit as gpui;
 
 pub mod format;
+pub mod search;
 
 use std::sync::Arc;
 
@@ -14,24 +15,39 @@ use freekraken_git::{RefKind, RefLabel};
 use freekraken_graph::Row;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{GraphItem, LoadState, RepoEvent, RepoSnapshot, Repository};
+use freekraken_settings::GraphSettings;
 use freekraken_ui::{IconName, lane_color};
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, BorderStyle, Bounds, Context, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathBuilder, Pixels,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, actions, canvas, div, fill, outline, point, px,
-    size, uniform_list,
+    App, AppContext as _, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    PathBuilder, Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, UniformListScrollHandle, Window, actions, canvas, div, fill,
+    outline, point, px, size, uniform_list,
 };
 
 /// Contexto de teclado del grafo.
 pub const CONTEXT: &str = "CommitGraph";
+/// Contexto de teclado del buscador del grafo.
+pub const SEARCH_CONTEXT: &str = "GraphSearch";
 
 actions!(
     commit_graph,
-    [SelectPrevious, SelectNext, SelectFirst, SelectLast, ShowAll]
+    [
+        SelectPrevious,
+        SelectNext,
+        SelectFirst,
+        SelectLast,
+        ShowAll,
+        FocusSearch,
+        ClearSearch
+    ]
 );
 
 /// Ancho de cada carril.
@@ -46,10 +62,19 @@ const REFS_WIDTH: f32 = 180.0;
 const AUTHOR_WIDTH: f32 = 140.0;
 const DATE_WIDTH: f32 = 90.0;
 const SHA_WIDTH: f32 = 72.0;
+/// Opacidad de las filas que no cumplen la búsqueda, el autor o el resaltado.
+const DIMMED: f32 = 0.35;
+/// Autores que se ofrecen en el filtro.
+const AUTHOR_LIMIT: usize = 30;
 
 /// Registra los atajos del grafo.
 pub fn init(cx: &mut App) {
     let ctx = Some(CONTEXT);
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevious, ctx),
         KeyBinding::new("down", SelectNext, ctx),
@@ -57,7 +82,16 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("j", SelectNext, ctx),
         KeyBinding::new("home", SelectFirst, ctx),
         KeyBinding::new("end", SelectLast, ctx),
+        KeyBinding::new(find, FocusSearch, ctx),
+        KeyBinding::new("escape", ClearSearch, Some(SEARCH_CONTEXT)),
     ]);
+}
+
+/// Eventos del grafo para el workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphViewEvent {
+    /// El usuario cambió columnas u opciones desde la barra.
+    SettingsChanged(GraphSettings),
 }
 
 /// Vista del grafo de un repo.
@@ -66,24 +100,69 @@ pub struct GraphView {
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     row_height: Pixels,
-    _subscription: Subscription,
+    settings: GraphSettings,
+    search: Entity<InputState>,
+    /// Filas que coinciden con la búsqueda.
+    matches: Vec<usize>,
+    /// Posición en `matches` de la coincidencia actual.
+    current_match: Option<usize>,
+    /// Email del autor filtrado.
+    author: Option<String>,
+    hovered_row: Option<usize>,
+    _subscriptions: [Subscription; 2],
 }
 
+impl EventEmitter<GraphViewEvent> for GraphView {}
+
 impl GraphView {
-    pub fn new(repo: Entity<Repository>, row_height: Pixels, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&repo, |this, _, event, cx| match event {
-            RepoEvent::SelectionChanged => {
-                this.scroll_to_selection(cx);
-                cx.notify();
-            }
-            RepoEvent::SnapshotChanged | RepoEvent::DetailChanged => cx.notify(),
-        });
+    pub fn new(
+        repo: Entity<Repository>,
+        row_height: Pixels,
+        settings: GraphSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("graph.search")));
+        let subscriptions = [
+            cx.subscribe(&repo, |this, _, event, cx| match event {
+                RepoEvent::SelectionChanged => {
+                    this.scroll_to_selection(cx);
+                    cx.notify();
+                }
+                RepoEvent::SnapshotChanged => {
+                    this.refresh_matches(cx);
+                    cx.notify();
+                }
+                RepoEvent::DetailChanged | RepoEvent::HighlightChanged => cx.notify(),
+            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.refresh_matches(cx);
+                        this.step_match(0, cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        this.step_match(if *shift { -1 } else { 1 }, cx);
+                        let _ = window;
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            ),
+        ];
         Self {
             repo,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             row_height,
-            _subscription: subscription,
+            settings,
+            search,
+            matches: Vec::new(),
+            current_match: None,
+            author: None,
+            hovered_row: None,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -96,6 +175,90 @@ impl GraphView {
             self.row_height = height;
             cx.notify();
         }
+    }
+
+    pub fn settings(&self) -> &GraphSettings {
+        &self.settings
+    }
+
+    /// Aplica preferencias que llegan del archivo de ajustes.
+    pub fn set_settings(&mut self, settings: GraphSettings, cx: &mut Context<Self>) {
+        if self.settings != settings {
+            self.settings = settings;
+            cx.notify();
+        }
+    }
+
+    /// Cambia preferencias desde la barra y avisa al workspace.
+    pub fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut GraphSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.settings.clone();
+        change(&mut settings);
+        if settings != self.settings {
+            self.settings = settings.clone();
+            cx.emit(GraphViewEvent::SettingsChanged(settings));
+            cx.notify();
+        }
+    }
+
+    /// Filas que coinciden con la búsqueda actual.
+    pub fn matches(&self) -> &[usize] {
+        &self.matches
+    }
+
+    pub fn author_filter(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    /// Filtra (atenúa) los commits que no son de `email`.
+    pub fn set_author_filter(&mut self, email: Option<String>, cx: &mut Context<Self>) {
+        self.author = email.map(|e| e.to_lowercase());
+        cx.notify();
+    }
+
+    /// Escribe una búsqueda (como si la tecleara el usuario).
+    pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| {
+            state.set_value(query.to_owned(), window, cx);
+        });
+        self.refresh_matches(cx);
+        self.step_match(0, cx);
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().to_string()
+    }
+
+    fn refresh_matches(&mut self, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        self.matches = self
+            .repo
+            .read(cx)
+            .snapshot()
+            .map_or_default(|s| search::find_matches(&s.items, &query));
+        self.current_match = None;
+        cx.notify();
+    }
+
+    /// Va a la coincidencia siguiente (`1`), anterior (`-1`) o a la primera (`0`).
+    pub fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.matches.is_empty() {
+            self.current_match = None;
+            cx.notify();
+            return;
+        }
+        let len = self.matches.len();
+        let next = match (self.current_match, delta) {
+            (None, d) if d < 0 => len - 1,
+            (None, _) | (Some(_), 0) => 0,
+            (Some(i), d) if d < 0 => (i + len - 1) % len,
+            (Some(i), _) => (i + 1) % len,
+        };
+        self.current_match = Some(next);
+        self.select_index(self.matches[next], cx);
     }
 
     fn scroll_to_selection(&self, cx: &App) {
@@ -117,6 +280,13 @@ impl GraphView {
             .map(GraphItem::node_id);
         if let Some(id) = id {
             self.repo.update(cx, |repo, cx| repo.select(id, cx));
+        }
+    }
+
+    fn set_hovered(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        if self.hovered_row != ix {
+            self.hovered_row = ix;
+            cx.notify();
         }
     }
 
@@ -146,7 +316,190 @@ impl GraphView {
         self.repo.update(cx, Repository::load_all);
     }
 
-    fn render_header(graph_width: Pixels, cx: &App) -> impl IntoElement {
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.search.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn on_clear_search(&mut self, _: &ClearSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        self.refresh_matches(cx);
+        window.focus(&self.focus_handle, cx);
+    }
+
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
+    fn render_toolbar(
+        &self,
+        snapshot: Option<&Arc<RepoSnapshot>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let has_query = !self.query(cx).trim().is_empty();
+        let count = match (has_query, self.current_match) {
+            (false, _) => None,
+            (true, Some(i)) => Some(t_with(
+                "graph.match_position",
+                &[
+                    ("n", &(i + 1).to_string()),
+                    ("total", &self.matches.len().to_string()),
+                ],
+            )),
+            (true, None) => Some(t_with(
+                "graph.match_count",
+                &[("count", &self.matches.len().to_string())],
+            )),
+        };
+        let no_matches = self.matches.is_empty();
+        let authors = snapshot.map_or_else(Vec::new, |s| search::authors(&s.items, AUTHOR_LIMIT));
+        let author_label = self
+            .author
+            .as_ref()
+            .and_then(|email| authors.iter().find(|a| a.email == *email))
+            .map_or_else(|| t("graph.all_authors"), |a| a.name.clone());
+        let filtering = self.repo.read(cx).filter().is_active();
+        let settings = self.settings.clone();
+        let view = cx.entity();
+
+        h_flex()
+            .h(px(34.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .key_context(SEARCH_CONTEXT)
+                    .w(px(260.))
+                    .on_action(cx.listener(Self::on_clear_search))
+                    .child(
+                        Input::new(&self.search)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).xsmall()),
+                    ),
+            )
+            .when_some(count, |this, count| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(count),
+                )
+                .child(
+                    Button::new("graph-prev-match")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ChevronUp))
+                        .tooltip(t("graph.previous_match"))
+                        .disabled(no_matches)
+                        .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
+                )
+                .child(
+                    Button::new("graph-next-match")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ChevronDown))
+                        .tooltip(t("graph.next_match"))
+                        .disabled(no_matches)
+                        .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
+                )
+            })
+            .child(div().flex_1())
+            .when(filtering, |this| {
+                this.child(
+                    Button::new("graph-clear-filter")
+                        .xsmall()
+                        .outline()
+                        .icon(Icon::new(IconName::EyeOff))
+                        .label(t("graph.filter_active"))
+                        .tooltip(t("graph.clear_filter"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.repo.update(cx, |repo, cx| {
+                                repo.update_filter(freekraken_repo_state::RefFilter::clear, cx);
+                            });
+                        })),
+                )
+            })
+            .child({
+                let view = view.clone();
+                let current = self.author.clone();
+                Button::new("graph-author")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::User))
+                    .label(author_label)
+                    .selected(self.author.is_some())
+                    .dropdown_menu(move |menu, _, _| {
+                        let view_all = view.clone();
+                        let mut menu = menu.item(
+                            PopupMenuItem::new(t("graph.all_authors"))
+                                .checked(current.is_none())
+                                .on_click(move |_, _, cx| {
+                                    view_all
+                                        .update(cx, |this, cx| this.set_author_filter(None, cx));
+                                }),
+                        );
+                        menu = menu.separator();
+                        for author in &authors {
+                            let view = view.clone();
+                            let email = author.email.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("{} ({})", author.name, author.commits))
+                                    .checked(current.as_deref() == Some(author.email.as_str()))
+                                    .on_click(move |_, _, cx| {
+                                        let email = email.clone();
+                                        view.update(cx, |this, cx| {
+                                            this.set_author_filter(Some(email), cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    })
+            })
+            .child({
+                let view = view.clone();
+                Button::new("graph-columns")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Columns2))
+                    .tooltip(t("graph.columns"))
+                    .dropdown_menu(move |menu, _, _| {
+                        let toggle =
+                            |label: &str, checked: bool, change: fn(&mut GraphSettings)| {
+                                let view = view.clone();
+                                PopupMenuItem::new(t(label)).checked(checked).on_click(
+                                    move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.change_settings(change, cx);
+                                        });
+                                    },
+                                )
+                            };
+                        menu.item(toggle("graph.col.refs", settings.show_refs, |s| {
+                            s.show_refs = !s.show_refs;
+                        }))
+                        .item(toggle("graph.col.author", settings.show_author, |s| {
+                            s.show_author = !s.show_author;
+                        }))
+                        .item(toggle("graph.col.date", settings.show_date, |s| {
+                            s.show_date = !s.show_date;
+                        }))
+                        .item(toggle("graph.col.sha", settings.show_sha, |s| {
+                            s.show_sha = !s.show_sha;
+                        }))
+                        .separator()
+                        .item(toggle(
+                            "graph.highlight_on_hover",
+                            settings.highlight_on_hover,
+                            |s| s.highlight_on_hover = !s.highlight_on_hover,
+                        ))
+                    })
+            })
+    }
+
+    fn render_header(&self, graph_width: Pixels, cx: &App) -> impl IntoElement {
         let cell = |w: Option<f32>, key: &str| {
             let d = div().px_2().truncate().child(t(key));
             match w {
@@ -154,6 +507,7 @@ impl GraphView {
                 None => d.flex_1().min_w_0(),
             }
         };
+        let s = &self.settings;
         h_flex()
             .h(px(24.))
             .flex_shrink_0()
@@ -162,7 +516,9 @@ impl GraphView {
             .bg(cx.theme().table_head)
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(cell(Some(REFS_WIDTH), "graph.col.refs"))
+            .when(s.show_refs, |this| {
+                this.child(cell(Some(REFS_WIDTH), "graph.col.refs"))
+            })
             .child(
                 div()
                     .w(graph_width)
@@ -172,9 +528,15 @@ impl GraphView {
                     .child(t("graph.col.graph")),
             )
             .child(cell(None, "graph.col.message"))
-            .child(cell(Some(AUTHOR_WIDTH), "graph.col.author"))
-            .child(cell(Some(DATE_WIDTH), "graph.col.date"))
-            .child(cell(Some(SHA_WIDTH), "graph.col.sha"))
+            .when(s.show_author, |this| {
+                this.child(cell(Some(AUTHOR_WIDTH), "graph.col.author"))
+            })
+            .when(s.show_date, |this| {
+                this.child(cell(Some(DATE_WIDTH), "graph.col.date"))
+            })
+            .when(s.show_sha, |this| {
+                this.child(cell(Some(SHA_WIDTH), "graph.col.sha"))
+            })
     }
 
     fn render_message(text: &str, cx: &App) -> gpui::Div {
@@ -233,7 +595,21 @@ struct RowData {
     item: GraphItem,
     row: Row,
     labels: Vec<RefLabel>,
+    /// Rama dueña, para la etiqueta fantasma.
+    ghost: Option<RefLabel>,
     selected: bool,
+    dimmed: bool,
+}
+
+/// Lo común a todas las filas de un frame.
+struct RowContext {
+    view: Entity<GraphView>,
+    repo: Entity<Repository>,
+    settings: GraphSettings,
+    graph_width: Pixels,
+    row_height: Pixels,
+    dark: bool,
+    now: i64,
 }
 
 impl Render for GraphView {
@@ -242,6 +618,10 @@ impl Render for GraphView {
         let state = repo.state().clone();
         let snapshot = repo.snapshot().cloned();
         let selected = repo.selected();
+        let highlight = repo
+            .highlight()
+            .filter(|_| self.settings.highlight_on_hover)
+            .map(str::to_owned);
 
         let base = v_flex()
             .id("commit-graph")
@@ -252,8 +632,10 @@ impl Render for GraphView {
             .on_action(cx.listener(Self::on_first))
             .on_action(cx.listener(Self::on_last))
             .on_action(cx.listener(Self::on_show_all))
+            .on_action(cx.listener(Self::on_focus_search))
             .size_full()
-            .bg(cx.theme().background);
+            .bg(cx.theme().background)
+            .child(self.render_toolbar(snapshot.as_ref(), cx));
 
         let Some(snapshot) = snapshot else {
             let text = match state {
@@ -268,11 +650,19 @@ impl Render for GraphView {
 
         let lanes = f32::from(snapshot.max_width().clamp(1, 24));
         let graph_width = px(lanes * LANE_WIDTH + 2.0 * GRAPH_PAD);
-        let row_height = self.row_height;
-        let dark = cx.theme().is_dark();
-        let now = jiff::Timestamp::now().as_second();
         let list_snapshot: Arc<RepoSnapshot> = snapshot.clone();
-        let view = cx.entity();
+        let query = search::normalize(&self.query(cx));
+        let author = self.author.clone();
+        let hovered = self.hovered_row;
+        let ctx = Arc::new(RowContext {
+            view: cx.entity(),
+            repo: self.repo.clone(),
+            settings: self.settings.clone(),
+            graph_width,
+            row_height: self.row_height,
+            dark: cx.theme().is_dark(),
+            now: jiff::Timestamp::now().as_second(),
+        });
 
         let list = uniform_list(
             "commit-graph-rows",
@@ -285,14 +675,28 @@ impl Render for GraphView {
                             .oid()
                             .and_then(|oid| list_snapshot.labels.get(&oid).cloned())
                             .unwrap_or_default();
+                        let owner = list_snapshot.owner_of(ix);
+                        let is_selected = selected == Some(item.node_id());
+                        let dimmed = (!query.is_empty() && !search::matches(&item, &query))
+                            || author
+                                .as_ref()
+                                .is_some_and(|a| search::author_email(&item).as_ref() != Some(a))
+                            || highlight
+                                .as_ref()
+                                .is_some_and(|h| owner.is_none_or(|o| o.name != *h));
+                        let ghost = (labels.is_empty() && (is_selected || hovered == Some(ix)))
+                            .then(|| owner.cloned())
+                            .flatten();
                         let data = RowData {
-                            selected: selected == Some(item.node_id()),
+                            selected: is_selected,
                             ix,
                             row: list_snapshot.rows[ix].clone(),
                             item,
                             labels,
+                            ghost,
+                            dimmed,
                         };
-                        render_row(&data, &view, graph_width, row_height, dark, now, cx)
+                        render_row(&data, &ctx, cx)
                     })
                     .collect()
             },
@@ -300,23 +704,16 @@ impl Render for GraphView {
         .track_scroll(&self.scroll)
         .flex_1();
 
-        base.child(Self::render_header(graph_width, cx))
+        base.child(self.render_header(graph_width, cx))
             .child(list)
             .children(Self::render_footer(&snapshot, cx))
     }
 }
 
-fn render_row(
-    data: &RowData,
-    view: &Entity<GraphView>,
-    graph_width: Pixels,
-    row_height: Pixels,
-    dark: bool,
-    now: i64,
-    cx: &App,
-) -> gpui::AnyElement {
+#[allow(clippy::too_many_lines, reason = "render declarativo de una fila")]
+fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
     let theme = cx.theme();
-    let node_color = lane_color(data.row.color as usize, dark);
+    let node_color = lane_color(data.row.color as usize, ctx.dark);
     let (message, author, when, sha, muted) = match &data.item {
         GraphItem::Wip(status) => (
             t_with("graph.wip", &[("count", &status.total().to_string())]),
@@ -328,14 +725,14 @@ fn render_row(
         GraphItem::Commit(c) => (
             c.summary.clone(),
             c.author.name.clone(),
-            format::relative_time(c.author.time, now),
+            format::relative_time(c.author.time, ctx.now),
             c.oid.short(7),
             false,
         ),
         GraphItem::Stash(s) => (
             s.message.clone(),
             String::new(),
-            format::relative_time(s.time, now),
+            format::relative_time(s.time, ctx.now),
             s.oid.short(7),
             true,
         ),
@@ -345,11 +742,13 @@ fn render_row(
         _ => None,
     };
     let ix = data.ix;
-    let view = view.clone();
+    let view = ctx.view.clone();
+    let hover_view = ctx.view.clone();
+    let s = &ctx.settings;
 
     h_flex()
         .id(("graph-row", ix))
-        .h(row_height)
+        .h(ctx.row_height)
         .w_full()
         .text_sm()
         .cursor_pointer()
@@ -357,53 +756,71 @@ fn render_row(
         .when(!data.selected, |this| {
             this.hover(|s| s.bg(theme.list_hover))
         })
+        .when(data.dimmed, |this| this.opacity(DIMMED))
+        .on_hover(move |hovered, _, cx| {
+            hover_view.update(cx, |this, cx| {
+                if *hovered {
+                    this.set_hovered(Some(ix), cx);
+                } else if this.hovered_row == Some(ix) {
+                    this.set_hovered(None, cx);
+                }
+            });
+        })
         .on_click(move |_, window, cx| {
             view.update(cx, |this, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.select_index(ix, cx);
             });
         })
-        .child(render_labels(&data.labels, node_color, dark, cx))
+        .when(s.show_refs, |this| {
+            this.child(render_labels(data, node_color, ctx, cx))
+        })
         .child(render_graph_cell(
             &data.row,
             &data.item,
             initials,
-            graph_width,
-            row_height,
-            dark,
+            ctx.graph_width,
+            ctx.row_height,
+            ctx.dark,
             theme.background,
         ))
         .child(GraphView::render_message(&message, cx).when(muted, |this| {
             this.text_color(theme.muted_foreground).italic()
         }))
-        .child(
-            div()
-                .w(px(AUTHOR_WIDTH))
-                .flex_shrink_0()
-                .px_2()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(author),
-        )
-        .child(
-            div()
-                .w(px(DATE_WIDTH))
-                .flex_shrink_0()
-                .px_2()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(when),
-        )
-        .child(
-            div()
-                .w(px(SHA_WIDTH))
-                .flex_shrink_0()
-                .px_2()
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(sha),
-        )
+        .when(s.show_author, |this| {
+            this.child(
+                div()
+                    .w(px(AUTHOR_WIDTH))
+                    .flex_shrink_0()
+                    .px_2()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(author),
+            )
+        })
+        .when(s.show_date, |this| {
+            this.child(
+                div()
+                    .w(px(DATE_WIDTH))
+                    .flex_shrink_0()
+                    .px_2()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(when),
+            )
+        })
+        .when(s.show_sha, |this| {
+            this.child(
+                div()
+                    .w(px(SHA_WIDTH))
+                    .flex_shrink_0()
+                    .px_2()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(sha),
+            )
+        })
         .into_any_element()
 }
 
@@ -416,12 +833,19 @@ fn label_icon(label: &RefLabel) -> IconName {
     }
 }
 
-/// Etiqueta principal con el color del carril y «+N» si hay más.
-fn render_labels(labels: &[RefLabel], color: Hsla, dark: bool, cx: &App) -> impl IntoElement {
+/// Etiqueta principal con el color del carril y «+N» si hay más. Sin
+/// etiquetas propias, muestra traslúcida la rama dueña (etiqueta fantasma).
+fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let pill = labels.first().map(|label| {
-        let bg = color.opacity(if dark { 0.22 } else { 0.16 });
+    let ghost = data.labels.is_empty() && data.ghost.is_some();
+    let main = data.labels.first().or(data.ghost.as_ref());
+    let pill = main.map(|label| {
+        let bg = color.opacity(if ctx.dark { 0.22 } else { 0.16 });
+        let repo = ctx.repo.clone();
+        let name = label.name.clone();
+        let highlight = ctx.settings.highlight_on_hover;
         h_flex()
+            .id(("ref-pill", data.ix))
             .min_w_0()
             .gap_1()
             .px_1p5()
@@ -431,17 +855,25 @@ fn render_labels(labels: &[RefLabel], color: Hsla, dark: bool, cx: &App) -> impl
             .border_color(color)
             .bg(bg)
             .text_xs()
+            .when(ghost, |this| this.opacity(0.5).border_dashed())
+            .when(highlight, |this| {
+                this.on_hover(move |hovered, _, cx| {
+                    let name = hovered.then(|| name.clone());
+                    repo.update(cx, |repo, cx| repo.set_highlight(name, cx));
+                })
+            })
             .child(Icon::new(label_icon(label)).xsmall().text_color(color))
             .when(label.merged_remote.is_some(), |this| {
                 this.child(Icon::new(IconName::Cloud).xsmall().text_color(color))
             })
-            .when(label.is_head, |this| {
+            .when(label.is_head && !ghost, |this| {
                 this.child(Icon::new(IconName::Check).xsmall().text_color(color))
             })
             .child(div().truncate().child(label.name.clone()))
     });
-    let more = labels.len().saturating_sub(1);
-    let tooltip: SharedString = labels
+    let more = data.labels.len().saturating_sub(1);
+    let tooltip: SharedString = data
+        .labels
         .iter()
         .map(|l| l.name.as_str())
         .collect::<Vec<_>>()

@@ -15,6 +15,13 @@ density = "normal"
 absolute_dates = false
 zoom = 1.0
 
+[graph]
+show_refs = true
+show_author = true
+show_date = true
+show_sha = true
+highlight_on_hover = true
+
 [diff]
 layout = "unified"
 full_file = false

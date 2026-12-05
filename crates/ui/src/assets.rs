@@ -19,6 +19,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     Columns2,
     Cloud,
     Copy,
+    Crosshair,
     Eye,
     EyeOff,
     FileClock,
@@ -52,6 +53,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     TextWrap,
     Undo2,
     UnfoldVertical,
+    User,
     X,
 ]);
 

@@ -2496,10 +2496,12 @@ dependencies = [
  "freekraken-graph",
  "freekraken-i18n",
  "freekraken-repo-state",
+ "freekraken-settings",
  "freekraken-test-support",
  "freekraken-ui",
  "gpui-kit",
  "jiff",
+ "pretty_assertions",
 ]
 
 [[package]]

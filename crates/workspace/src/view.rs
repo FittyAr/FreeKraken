@@ -127,6 +127,10 @@ impl Workspace {
         self.active_tab().map(|tab| tab.repo.clone())
     }
 
+    pub fn active_graph(&self) -> Option<Entity<freekraken_graph_view::GraphView>> {
+        self.active_tab().map(|tab| tab.graph.clone())
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -192,6 +196,13 @@ impl Workspace {
             for tab in &self.tabs {
                 tab.graph
                     .update(cx, |graph, cx| graph.set_row_height(height, cx));
+            }
+        }
+        if settings.graph != self.settings.graph {
+            for tab in &self.tabs {
+                let graph = settings.graph.clone();
+                tab.graph
+                    .update(cx, |view, cx| view.set_settings(graph, cx));
             }
         }
         if settings.diff != self.settings.diff {

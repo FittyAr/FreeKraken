@@ -289,6 +289,45 @@ fn history_and_blame_stack_over_the_graph(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn graph_search_filters_and_columns(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("grafo");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    let graph = ws.read_with(h.cx, |w, _| w.active_graph()).unwrap();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+
+    // Buscar selecciona la primera coincidencia.
+    graph.update_in(h.cx, |g, window, cx| g.set_query("agrega", window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(graph.read_with(h.cx, |g, _| g.matches().len()), 1);
+    let selected = active.read_with(h.cx, |r, _| r.selected());
+    let x_commit = repo.git(&["rev-parse", "feature/x"]);
+    assert_eq!(
+        selected,
+        Some(NodeId::Commit(x_commit.trim().parse().unwrap()))
+    );
+
+    // Ocultar la rama la saca del grafo.
+    active.update(h.cx, |r, cx| {
+        r.update_filter(
+            |f| f.toggle_hidden(freekraken_repo_state::RefKey::Local("feature/x".into())),
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    let rows = active.read_with(h.cx, |r, _| r.snapshot().unwrap().items.len());
+    assert_eq!(rows, 2);
+
+    // Ocultar una columna se guarda en las preferencias.
+    graph.update(h.cx, |g, cx| g.change_settings(|s| s.show_sha = false, cx));
+    h.cx.run_until_parked();
+    assert!(!saved_settings(&h.services).graph.show_sha);
+}
+
+#[gpui::test]
 fn tabs_close_cycle_and_restore(cx: &mut TestAppContext) {
     let h = open(cx);
     let a = sample_repo("a");

@@ -11,6 +11,8 @@ use freekraken_git::{
 };
 use freekraken_graph::{GraphLayout, Node, Row};
 
+use crate::filter::RefFilter;
+
 /// Identidad de un nodo del grafo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeId {
@@ -53,6 +55,11 @@ pub struct RepoSnapshot {
     pub status: StatusSummary,
     pub items: Vec<GraphItem>,
     pub rows: Vec<Row>,
+    /// Para cada fila, la etiqueta de la rama más cercana desde la que se
+    /// llega a ella por primeros padres (índice en `owner_labels`). Sirve para
+    /// las etiquetas fantasma (GRAPH-09) y el resaltado de rama (GRAPH-10).
+    pub owners: Vec<Option<u32>>,
+    pub owner_labels: Vec<RefLabel>,
     /// Hay más commits que los cargados.
     pub has_more: bool,
 }
@@ -77,6 +84,7 @@ impl RepoSnapshot {
             items.insert(0, GraphItem::Wip(status.clone()));
         }
         let rows = layout_items(&items, self.refs.head.oid(), pinned);
+        let (owners, owner_labels) = compute_owners(&items, &self.labels);
         Self {
             info: self.info.clone(),
             refs: self.refs.clone(),
@@ -84,8 +92,16 @@ impl RepoSnapshot {
             status,
             items,
             rows,
+            owners,
+            owner_labels,
             has_more: self.has_more,
         }
+    }
+
+    /// Etiqueta de la rama dueña de la fila `ix`.
+    pub fn owner_of(&self, ix: usize) -> Option<&RefLabel> {
+        let owner = (*self.owners.get(ix)?)?;
+        self.owner_labels.get(owner as usize)
     }
 
     /// Carriles máximos entre las filas cargadas.
@@ -101,6 +117,8 @@ pub struct SnapshotOptions {
     pub commit_limit: usize,
     /// Rama fijada en el carril 0 (GRAPH-12).
     pub pinned: Option<Oid>,
+    /// Refs ocultas o en modo «solo» (GRAPH-11).
+    pub filter: RefFilter,
 }
 
 impl Default for SnapshotOptions {
@@ -108,6 +126,7 @@ impl Default for SnapshotOptions {
         Self {
             commit_limit: 2000,
             pinned: None,
+            filter: RefFilter::default(),
         }
     }
 }
@@ -122,26 +141,36 @@ pub fn build_snapshot(
     let refs = reader.refs()?;
     let status = reader.status(cancel)?;
 
-    let mut commits = reader.log(
-        &LogQuery {
-            tips: refs.tips(),
-            limit: Some(options.commit_limit.saturating_add(1)),
-        },
-        cancel,
-    )?;
+    let visible = options.filter.apply(&refs);
+    let tips = options.filter.tips(&refs);
+    let mut commits = if tips.is_empty() {
+        Vec::new()
+    } else {
+        reader.log(
+            &LogQuery {
+                tips,
+                limit: Some(options.commit_limit.saturating_add(1)),
+            },
+            cancel,
+        )?
+    };
     let has_more = commits.len() > options.commit_limit;
     commits.truncate(options.commit_limit);
 
-    let items = assemble_items(commits, &refs, &status);
+    let items = assemble_items(commits, &visible, &status);
     let rows = layout_items(&items, refs.head.oid(), options.pinned);
+    let labels = visible.labels();
+    let (owners, owner_labels) = compute_owners(&items, &labels);
 
     Ok(RepoSnapshot {
-        labels: refs.labels(),
         info,
         refs,
+        labels,
         status,
         items,
         rows,
+        owners,
+        owner_labels,
         has_more,
     })
 }
@@ -169,6 +198,43 @@ fn assemble_items(
         items.push(GraphItem::Commit(commit));
     }
     items
+}
+
+/// Asigna a cada fila la rama más cercana que llega a ella por primeros
+/// padres. Las filas vienen en orden topológico (hijos antes que padres), así
+/// que basta una pasada: cada commit con etiqueta es dueño de sí mismo y
+/// cede su dueño a su primer padre si este aún no tiene.
+fn compute_owners(
+    items: &[GraphItem],
+    labels: &HashMap<Oid, Vec<RefLabel>>,
+) -> (Vec<Option<u32>>, Vec<RefLabel>) {
+    let row_of: HashMap<Oid, usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| match item {
+            GraphItem::Commit(c) => Some((c.oid, ix)),
+            _ => None,
+        })
+        .collect();
+    let mut owners: Vec<Option<u32>> = vec![None; items.len()];
+    let mut owner_labels: Vec<RefLabel> = Vec::new();
+    for (ix, item) in items.iter().enumerate() {
+        let GraphItem::Commit(commit) = item else {
+            continue;
+        };
+        if let Some(label) = labels.get(&commit.oid).and_then(|l| l.first()) {
+            let id = u32::try_from(owner_labels.len()).unwrap_or(u32::MAX);
+            owner_labels.push(label.clone());
+            owners[ix] = Some(id);
+        }
+        let Some(owner) = owners[ix] else { continue };
+        if let Some(parent) = commit.parents.first().and_then(|p| row_of.get(p))
+            && owners[*parent].is_none()
+        {
+            owners[*parent] = Some(owner);
+        }
+    }
+    (owners, owner_labels)
 }
 
 fn parents_of(item: &GraphItem, head: Option<Oid>) -> Vec<NodeId> {
@@ -295,13 +361,65 @@ mod tests {
             &reader,
             &SnapshotOptions {
                 commit_limit: 3,
-                pinned: None,
+                ..SnapshotOptions::default()
             },
             &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(snapshot.items.len(), 3);
         assert!(snapshot.has_more);
+    }
+
+    #[test]
+    fn owners_follow_first_parents_from_each_label() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Base");
+        repo.branch("feature");
+        repo.checkout("feature");
+        repo.commit("b", "1\n", "F1");
+        repo.commit("b", "2\n", "F2");
+        repo.checkout("main");
+        repo.commit("a", "2\n", "M1");
+        let snapshot = build(&repo);
+        let owner = |summary: &str| {
+            let ix = snapshot
+                .items
+                .iter()
+                .position(|i| matches!(i, GraphItem::Commit(c) if c.summary == summary))
+                .unwrap();
+            snapshot.owner_of(ix).map(|l| l.name.clone())
+        };
+        assert_eq!(owner("F2").as_deref(), Some("feature"));
+        assert_eq!(owner("F1").as_deref(), Some("feature"));
+        assert_eq!(owner("M1").as_deref(), Some("main"));
+        // La base la alcanza primero la rama que aparece antes en el orden.
+        assert!(owner("Base").is_some());
+    }
+
+    #[test]
+    fn hidden_branches_leave_the_graph() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Base");
+        repo.branch("feature");
+        repo.checkout("feature");
+        repo.commit("b", "1\n", "Solo en feature");
+        repo.checkout("main");
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let mut options = SnapshotOptions::default();
+        options
+            .filter
+            .toggle_hidden(crate::RefKey::Local("feature".into()));
+        let snapshot = build_snapshot(&reader, &options, &AtomicBool::new(false)).unwrap();
+        assert_eq!(kinds(&snapshot), vec!["Base"]);
+        // El panel izquierdo sigue viendo la rama oculta.
+        assert_eq!(snapshot.refs.branches.len(), 2);
+        assert!(
+            snapshot
+                .labels
+                .values()
+                .flatten()
+                .all(|l| l.name != "feature")
+        );
     }
 
     #[test]

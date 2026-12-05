@@ -9,6 +9,7 @@ use freekraken_git::{CommitDetail, GitError, Oid, RepoReader};
 use freekraken_git_gix::GixRepo;
 use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
+use crate::filter::RefFilter;
 use crate::snapshot::{NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
 use crate::watch::{Change, RepoWatcher};
 
@@ -37,6 +38,8 @@ pub enum RepoEvent {
     SelectionChanged,
     /// Se cargó el detalle del commit seleccionado.
     DetailChanged,
+    /// Cambió la rama resaltada al pasar el cursor.
+    HighlightChanged,
 }
 
 /// Un repo abierto en una pestaña.
@@ -53,6 +56,8 @@ pub struct Repository {
     detail: DetailState,
     detail_task: Option<Task<()>>,
     last_load_ms: Option<u64>,
+    /// Rama cuyos commits se resaltan (nombre de la etiqueta).
+    highlight: Option<String>,
     _watcher: Option<RepoWatcher>,
 }
 
@@ -92,6 +97,7 @@ impl Repository {
             detail: DetailState::None,
             detail_task: None,
             last_load_ms: None,
+            highlight: None,
             _watcher: watcher,
         };
         this.reload(cx);
@@ -163,6 +169,34 @@ impl Repository {
 
     pub fn pinned(&self) -> Option<Oid> {
         self.options.pinned
+    }
+
+    /// Refs ocultas o en modo «solo».
+    pub fn filter(&self) -> &RefFilter {
+        &self.options.filter
+    }
+
+    /// Cambia el filtro de refs y recarga el grafo.
+    pub fn update_filter(&mut self, change: impl FnOnce(&mut RefFilter), cx: &mut Context<Self>) {
+        let before = self.options.filter.clone();
+        change(&mut self.options.filter);
+        if self.options.filter != before {
+            self.reload(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn highlight(&self) -> Option<&str> {
+        self.highlight.as_deref()
+    }
+
+    /// Resalta los commits de la rama `name` (o deja de hacerlo).
+    pub fn set_highlight(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        if self.highlight != name {
+            self.highlight = name;
+            cx.emit(RepoEvent::HighlightChanged);
+            cx.notify();
+        }
     }
 
     /// Nombre visible por defecto.

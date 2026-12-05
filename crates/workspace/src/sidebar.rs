@@ -9,7 +9,7 @@
 
 use freekraken_git::Oid;
 use freekraken_i18n::t;
-use freekraken_repo_state::{NodeId, RepoSnapshot};
+use freekraken_repo_state::{NodeId, RefKey, RepoSnapshot};
 use freekraken_ui::IconName;
 use gpui::component::input::Input;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -37,6 +37,24 @@ struct Leaf {
     detail: Option<String>,
     target: Option<Oid>,
     current: bool,
+    /// Clave para ocultar o dejar sola la ref (GRAPH-11).
+    filter_key: Option<RefKey>,
+    /// Nombre de su etiqueta en el grafo, para resaltarla al pasar el cursor.
+    label: Option<String>,
+}
+
+impl Leaf {
+    fn plain(icon: IconName, name: String, detail: Option<String>, target: Option<Oid>) -> Self {
+        Self {
+            icon,
+            name,
+            detail,
+            target,
+            current: false,
+            filter_key: None,
+            label: None,
+        }
+    }
 }
 
 impl Workspace {
@@ -45,6 +63,100 @@ impl Workspace {
             self.collapsed.insert(key);
         }
         cx.notify();
+    }
+
+    fn toggle_ref_hidden(&mut self, key: RefKey, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            tab.repo.update(cx, |repo, cx| {
+                repo.update_filter(|f| f.toggle_hidden(key), cx);
+            });
+        }
+    }
+
+    fn toggle_ref_solo(&mut self, key: RefKey, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            tab.repo.update(cx, |repo, cx| {
+                repo.update_filter(|f| f.toggle_solo(key), cx);
+            });
+        }
+    }
+
+    fn highlight_ref(&mut self, label: Option<String>, cx: &mut Context<Self>) {
+        if !self.settings.graph.highlight_on_hover {
+            return;
+        }
+        if let Some(tab) = self.active_tab() {
+            tab.repo
+                .update(cx, |repo, cx| repo.set_highlight(label, cx));
+        }
+    }
+
+    /// Botones de ocultar y «solo» de una ref; visibles al pasar el cursor
+    /// o si la ref ya está oculta o sola.
+    fn filter_buttons(
+        &self,
+        group: &SharedString,
+        key: &RefKey,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (hidden, solo) = self.active_tab().map_or_default(|tab| {
+            let filter = tab.repo.read(cx).filter();
+            (filter.is_hidden(key), filter.is_solo(key))
+        });
+        let theme = cx.theme();
+        let button = |id: &str, icon: IconName, active: bool, tooltip: String| {
+            div()
+                .id(SharedString::from(format!("{group}-{id}")))
+                .p_0p5()
+                .rounded(theme.radius)
+                .hover(|s| s.bg(theme.secondary_hover))
+                .when(!active, |this| {
+                    this.invisible()
+                        .group_hover(group.clone(), gpui::Styled::visible)
+                })
+                .tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+                .child(Icon::new(icon).xsmall().text_color(if active {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                }))
+        };
+        let hide_key = key.clone();
+        let solo_key = key.clone();
+        h_flex()
+            .flex_shrink_0()
+            .gap_0p5()
+            .child(
+                button(
+                    "solo",
+                    IconName::Crosshair,
+                    solo,
+                    t(if solo { "left.unsolo" } else { "left.solo" }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_ref_solo(solo_key.clone(), cx);
+                })),
+            )
+            .child(
+                button(
+                    "hide",
+                    if hidden {
+                        IconName::EyeOff
+                    } else {
+                        IconName::Eye
+                    },
+                    hidden,
+                    t(if hidden { "left.show" } else { "left.hide" }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_ref_hidden(hide_key.clone(), cx);
+                })),
+            )
+            .into_any_element()
     }
 
     fn select_commit(&mut self, oid: Oid, cx: &mut Context<Self>) {
@@ -88,14 +200,16 @@ impl Workspace {
                 .worktrees
                 .iter()
                 .map(|w| Leaf {
-                    icon: IconName::FolderGit2,
-                    name: w.path.file_name().map_or_else(
-                        || w.path.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    ),
-                    detail: w.branch.clone(),
-                    target: w.head,
                     current: snapshot.info.workdir.as_deref() == Some(w.path.as_path()),
+                    ..Leaf::plain(
+                        IconName::FolderGit2,
+                        w.path.file_name().map_or_else(
+                            || w.path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        ),
+                        w.branch.clone(),
+                        w.head,
+                    )
                 })
                 .collect(),
             &filter,
@@ -123,12 +237,13 @@ impl Workspace {
                 .refs
                 .stashes
                 .iter()
-                .map(|s| Leaf {
-                    icon: IconName::Archive,
-                    name: s.message.clone(),
-                    detail: Some(format!("stash@{{{}}}", s.index)),
-                    target: Some(s.oid),
-                    current: false,
+                .map(|s| {
+                    Leaf::plain(
+                        IconName::Archive,
+                        s.message.clone(),
+                        Some(format!("stash@{{{}}}", s.index)),
+                        Some(s.oid),
+                    )
                 })
                 .collect(),
             &filter,
@@ -142,12 +257,13 @@ impl Workspace {
                 .refs
                 .submodules
                 .iter()
-                .map(|s| Leaf {
-                    icon: IconName::Package,
-                    name: s.name.clone(),
-                    detail: Some(s.path.display().to_string()),
-                    target: None,
-                    current: false,
+                .map(|s| {
+                    Leaf::plain(
+                        IconName::Package,
+                        s.name.clone(),
+                        Some(s.path.display().to_string()),
+                        None,
+                    )
                 })
                 .collect(),
             &filter,
@@ -184,7 +300,15 @@ impl Workspace {
     ) -> (bool, AnyElement) {
         let key = format!("section:{id}");
         let expanded = !self.collapsed.contains(&key);
+        let group = SharedString::from(key.clone());
+        let filter_key = match id {
+            "tags" => Some(RefKey::AllTags),
+            "stashes" => Some(RefKey::Stashes),
+            _ => None,
+        };
+        let buttons = filter_key.map(|k| self.filter_buttons(&group, &k, cx));
         let header = h_flex()
+            .group(group)
             .id(SharedString::from(key.clone()))
             .h(px(26.))
             .px_2()
@@ -203,6 +327,7 @@ impl Workspace {
                 .xsmall(),
             )
             .child(div().flex_1().child(t(label_key).to_uppercase()))
+            .children(buttons)
             .child(count.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_collapsed(key.clone(), cx)))
             .into_any_element();
@@ -216,9 +341,26 @@ impl Workspace {
         leaf: Leaf,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let target = leaf.target;
+        let buttons = leaf
+            .filter_key
+            .as_ref()
+            .map(|key| self.filter_buttons(&id, key, cx));
+        let hidden = leaf.filter_key.as_ref().is_some_and(|key| {
+            self.active_tab().is_some_and(|tab| {
+                let filter = tab.repo.read(cx).filter();
+                match key {
+                    RefKey::Local(n) => !filter.local_visible(n),
+                    RefKey::Remote(r, n) => !filter.remote_visible(r, n),
+                    RefKey::Tag(n) => !filter.tag_visible(n),
+                    _ => false,
+                }
+            })
+        });
+        let label = leaf.label.clone();
+        let theme = cx.theme();
         h_flex()
+            .group(id.clone())
             .id(id)
             .h(px(ROW_HEIGHT))
             .pl(px(8.0 + indent(depth) + 14.0))
@@ -227,6 +369,12 @@ impl Workspace {
             .text_sm()
             .cursor_pointer()
             .hover(|s| s.bg(theme.list_hover))
+            .when(hidden, |this| this.opacity(0.5))
+            .when_some(label, |this, label| {
+                this.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.highlight_ref(hovered.then(|| label.clone()), cx);
+                }))
+            })
             .child(
                 Icon::new(if leaf.current {
                     IconName::Check
@@ -257,12 +405,14 @@ impl Workspace {
                         .child(detail),
                 )
             })
+            .children(buttons)
             .when_some(target, |this, oid| {
                 this.on_click(cx.listener(move |this, _, _, cx| this.select_commit(oid, cx)))
             })
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments, reason = "fila genérica del árbol")]
     fn folder_row(
         &self,
         depth: usize,
@@ -270,10 +420,14 @@ impl Workspace {
         name: String,
         expanded: bool,
         count: usize,
+        filter_key: Option<RefKey>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let id = SharedString::from(format!("folder-{key}"));
+        let buttons = filter_key.map(|k| self.filter_buttons(&id, &k, cx));
         h_flex()
-            .id(SharedString::from(format!("folder-{key}")))
+            .group(id.clone())
+            .id(id)
             .h(px(ROW_HEIGHT))
             .pl(px(8.0 + indent(depth)))
             .pr_2()
@@ -295,6 +449,7 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground),
             )
             .child(div().flex_1().min_w_0().truncate().child(name))
+            .children(buttons)
             .child(
                 div()
                     .text_xs()
@@ -322,7 +477,15 @@ impl Workspace {
                     name,
                     expanded,
                     count,
-                } => rows.push(self.folder_row(base_depth + depth, key, name, expanded, count, cx)),
+                } => rows.push(self.folder_row(
+                    base_depth + depth,
+                    key,
+                    name,
+                    expanded,
+                    count,
+                    None,
+                    cx,
+                )),
                 TreeRow::Leaf { depth, index, name } => {
                     let id = SharedString::from(format!("{id_prefix}-{index}"));
                     rows.push(self.leaf_row(id, base_depth + depth, leaf_for(index, name), cx));
@@ -366,11 +529,10 @@ impl Workspace {
                     (!parts.is_empty()).then(|| parts.join(" "))
                 });
                 Leaf {
-                    icon: IconName::GitBranch,
-                    name,
-                    detail,
-                    target: Some(b.target),
                     current: b.is_head,
+                    filter_key: Some(RefKey::Local(b.name.clone())),
+                    label: Some(b.name.clone()),
+                    ..Leaf::plain(IconName::GitBranch, name, detail, Some(b.target))
                 }
             },
             rows,
@@ -418,7 +580,15 @@ impl Workspace {
             }
             let key = format!("remote:{}", remote.name);
             let open = !filter.is_empty() || !self.collapsed.contains(&key);
-            rows.push(self.folder_row(0, key, remote.name.clone(), open, own.len(), cx));
+            rows.push(self.folder_row(
+                0,
+                key,
+                remote.name.clone(),
+                open,
+                own.len(),
+                Some(RefKey::WholeRemote(remote.name.clone())),
+                cx,
+            ));
             if !open {
                 continue;
             }
@@ -434,11 +604,12 @@ impl Workspace {
                 tree,
                 1,
                 |index, name| Leaf {
-                    icon: IconName::Cloud,
-                    name,
-                    detail: None,
-                    target: Some(own[index].target),
-                    current: false,
+                    filter_key: Some(RefKey::Remote(
+                        own[index].remote.clone(),
+                        own[index].name.clone(),
+                    )),
+                    label: Some(own[index].short_name()),
+                    ..Leaf::plain(IconName::Cloud, name, None, Some(own[index].target))
                 },
                 rows,
                 cx,
@@ -473,11 +644,9 @@ impl Workspace {
                 tree,
                 0,
                 |index, name| Leaf {
-                    icon,
-                    name,
-                    detail: None,
-                    target: Some(items[index].1),
-                    current: false,
+                    filter_key: (id == "tags").then(|| RefKey::Tag(items[index].0.to_owned())),
+                    label: Some(items[index].0.to_owned()),
+                    ..Leaf::plain(icon, name, None, Some(items[index].1))
                 },
                 rows,
                 cx,

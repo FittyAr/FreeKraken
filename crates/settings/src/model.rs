@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub general: General,
     pub appearance: Appearance,
+    pub graph: GraphSettings,
     pub diff: DiffSettings,
     pub privacy: Privacy,
     pub logging: Logging,
@@ -107,6 +108,35 @@ pub enum Density {
     #[default]
     Normal,
     Comfortable,
+}
+
+/// Grafo de commits.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cada campo es una casilla independiente de las preferencias"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct GraphSettings {
+    /// Columna de ramas y tags.
+    pub show_refs: bool,
+    pub show_author: bool,
+    pub show_date: bool,
+    pub show_sha: bool,
+    /// Al pasar el cursor sobre una rama, atenuar los commits de las demás.
+    pub highlight_on_hover: bool,
+}
+
+impl Default for GraphSettings {
+    fn default() -> Self {
+        Self {
+            show_refs: true,
+            show_author: true,
+            show_date: true,
+            show_sha: true,
+            highlight_on_hover: true,
+        }
+    }
 }
 
 /// Vista de diff.
