@@ -1,0 +1,19 @@
+[package]
+name = "freekraken-graph"
+description = "Layout de carriles del grafo de commits de FreeKraken (puro, sin GPUI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+freekraken-test-support.workspace = true
+insta.workspace = true
+pretty_assertions.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

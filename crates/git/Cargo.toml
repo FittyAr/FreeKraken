@@ -1,0 +1,17 @@
+[package]
+name = "freekraken-git"
+description = "Tipos de dominio Git de FreeKraken, el trait de lectura y los errores tipados (sin GPUI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

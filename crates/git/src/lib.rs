@@ -1,0 +1,207 @@
+//! Tipos de dominio Git de FreeKraken.
+//!
+//! Este crate no depende de ninguna implementación: `git_gix` implementa
+//! [`RepoReader`] con gitoxide y `git_cli` (Fase 2) hará las mutaciones con el
+//! binario `git`. Las vistas y `repo_state` solo conocen estos tipos.
+
+mod diff;
+mod error;
+mod oid;
+mod refs;
+
+pub use diff::{DiffLine, DiffLineKind, FileChange, FileDiff, FileStatus, Hunk};
+pub use error::GitError;
+pub use oid::{Oid, ParseOidError};
+pub use refs::{
+    Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
+    Worktree,
+};
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+/// Resultado de las operaciones Git.
+pub type Result<T, E = GitError> = std::result::Result<T, E>;
+
+/// Firma de autor o committer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Signature {
+    pub name: String,
+    pub email: String,
+    /// Segundos desde la época Unix.
+    pub time: i64,
+    /// Desplazamiento de zona horaria en segundos.
+    pub offset: i32,
+}
+
+/// Datos de un commit necesarios para pintar una fila del grafo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    pub oid: Oid,
+    pub parents: Vec<Oid>,
+    pub author: Signature,
+    pub committer: Signature,
+    /// Primera línea del mensaje.
+    pub summary: String,
+}
+
+impl CommitInfo {
+    pub fn is_merge(&self) -> bool {
+        self.parents.len() > 1
+    }
+}
+
+/// Detalle completo de un commit para el panel derecho.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDetail {
+    pub info: CommitInfo,
+    /// Mensaje completo, sin la línea de resumen ni la línea en blanco que la sigue.
+    pub body: String,
+    /// Co-autores declarados con `Co-authored-by:`.
+    pub co_authors: Vec<(String, String)>,
+    /// Archivos cambiados respecto al primer padre (o al árbol vacío en la raíz).
+    pub files: Vec<FileChange>,
+}
+
+/// Información básica del repo abierto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoInfo {
+    /// Carpeta de trabajo; `None` en repos bare.
+    pub workdir: Option<PathBuf>,
+    /// Carpeta `.git` (o la del worktree enlazado).
+    pub git_dir: PathBuf,
+    /// Carpeta `.git` común (compartida entre worktrees).
+    pub common_dir: PathBuf,
+    pub is_bare: bool,
+    pub is_shallow: bool,
+}
+
+impl RepoInfo {
+    /// Nombre visible por defecto: la carpeta de trabajo o la del repo bare.
+    pub fn display_name(&self) -> String {
+        let base = self.workdir.as_deref().unwrap_or(&self.git_dir);
+        base.file_name().map_or_else(
+            || base.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    }
+}
+
+/// Resumen del estado del árbol de trabajo (nodo WIP).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusSummary {
+    pub staged: u32,
+    pub unstaged: u32,
+    pub untracked: u32,
+    pub conflicted: u32,
+}
+
+impl StatusSummary {
+    pub fn is_clean(&self) -> bool {
+        self.total() == 0
+    }
+
+    pub fn total(&self) -> u32 {
+        self.staged + self.unstaged + self.untracked + self.conflicted
+    }
+}
+
+/// Parámetros del recorrido de commits.
+#[derive(Debug, Clone, Default)]
+pub struct LogQuery {
+    /// Puntas desde las que se recorre. Vacío = todas las ramas, remotos y tags.
+    pub tips: Vec<Oid>,
+    /// Máximo de commits a devolver (`None` = todos).
+    pub limit: Option<usize>,
+}
+
+/// Lecturas sobre un repo. Las implementaciones son `Send + Sync` para
+/// usarse desde hilos de fondo; cada llamada puede cancelarse con `cancel`.
+pub trait RepoReader: Send + Sync {
+    fn info(&self) -> RepoInfo;
+
+    /// Ramas, remotos, tags, stashes, worktrees y submódulos.
+    fn refs(&self) -> Result<RefsSnapshot>;
+
+    /// Commits en orden topológico (hijos antes que padres), el más nuevo
+    /// primero dentro de lo que permite la topología.
+    fn log(&self, query: &LogQuery, cancel: &AtomicBool) -> Result<Vec<CommitInfo>>;
+
+    fn commit_detail(&self, oid: Oid) -> Result<CommitDetail>;
+
+    /// Diff de un archivo de un commit respecto a su primer padre.
+    fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff>;
+
+    fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary>;
+}
+
+/// Extrae los `Co-authored-by: Nombre <email>` de un mensaje.
+pub fn parse_co_authors(message: &str) -> Vec<(String, String)> {
+    message
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            if !key.trim().eq_ignore_ascii_case("co-authored-by") {
+                return None;
+            }
+            let value = value.trim();
+            let open = value.rfind('<')?;
+            let close = value.rfind('>')?;
+            (open < close).then(|| {
+                (
+                    value[..open].trim().to_owned(),
+                    value[open + 1..close].trim().to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Separa un mensaje de commit en resumen y cuerpo.
+pub fn split_message(message: &str) -> (&str, &str) {
+    let message = message.trim_end();
+    match message.split_once('\n') {
+        Some((summary, rest)) => (summary.trim_end(), rest.trim_start_matches('\n')),
+        None => (message, ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn parses_co_authors() {
+        let msg = "Arregla\n\nCuerpo\n\nCo-authored-by: Luis Pérez <luis@example.com>\nco-authored-by:  Eva <eva@x.y>\nNo-es: nada";
+        assert_eq!(
+            parse_co_authors(msg),
+            vec![
+                ("Luis Pérez".to_owned(), "luis@example.com".to_owned()),
+                ("Eva".to_owned(), "eva@x.y".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_messages() {
+        assert_eq!(split_message("Solo resumen\n"), ("Solo resumen", ""));
+        assert_eq!(
+            split_message("Resumen\n\nCuerpo\nmás\n"),
+            ("Resumen", "Cuerpo\nmás")
+        );
+    }
+
+    #[test]
+    fn status_summary_totals() {
+        let s = StatusSummary {
+            staged: 1,
+            unstaged: 2,
+            untracked: 3,
+            conflicted: 0,
+        };
+        assert_eq!(s.total(), 6);
+        assert!(!s.is_clean());
+        assert!(StatusSummary::default().is_clean());
+    }
+}

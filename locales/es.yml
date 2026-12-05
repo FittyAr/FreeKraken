@@ -5,6 +5,8 @@ app:
 tabs:
   launchpad: "Launchpad"
   new_tab: "Nueva pestaña"
+  close: "Cerrar pestaña (Ctrl+W)"
+  open: "Abrir repositorio (Ctrl+O)"
 toolbar:
   undo: "Deshacer"
   redo: "Rehacer"
@@ -28,9 +30,23 @@ left:
   stashes: "Stashes"
   submodules: "Submódulos"
   empty: "Abre un repositorio para ver sus ramas"
+  filter: "Filtrar (Ctrl+Alt+F)"
 right:
   title: "Commit"
   empty: "Selecciona un commit o los cambios en curso"
+  loading: "Cargando commit…"
+  copy_sha: "Copiar SHA"
+  parents: "Padres"
+  author: "Autor"
+  committer: "Committer"
+  co_authors: "Co-autores"
+  files: "%{count} archivos"
+  binary: "binario"
+  wip_title: "Cambios sin commitear"
+  staged: "Stageados"
+  unstaged: "Sin stagear"
+  untracked: "Sin seguimiento"
+  conflicted: "En conflicto"
 empty:
   title: "No hay repositorios abiertos"
   subtitle: "Abre, clona o crea un repositorio para empezar."
@@ -48,6 +64,8 @@ status:
   no_repo: "Sin repositorio"
   zoom: "%{percent} %"
   activity_log: "Activity Log"
+  detached: "HEAD desacoplado en %{sha}"
+  loaded: "%{count} filas en %{ms} ms"
 activity:
   title: "Activity Log"
   app: "Aplicación"
@@ -56,3 +74,27 @@ activity:
   started: "FreeKraken iniciado"
   settings_reloaded: "Preferencias recargadas"
   settings_error: "No se pudieron guardar las preferencias"
+  repo_opened: "Repositorio abierto: %{name}"
+  repo_loaded: "Historial cargado: %{name}"
+graph:
+  loading: "Cargando historial…"
+  empty: "Este repositorio todavía no tiene commits"
+  wip: "// WIP · %{count} cambios"
+  show_all: "Se muestran %{count} filas · Mostrar todo el historial"
+  col:
+    refs: "Rama / tag"
+    graph: "Grafo"
+    message: "Mensaje"
+    author: "Autor"
+    date: "Fecha"
+    sha: "SHA"
+  time:
+    now: "ahora"
+    minutes: "%{n} min"
+    hours: "%{n} h"
+    days: "%{n} d"
+
+errors:
+  not_a_repo: "%{path} no es un repositorio Git"
+  open_failed: "No se pudo abrir %{path}: %{error}"
+  restore_failed: "No se pudo restaurar %{path}: %{error}"

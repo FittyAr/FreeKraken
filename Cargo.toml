@@ -13,14 +13,24 @@ publish = false
 [workspace.dependencies]
 # Crates internos
 freekraken-db = { path = "crates/db" }
+freekraken-git = { path = "crates/git" }
+freekraken-git-gix = { path = "crates/git_gix" }
+freekraken-graph = { path = "crates/graph" }
+freekraken-graph-view = { path = "crates/graph_view" }
 freekraken-i18n = { path = "crates/i18n" }
+freekraken-repo-state = { path = "crates/repo_state" }
 freekraken-settings = { path = "crates/settings" }
+freekraken-test-support = { path = "crates/test_support" }
 freekraken-telemetry = { path = "crates/telemetry" }
 freekraken-ui = { path = "crates/ui" }
 freekraken-workspace = { path = "crates/workspace" }
 
 # UI
 gpui-kit = "0.12"
+
+# Git y diff
+gix = { version = "0.91", default-features = false, features = ["max-performance", "sha1", "basic", "status", "mailmap"] }
+imara-diff = "0.2"
 
 # Errores
 anyhow = "1"
@@ -66,6 +76,7 @@ tempfile = "3"
 insta = { version = "1", features = ["yaml", "redactions"] }
 rstest = "0.29"
 pretty_assertions = "1"
+proptest = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

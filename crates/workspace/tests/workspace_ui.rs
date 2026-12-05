@@ -109,3 +109,142 @@ fn theme_toggle_is_persisted(cx: &mut TestAppContext) {
     assert_eq!(saved.appearance.theme, current);
     assert_ne!(current, ThemeChoice::System);
 }
+
+// ── Repos y pestañas ─────────────────────────────────────────────────────
+
+use freekraken_repo_state::{DetailState, GraphItem, NodeId};
+use freekraken_test_support::TestRepo;
+use freekraken_workspace::actions::{CloseTab, NextTab};
+
+fn sample_repo(name: &str) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("README.md", &format!("# {name}\n"), "Primer commit");
+    repo.branch("feature/x");
+    repo.checkout("feature/x");
+    repo.commit("x.txt", "x\n", "Agrega x");
+    repo.checkout("main");
+    repo.commit("README.md", &format!("# {name}\n\nmás\n"), "Amplía README");
+    repo
+}
+
+fn canonical(repo: &TestRepo) -> std::path::PathBuf {
+    repo.path().canonicalize().unwrap()
+}
+
+#[gpui::test]
+fn opening_a_repo_adds_a_tab_with_its_graph(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("uno");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    let paths = ws.read_with(h.cx, Workspace::open_repo_paths);
+    assert_eq!(paths, vec![canonical(&repo)]);
+    assert_eq!(ws.read_with(h.cx, |w, _| w.active_index()), Some(0));
+
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    let summaries: Vec<String> = active.read_with(h.cx, |r, _| {
+        r.snapshot()
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                GraphItem::Commit(c) => Some(c.summary.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(
+        summaries,
+        vec!["Amplía README", "Agrega x", "Primer commit"]
+    );
+
+    // Abrir otra vez el mismo repo no duplica la pestaña.
+    let again = repo.path().join(".");
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![again], window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, Workspace::open_repo_paths).len(), 1);
+}
+
+#[gpui::test]
+fn selecting_a_commit_loads_its_detail(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("dos");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    let head: freekraken_git::Oid = repo.head().parse().unwrap();
+    active.update(h.cx, |r, cx| r.select(NodeId::Commit(head), cx));
+    h.cx.run_until_parked();
+
+    let files = active.read_with(h.cx, |r, _| match r.detail() {
+        DetailState::Ready(detail) => detail
+            .files
+            .iter()
+            .map(|f| f.path.display().to_string())
+            .collect::<Vec<_>>(),
+        other => panic!("detalle no cargado: {other:?}"),
+    });
+    assert_eq!(files, vec!["README.md"]);
+
+    // Flecha abajo con el grafo enfocado mueve la selección.
+    h.cx.simulate_keystrokes("down");
+    h.cx.run_until_parked();
+    let selected = active.read_with(h.cx, |r, _| r.selected());
+    assert_ne!(selected, Some(NodeId::Commit(head)));
+}
+
+#[gpui::test]
+fn tabs_close_cycle_and_restore(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let a = sample_repo("a");
+    let b = sample_repo("b");
+    let ws = h.workspace.clone();
+    let paths = vec![a.path().to_path_buf(), b.path().to_path_buf()];
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(paths, window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, _| w.active_index()), Some(1));
+
+    h.cx.dispatch_action(NextTab);
+    assert_eq!(ws.read_with(h.cx, |w, _| w.active_index()), Some(0));
+
+    // La sesión guardada se restaura en otra ventana con la misma base.
+    h.cx.run_until_parked();
+    let services = h.services.clone();
+    let (restored, cx2) = h.cx.add_window_view(move |window, cx| {
+        let mut w = Workspace::new(services, Settings::default(), window, cx);
+        w.restore_session(window, cx);
+        w
+    });
+    cx2.run_until_parked();
+    assert_eq!(
+        restored.read_with(cx2, Workspace::open_repo_paths),
+        vec![canonical(&a), canonical(&b)]
+    );
+    assert_eq!(restored.read_with(cx2, |w, _| w.active_index()), Some(0));
+
+    h.cx.dispatch_action(CloseTab);
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::open_repo_paths),
+        vec![canonical(&b)]
+    );
+    h.cx.dispatch_action(CloseTab);
+    assert_eq!(ws.read_with(h.cx, |w, _| w.active_index()), None);
+}
+
+#[gpui::test]
+fn opening_a_plain_folder_reports_an_error(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let ws = h.workspace.clone();
+    let path = dir.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, Workspace::open_repo_paths).is_empty());
+}

@@ -1,0 +1,345 @@
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+use freekraken_git::{FileStatus, Head, LogQuery, Oid, RepoReader as _};
+use freekraken_test_support::TestRepo;
+use pretty_assertions::assert_eq;
+
+use super::GixRepo;
+
+fn open(repo: &TestRepo) -> GixRepo {
+    GixRepo::discover(repo.path()).unwrap()
+}
+
+fn oid(hex: &str) -> Oid {
+    hex.parse().unwrap()
+}
+
+/// main con una rama `feature` mergeada y una rama `dev` sin mergear.
+fn history() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Primer commit");
+    repo.branch("feature");
+    repo.checkout("feature");
+    repo.commit("b.txt", "feature\n", "Agrega b");
+    repo.checkout("main");
+    repo.commit("a.txt", "uno\ndos\n", "Amplía a");
+    repo.merge("feature", "Merge feature");
+    repo.branch("dev");
+    repo.checkout("dev");
+    repo.commit("c.txt", "dev\n", "Agrega c");
+    repo.checkout("main");
+    repo.tag("v1.0");
+    repo
+}
+
+#[test]
+fn discover_from_subfolder_and_reject_non_repos() {
+    let repo = history();
+    std::fs::create_dir_all(repo.path().join("sub/dir")).unwrap();
+    let gix = GixRepo::discover(&repo.path().join("sub/dir")).unwrap();
+    let info = gix.info();
+    assert_eq!(
+        info.workdir
+            .as_deref()
+            .map(Path::canonicalize)
+            .transpose()
+            .unwrap(),
+        Some(repo.path().canonicalize().unwrap())
+    );
+    assert!(!info.is_bare);
+
+    let empty = tempfile_dir();
+    assert!(matches!(
+        GixRepo::discover(empty.path()),
+        Err(freekraken_git::GitError::NotARepo(_))
+    ));
+}
+
+fn tempfile_dir() -> TestDir {
+    TestDir::new()
+}
+
+/// Carpeta temporal sin `.git` (fuera de cualquier repo).
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        let base = std::env::temp_dir().join(format!(
+            "freekraken-norepo-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        Self(base)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn reads_branches_tags_and_head() {
+    let repo = history();
+    let refs = open(&repo).refs().unwrap();
+
+    assert_eq!(
+        refs.head,
+        Head::Branch {
+            name: "main".into(),
+            oid: Some(oid(&repo.head())),
+        }
+    );
+    let names: Vec<_> = refs
+        .branches
+        .iter()
+        .map(|b| (b.name.as_str(), b.is_head))
+        .collect();
+    assert_eq!(
+        names,
+        vec![("dev", false), ("feature", false), ("main", true)]
+    );
+    assert_eq!(refs.tags.len(), 1);
+    assert_eq!(refs.tags[0].name, "v1.0");
+    assert_eq!(refs.tags[0].target, oid(&repo.head()));
+    assert!(!refs.tags[0].annotated);
+}
+
+#[test]
+fn reads_upstream_and_ahead_behind() {
+    let remote = TestRepo::bare();
+    let repo = history();
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["push", "--quiet", "-u", "origin", "main"]);
+    repo.commit("a.txt", "uno\ndos\ntres\n", "Local sin publicar");
+
+    let refs = open(&repo).refs().unwrap();
+    let main = refs.branches.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    assert_eq!(main.ahead_behind, Some((1, 0)));
+    assert_eq!(refs.remote_branches.len(), 1);
+    assert_eq!(refs.remote_branches[0].short_name(), "origin/main");
+    assert_eq!(refs.remotes[0].name, "origin");
+    assert!(refs.remotes[0].url.is_some());
+}
+
+#[test]
+fn reads_stashes_newest_first() {
+    let repo = history();
+    let base = repo.head();
+    repo.write("a.txt", "cambio 1\n");
+    repo.git(&["stash", "push", "--quiet", "-m", "primero"]);
+    repo.write("a.txt", "cambio 2\n");
+    repo.git(&["stash", "push", "--quiet", "-m", "segundo"]);
+
+    let stashes = open(&repo).refs().unwrap().stashes;
+    assert_eq!(stashes.len(), 2);
+    assert_eq!(stashes[0].index, 0);
+    assert!(stashes[0].message.contains("segundo"));
+    assert!(stashes[1].message.contains("primero"));
+    assert_eq!(stashes[0].base, oid(&base));
+}
+
+#[test]
+fn log_matches_git_topo_order() {
+    let repo = history();
+    let expected: Vec<Oid> = repo
+        .git(&["log", "--all", "--topo-order", "--format=%H"])
+        .lines()
+        .map(oid)
+        .collect();
+
+    let log = open(&repo)
+        .log(&LogQuery::default(), &AtomicBool::new(false))
+        .unwrap();
+    let got: Vec<Oid> = log.iter().map(|c| c.oid).collect();
+    assert_eq!(got, expected);
+
+    let merge = log.iter().find(|c| c.summary == "Merge feature").unwrap();
+    assert!(merge.is_merge());
+    assert_eq!(merge.author.name, "Ana Prueba");
+    assert_eq!(merge.author.email, "ana@example.com");
+}
+
+#[test]
+fn log_respects_limit_and_cancel() {
+    let repo = history();
+    let gix = open(&repo);
+    let limited = gix
+        .log(
+            &LogQuery {
+                limit: Some(2),
+                ..LogQuery::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(limited.len(), 2);
+
+    let cancelled = gix.log(&LogQuery::default(), &AtomicBool::new(true));
+    assert!(matches!(
+        cancelled,
+        Err(freekraken_git::GitError::Cancelled)
+    ));
+}
+
+#[test]
+fn empty_repo_has_no_commits() {
+    let repo = TestRepo::new();
+    let gix = open(&repo);
+    assert_eq!(
+        gix.log(&LogQuery::default(), &AtomicBool::new(false))
+            .unwrap(),
+        vec![]
+    );
+    assert_eq!(
+        gix.refs().unwrap().head,
+        Head::Branch {
+            name: "main".into(),
+            oid: None
+        }
+    );
+}
+
+#[test]
+fn commit_detail_lists_files_with_stats() {
+    let repo = TestRepo::new();
+    repo.commit("viejo.txt", "a\nb\nc\nd\ne\nf\n", "Base");
+    repo.write("doc.md", "# Hola\n");
+    repo.write("viejo.txt", "a\nb\nC\nd\ne\nf\ng\n");
+    repo.git(&["add", "."]);
+    let head =
+        repo.commit_staged("Cambios\n\nCuerpo largo.\n\nCo-authored-by: Luis <luis@example.com>");
+
+    let detail = open(&repo).commit_detail(oid(&head)).unwrap();
+    assert_eq!(detail.info.summary, "Cambios");
+    assert_eq!(
+        detail.body,
+        "Cuerpo largo.\n\nCo-authored-by: Luis <luis@example.com>"
+    );
+    assert_eq!(
+        detail.co_authors,
+        vec![("Luis".to_owned(), "luis@example.com".to_owned())]
+    );
+    let files: Vec<_> = detail
+        .files
+        .iter()
+        .map(|f| (f.path.to_str().unwrap(), f.status, f.additions, f.deletions))
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            ("doc.md", FileStatus::Added, 1, 0),
+            ("viejo.txt", FileStatus::Modified, 2, 1),
+        ]
+    );
+}
+
+#[test]
+fn detects_renames() {
+    let repo = TestRepo::new();
+    let body: String = (0..30).map(|n| format!("línea {n}\n")).collect();
+    repo.commit("antes.rs", &body, "Base");
+    repo.git(&["mv", "antes.rs", "despues.rs"]);
+    let head = repo.commit_staged("Renombra");
+
+    let detail = open(&repo).commit_detail(oid(&head)).unwrap();
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(detail.files[0].status, FileStatus::Renamed);
+    assert_eq!(detail.files[0].path, Path::new("despues.rs"));
+    assert_eq!(
+        detail.files[0].old_path.as_deref(),
+        Some(Path::new("antes.rs"))
+    );
+}
+
+#[test]
+fn file_diff_matches_git_diff_hunks() {
+    let repo = TestRepo::new();
+    let before: String = (1..=30).map(|n| format!("{n}\n")).collect();
+    repo.commit("n.txt", &before, "Base");
+    let after: String = (1..=30)
+        .map(|n| match n {
+            3 => "tres\n".to_owned(),
+            25 => "veinticinco\n".to_owned(),
+            n => format!("{n}\n"),
+        })
+        .collect();
+    let head = repo.commit("n.txt", &after, "Cambia");
+
+    let diff = open(&repo)
+        .commit_file_diff(oid(&head), Path::new("n.txt"), 3)
+        .unwrap();
+    let headers: Vec<String> = diff
+        .hunks
+        .iter()
+        .map(freekraken_git::Hunk::header)
+        .collect();
+    let git_headers: Vec<String> = repo
+        .git(&["diff", "-U3", "HEAD~1", "HEAD", "--", "n.txt"])
+        .lines()
+        .filter(|l| l.starts_with("@@"))
+        .map(|l| l.split(" @@").next().unwrap().to_owned() + " @@")
+        .collect();
+    assert_eq!(headers, git_headers);
+    assert_eq!(diff.additions(), 2);
+    assert_eq!(diff.deletions(), 2);
+    assert!(!diff.binary);
+}
+
+#[test]
+fn binary_files_have_no_hunks() {
+    let repo = TestRepo::new();
+    std::fs::write(repo.path().join("img.bin"), [0u8, 1, 2, 3, 0]).unwrap();
+    repo.git(&["add", "."]);
+    let head = repo.commit_staged("Binario");
+    let gix = open(&repo);
+    let diff = gix
+        .commit_file_diff(oid(&head), Path::new("img.bin"), 3)
+        .unwrap();
+    assert!(diff.binary);
+    assert!(diff.hunks.is_empty());
+    assert_eq!(diff.new_size, 5);
+    assert!(gix.commit_detail(oid(&head)).unwrap().files[0].binary);
+}
+
+#[test]
+fn status_counts_each_kind() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.commit("b.txt", "b\n", "Otro");
+    repo.write("a.txt", "modificado\n");
+    repo.write("nuevo.txt", "nuevo\n");
+    repo.write("b.txt", "stageado\n");
+    repo.git(&["add", "b.txt"]);
+
+    let status = open(&repo).status(&AtomicBool::new(false)).unwrap();
+    assert_eq!(status.staged, 1);
+    assert_eq!(status.unstaged, 1);
+    assert_eq!(status.untracked, 1);
+    assert_eq!(status.conflicted, 0);
+}
+
+#[test]
+fn lists_linked_worktrees() {
+    let repo = history();
+    let wt = repo.path().with_extension("wt");
+    repo.git(&["worktree", "add", "--quiet", wt.to_str().unwrap(), "dev"]);
+    let worktrees = open(&repo).refs().unwrap().worktrees;
+    let _ = std::fs::remove_dir_all(&wt);
+
+    assert_eq!(worktrees.len(), 2);
+    assert!(worktrees[0].is_main);
+    assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
+    assert_eq!(worktrees[1].branch.as_deref(), Some("dev"));
+}

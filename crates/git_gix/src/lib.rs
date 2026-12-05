@@ -1,0 +1,548 @@
+//! Implementación de [`RepoReader`] con gitoxide.
+//!
+//! Guarda un `gix::ThreadSafeRepository` y crea una vista local al hilo en
+//! cada llamada, así que se puede compartir entre hilos de fondo.
+
+mod hunks;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use freekraken_git::{
+    Branch, CommitDetail, CommitInfo, FileChange, FileDiff, FileStatus, GitError, Head, LogQuery,
+    Oid, RefsSnapshot, Remote, RemoteBranch, RepoInfo, RepoReader, Result, Signature, Stash,
+    StatusSummary, Submodule, Tag, Worktree, parse_co_authors, split_message,
+};
+use gix::bstr::ByteSlice as _;
+
+pub use hunks::build_hunks;
+
+/// Bytes de la caché de objetos de cada vista local (acelera el recorrido).
+const OBJECT_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Tamaño a partir del cual un blob se trata como binario sin mirarlo.
+const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Repo abierto con gitoxide.
+pub struct GixRepo {
+    repo: gix::ThreadSafeRepository,
+    info: RepoInfo,
+}
+
+impl std::fmt::Debug for GixRepo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GixRepo")
+            .field("git_dir", &self.info.git_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GixRepo {
+    /// Busca el repo que contiene `path` (como `git rev-parse`).
+    pub fn discover(path: &Path) -> Result<Self> {
+        let repo = gix::discover(path).map_err(|err| classify_open_error(path, &err))?;
+        let info = RepoInfo {
+            workdir: repo.workdir().map(Path::to_path_buf),
+            git_dir: repo.git_dir().to_path_buf(),
+            common_dir: repo.common_dir().to_path_buf(),
+            is_bare: repo.is_bare(),
+            is_shallow: repo.is_shallow().unwrap_or(false),
+        };
+        Ok(Self {
+            repo: repo.into_sync(),
+            info,
+        })
+    }
+
+    fn local(&self) -> gix::Repository {
+        let mut repo = self.repo.to_thread_local();
+        repo.object_cache_size_if_unset(OBJECT_CACHE_BYTES);
+        repo
+    }
+}
+
+fn classify_open_error(path: &Path, err: &gix::Error) -> GitError {
+    let text = err.to_string();
+    if text.contains("safe.directory") || text.contains("not owned") {
+        GitError::SafeDirectory(path.to_path_buf())
+    } else if text.contains("not a git repository")
+        || text.contains("Could not find a git repository")
+        || text.contains("does not exist")
+    {
+        GitError::NotARepo(path.to_path_buf())
+    } else {
+        GitError::backend(err)
+    }
+}
+
+fn be(err: impl std::error::Error) -> GitError {
+    GitError::backend(err)
+}
+
+fn to_oid(id: impl AsRef<gix::oid>) -> Oid {
+    Oid::from_bytes(id.as_ref().as_bytes()).expect("gix produce ids de 20 o 32 bytes")
+}
+
+fn to_gix(oid: Oid) -> Result<gix::ObjectId> {
+    gix::ObjectId::try_from(oid.as_bytes()).map_err(be)
+}
+
+fn signature(sig: gix::actor::SignatureRef<'_>) -> Signature {
+    let time = sig.time().unwrap_or_default();
+    Signature {
+        name: sig.name.to_str_lossy().trim().to_owned(),
+        email: sig.email.to_str_lossy().trim().to_owned(),
+        time: time.seconds,
+        offset: time.offset,
+    }
+}
+
+fn commit_info(commit: &gix::Commit<'_>) -> Result<CommitInfo> {
+    let decoded = commit.decode().map_err(be)?;
+    let message = decoded.message.to_str_lossy();
+    let (summary, _) = split_message(&message);
+    Ok(CommitInfo {
+        oid: to_oid(commit.id),
+        parents: decoded.parents().map(to_oid).collect(),
+        author: signature(decoded.author().map_err(be)?),
+        committer: signature(decoded.committer().map_err(be)?),
+        summary: summary.to_owned(),
+    })
+}
+
+fn path_of(location: &gix::bstr::BStr) -> PathBuf {
+    gix::path::from_bstr(location).map_or_else(
+        |_| PathBuf::from(location.to_str_lossy().as_ref()),
+        std::borrow::Cow::into_owned,
+    )
+}
+
+impl RepoReader for GixRepo {
+    fn info(&self) -> RepoInfo {
+        self.info.clone()
+    }
+
+    fn refs(&self) -> Result<RefsSnapshot> {
+        let repo = self.local();
+        let head = read_head(&repo)?;
+        let head_branch = head.branch_name().map(str::to_owned);
+
+        let platform = repo.references().map_err(be)?;
+
+        let mut branches = Vec::new();
+        for reference in platform.local_branches().map_err(be)? {
+            let mut reference = reference.map_err(be)?;
+            let Ok(target) = reference.peel_to_id() else {
+                continue;
+            };
+            let name = reference.name().shorten().to_str_lossy().into_owned();
+            let upstream = repo
+                .branch_remote_tracking_ref_name(reference.name(), gix::remote::Direction::Fetch)
+                .and_then(Result::ok);
+            let ahead_behind = upstream.as_ref().and_then(|up| {
+                let mut up_ref = repo.find_reference(up.as_ref()).ok()?;
+                let up_id = up_ref.peel_to_id().ok()?;
+                let counts = repo
+                    .ahead_behind_counts(target.detach(), up_id.detach())
+                    .ok()?;
+                Some((
+                    u32::try_from(counts.ahead).unwrap_or(u32::MAX),
+                    u32::try_from(counts.behind).unwrap_or(u32::MAX),
+                ))
+            });
+            branches.push(Branch {
+                is_head: head_branch.as_deref() == Some(name.as_str()),
+                name,
+                target: to_oid(target),
+                upstream: upstream.map(|u| u.as_ref().shorten().to_str_lossy().into_owned()),
+                ahead_behind,
+            });
+        }
+
+        let mut remote_branches = Vec::new();
+        for reference in platform.remote_branches().map_err(be)? {
+            let mut reference = reference.map_err(be)?;
+            let Ok(target) = reference.peel_to_id() else {
+                continue;
+            };
+            let short = reference.name().shorten().to_str_lossy().into_owned();
+            let Some((remote, name)) = short.split_once('/') else {
+                continue;
+            };
+            remote_branches.push(RemoteBranch {
+                remote: remote.to_owned(),
+                name: name.to_owned(),
+                target: to_oid(target),
+            });
+        }
+
+        let mut tags = Vec::new();
+        for reference in platform.tags().map_err(be)? {
+            let mut reference = reference.map_err(be)?;
+            let direct = reference.try_id().map(gix::Id::detach);
+            let Ok(commit) = reference.peel_to_commit() else {
+                continue;
+            };
+            tags.push(Tag {
+                name: reference.name().shorten().to_str_lossy().into_owned(),
+                target: to_oid(commit.id),
+                annotated: direct.is_some_and(|d| d != commit.id),
+            });
+        }
+
+        let remotes = repo
+            .remote_names()
+            .into_iter()
+            .map(|name| {
+                let name: &gix::bstr::BStr = name.as_ref();
+                let url = repo.find_remote(name).ok().and_then(|r| {
+                    r.url(gix::remote::Direction::Fetch)
+                        .map(|u| u.to_bstring().to_string())
+                });
+                Remote {
+                    name: name.to_string(),
+                    url,
+                }
+            })
+            .collect();
+
+        Ok(RefsSnapshot {
+            head,
+            branches,
+            remote_branches,
+            tags,
+            stashes: read_stashes(&repo),
+            remotes,
+            worktrees: read_worktrees(&repo, &self.info),
+            submodules: read_submodules(&repo),
+        })
+    }
+
+    fn log(&self, query: &LogQuery, cancel: &AtomicBool) -> Result<Vec<CommitInfo>> {
+        let repo = self.local();
+        let tips = if query.tips.is_empty() {
+            self.refs()?.tips()
+        } else {
+            query.tips.clone()
+        };
+        let tips = tips.into_iter().map(to_gix).collect::<Result<Vec<_>>>()?;
+        if tips.is_empty() {
+            return Ok(Vec::new());
+        }
+        let walk = repo
+            .rev_walk(tips)
+            .sorting(gix::revision::walk::Sorting::TopoOrder)
+            .all()
+            .map_err(be)?;
+
+        let limit = query.limit.unwrap_or(usize::MAX);
+        let mut out = Vec::with_capacity(limit.min(4096));
+        for info in walk {
+            if out.len() >= limit {
+                break;
+            }
+            if out.len() % 256 == 0 && cancel.load(Ordering::Relaxed) {
+                return Err(GitError::Cancelled);
+            }
+            let info = info.map_err(be)?;
+            let commit = info.object().map_err(be)?;
+            out.push(commit_info(&commit)?);
+        }
+        Ok(out)
+    }
+
+    fn commit_detail(&self, oid: Oid) -> Result<CommitDetail> {
+        let repo = self.local();
+        let commit = repo
+            .find_commit(to_gix(oid)?)
+            .map_err(|_| GitError::ObjectNotFound(oid.to_string()))?;
+        let info = commit_info(&commit)?;
+        let message = commit.message_raw_sloppy().to_str_lossy().into_owned();
+        let (_, body) = split_message(&message);
+        let files = changed_files(&repo, &commit)?;
+        Ok(CommitDetail {
+            co_authors: parse_co_authors(&message),
+            body: body.to_owned(),
+            info,
+            files,
+        })
+    }
+
+    fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff> {
+        let repo = self.local();
+        let commit = repo
+            .find_commit(to_gix(oid)?)
+            .map_err(|_| GitError::ObjectNotFound(oid.to_string()))?;
+        let changes = tree_changes(&repo, &commit)?;
+        let change = changes
+            .iter()
+            .find(|c| path_of(c.location()) == path)
+            .ok_or_else(|| GitError::ObjectNotFound(path.display().to_string()))?;
+        let (status, old_path, old_id, new_id) = describe_change(change);
+        let old = old_id.map(|id| blob_data(&repo, id)).transpose()?;
+        let new = new_id.map(|id| blob_data(&repo, id)).transpose()?;
+        let old_bytes = old.as_deref().unwrap_or_default();
+        let new_bytes = new.as_deref().unwrap_or_default();
+        let binary = is_binary(old_bytes) || is_binary(new_bytes);
+        let hunks = if binary {
+            Vec::new()
+        } else {
+            build_hunks(
+                &String::from_utf8_lossy(old_bytes),
+                &String::from_utf8_lossy(new_bytes),
+                context,
+            )
+        };
+        Ok(FileDiff {
+            path: path.to_path_buf(),
+            old_path,
+            status,
+            binary,
+            old_size: old_bytes.len() as u64,
+            new_size: new_bytes.len() as u64,
+            hunks,
+        })
+    }
+
+    fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary> {
+        use gix::status::index_worktree::iter::Summary;
+
+        let repo = self.local();
+        let mut summary = StatusSummary::default();
+        if repo.workdir().is_none() {
+            return Ok(summary);
+        }
+        let iter = repo
+            .status(gix::progress::Discard)
+            .map_err(be)?
+            .untracked_files(gix::status::UntrackedFiles::Files)
+            .into_iter(Vec::new())
+            .map_err(be)?;
+        for (n, item) in iter.enumerate() {
+            if n % 512 == 0 && cancel.load(Ordering::Relaxed) {
+                return Err(GitError::Cancelled);
+            }
+            match item.map_err(be)? {
+                gix::status::Item::TreeIndex(_) => summary.staged += 1,
+                gix::status::Item::IndexWorktree(item) => match item.summary() {
+                    Some(Summary::Added) => summary.untracked += 1,
+                    Some(Summary::Conflict) => summary.conflicted += 1,
+                    Some(_) => summary.unstaged += 1,
+                    None => {}
+                },
+            }
+        }
+        Ok(summary)
+    }
+}
+
+fn read_head(repo: &gix::Repository) -> Result<Head> {
+    let head = repo.head().map_err(be)?;
+    let id = head.id().map(to_oid);
+    Ok(match head.referent_name() {
+        Some(name) => Head::Branch {
+            name: name.shorten().to_str_lossy().into_owned(),
+            oid: id,
+        },
+        None => Head::Detached(id.ok_or_else(|| GitError::Backend("HEAD sin destino".into()))?),
+    })
+}
+
+fn read_stashes(repo: &gix::Repository) -> Vec<Stash> {
+    let Ok(Some(reference)) = repo.try_find_reference("refs/stash") else {
+        return Vec::new();
+    };
+    let mut platform = reference.log_iter();
+    let Ok(Some(lines)) = platform.rev() else {
+        return Vec::new();
+    };
+    lines
+        .filter_map(Result::ok)
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let oid = to_oid(line.new_oid);
+            let commit = repo.find_commit(to_gix(oid).ok()?).ok()?;
+            let base = commit.parent_ids().next().map(to_oid)?;
+            Some(Stash {
+                index,
+                message: line.message.to_str_lossy().into_owned(),
+                oid,
+                base,
+                time: line.signature.time.seconds,
+            })
+        })
+        .collect()
+}
+
+fn read_worktrees(repo: &gix::Repository, info: &RepoInfo) -> Vec<Worktree> {
+    let mut out = Vec::new();
+    if let Ok(main) = repo.main_repo()
+        && let Some(path) = main.workdir()
+    {
+        let head = read_head(&main).ok();
+        out.push(Worktree {
+            path: path.to_path_buf(),
+            branch: head
+                .as_ref()
+                .and_then(|h| h.branch_name().map(str::to_owned)),
+            head: head.and_then(|h| h.oid()),
+            is_main: true,
+            locked: false,
+        });
+    }
+    if let Ok(proxies) = repo.worktrees() {
+        for proxy in proxies {
+            let locked = proxy.is_locked();
+            let Ok(path) = proxy.base() else { continue };
+            let wt_repo = proxy.into_repo_with_possibly_inaccessible_worktree().ok();
+            let head = wt_repo.as_ref().and_then(|r| read_head(r).ok());
+            out.push(Worktree {
+                path,
+                branch: head
+                    .as_ref()
+                    .and_then(|h| h.branch_name().map(str::to_owned)),
+                head: head.and_then(|h| h.oid()),
+                is_main: false,
+                locked,
+            });
+        }
+    }
+    if out.len() == 1 && info.workdir.as_deref() == Some(out[0].path.as_path()) {
+        // Un único worktree (el principal) no aporta nada en el panel.
+        out.clear();
+    }
+    out
+}
+
+fn read_submodules(repo: &gix::Repository) -> Vec<Submodule> {
+    let Ok(Some(modules)) = repo.submodules() else {
+        return Vec::new();
+    };
+    modules
+        .filter_map(|sm| {
+            Some(Submodule {
+                name: sm.name().to_str_lossy().into_owned(),
+                path: path_of(sm.path().ok()?.as_ref()),
+                url: sm.url().ok().map(|u| u.to_bstring().to_string()),
+                head: sm.head_id().ok().flatten().map(to_oid),
+            })
+        })
+        .collect()
+}
+
+fn tree_changes(
+    repo: &gix::Repository,
+    commit: &gix::Commit<'_>,
+) -> Result<Vec<gix::object::tree::diff::ChangeDetached>> {
+    let new_tree = commit.tree().map_err(be)?;
+    let old_tree = match commit.parent_ids().next() {
+        Some(parent) => Some(
+            parent
+                .object()
+                .map_err(be)?
+                .into_commit()
+                .tree()
+                .map_err(be)?,
+        ),
+        None => None,
+    };
+    let mut changes = repo
+        .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
+        .map_err(be)?;
+    changes.retain(|c| !c.entry_mode().is_tree());
+    Ok(changes)
+}
+
+/// Estado, ruta anterior y blobs antes y después de un cambio.
+fn describe_change(
+    change: &gix::object::tree::diff::ChangeDetached,
+) -> (
+    FileStatus,
+    Option<PathBuf>,
+    Option<gix::ObjectId>,
+    Option<gix::ObjectId>,
+) {
+    use gix::object::tree::diff::ChangeDetached as C;
+    match change {
+        C::Addition { id, .. } => (FileStatus::Added, None, None, Some(*id)),
+        C::Deletion { id, .. } => (FileStatus::Deleted, None, Some(*id), None),
+        C::Modification {
+            previous_entry_mode,
+            previous_id,
+            entry_mode,
+            id,
+            ..
+        } => {
+            let status = if previous_entry_mode.kind() == entry_mode.kind() {
+                FileStatus::Modified
+            } else {
+                FileStatus::TypeChange
+            };
+            (status, None, Some(*previous_id), Some(*id))
+        }
+        C::Rewrite {
+            source_location,
+            source_id,
+            id,
+            copy,
+            ..
+        } => (
+            if *copy {
+                FileStatus::Copied
+            } else {
+                FileStatus::Renamed
+            },
+            Some(path_of(source_location.as_ref())),
+            Some(*source_id),
+            Some(*id),
+        ),
+    }
+}
+
+fn blob_data(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
+    if id.is_null() {
+        return Ok(Vec::new());
+    }
+    let header = repo.find_header(id).map_err(be)?;
+    if header.size() > MAX_TEXT_BYTES || header.kind() != gix::object::Kind::Blob {
+        // Submódulos (commits) o blobs enormes: no se cargan.
+        return Ok(vec![0]);
+    }
+    Ok(repo.find_blob(id).map_err(be)?.take_data())
+}
+
+/// Heurística de Git: un NUL en los primeros 8000 bytes indica binario.
+fn is_binary(data: &[u8]) -> bool {
+    data[..data.len().min(8000)].contains(&0)
+}
+
+fn changed_files(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<FileChange>> {
+    let changes = tree_changes(repo, commit)?;
+    let mut files = Vec::with_capacity(changes.len());
+    for change in &changes {
+        let (status, old_path, old_id, new_id) = describe_change(change);
+        let old = old_id.map(|id| blob_data(repo, id)).transpose()?;
+        let new = new_id.map(|id| blob_data(repo, id)).transpose()?;
+        let old = old.as_deref().unwrap_or_default();
+        let new = new.as_deref().unwrap_or_default();
+        let binary = is_binary(old) || is_binary(new);
+        let (additions, deletions) = if binary {
+            (0, 0)
+        } else {
+            hunks::count_changes(&String::from_utf8_lossy(old), &String::from_utf8_lossy(new))
+        };
+        files.push(FileChange {
+            path: path_of(change.location()),
+            old_path,
+            status,
+            additions,
+            deletions,
+            binary,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+#[cfg(test)]
+#[allow(clippy::format_collect, reason = "datos de prueba legibles")]
+mod tests;

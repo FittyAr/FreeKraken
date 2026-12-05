@@ -31,6 +31,10 @@ struct Cli {
     /// Imprime el esquema JSON de `settings.toml` y termina.
     #[arg(long)]
     print_settings_schema: bool,
+
+    /// Repos a abrir en pestañas. Sin rutas se restaura la sesión anterior.
+    #[arg(value_name = "RUTA")]
+    paths: Vec<PathBuf>,
 }
 
 struct Bootstrap {
@@ -54,6 +58,11 @@ fn main() -> anyhow::Result<()> {
     let boot = bootstrap(&cli)?;
     let services = boot.services.clone();
     let settings = boot.settings.clone();
+    let initial_paths: Vec<PathBuf> = cli
+        .paths
+        .iter()
+        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+        .collect();
 
     gpui::application()
         .with_assets(freekraken_ui::FreeKrakenAssets)
@@ -73,8 +82,17 @@ fn main() -> anyhow::Result<()> {
             };
             let services = services.clone();
             let settings = settings.clone();
+            let initial_paths = initial_paths.clone();
             let opened = gpui::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Workspace::new(services, settings, window, cx))
+                cx.new(|cx| {
+                    let mut workspace = Workspace::new(services, settings, window, cx);
+                    if initial_paths.is_empty() {
+                        workspace.restore_session(window, cx);
+                    } else {
+                        workspace.open_paths(initial_paths, window, cx);
+                    }
+                    workspace
+                })
             });
             if let Err(err) = opened {
                 tracing::error!(%err, "no se pudo abrir la ventana principal");
@@ -165,6 +183,7 @@ fn bootstrap(cli: &Cli) -> anyhow::Result<Bootstrap> {
         auditor,
         paths,
         db,
+        watch_files: true,
     };
     Ok(Bootstrap {
         services,

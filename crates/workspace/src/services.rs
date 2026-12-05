@@ -13,6 +13,9 @@ pub struct Services {
     pub db: Arc<Database>,
     pub usage: UsageRecorder,
     pub auditor: Auditor,
+    /// Vigilar cambios en disco (preferencias y repos). Los tests lo
+    /// desactivan: los hilos del watcher no son deterministas.
+    pub watch_files: bool,
 }
 
 impl std::fmt::Debug for Services {
@@ -34,6 +37,7 @@ impl Services {
             usage: UsageRecorder::new(db.clone(), false),
             auditor: Auditor::new(db.clone()),
             db,
+            watch_files: false,
         })
     }
 }

@@ -1,5 +1,8 @@
 //! Vista raíz.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+
 use freekraken_db::activity::{ActivityEntry, Scope};
 use freekraken_db::repositories::Repository;
 use freekraken_i18n::{t, t_with};
@@ -7,23 +10,26 @@ use freekraken_settings::{Appearance, Settings, SettingsWatcher};
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::{InputEvent, InputState};
+use gpui::component::notification::Notification;
 use gpui::component::status_bar::StatusBar;
 use gpui::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, h_flex, h_resizable,
-    resizable_panel, v_flex, window_border,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex,
+    h_resizable, resizable_panel, v_flex, window_border,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::Services;
 use crate::actions::{
-    CONTEXT, ToggleActivityLog, ToggleFullscreen, ToggleLeftPanel, ToggleRightPanel, ToggleTheme,
-    ZoomIn, ZoomOut, ZoomReset,
+    CONTEXT, FocusFilter, OpenRepository, ToggleActivityLog, ToggleFullscreen, ToggleLeftPanel,
+    ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
+use crate::tabs::RepoTab;
 
 const BASE_REM: f32 = 16.0;
 const ZOOM_STEP: f32 = 0.1;
@@ -32,15 +38,23 @@ const ACTIVITY_LIMIT: i64 = 200;
 
 /// Vista raíz de la ventana principal.
 pub struct Workspace {
-    services: Services,
-    settings: Settings,
+    pub(crate) services: Services,
+    pub(crate) settings: Settings,
     left_open: bool,
     right_open: bool,
     activity_open: bool,
     recent: Vec<Repository>,
     activity: Vec<ActivityEntry>,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) tabs: Vec<RepoTab>,
+    pub(crate) active: Option<usize>,
+    /// Secciones y carpetas plegadas del panel izquierdo.
+    pub(crate) collapsed: HashSet<String>,
+    pub(crate) filter: Entity<InputState>,
+    /// Repos cuya primera carga ya se anotó en el Activity Log.
+    pub(crate) logged_loads: HashSet<EntityId>,
     _settings_watcher: Option<SettingsWatcher>,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[allow(
@@ -58,6 +72,23 @@ impl Workspace {
         window.focus(&focus_handle, cx);
 
         let watcher = Self::watch_settings(&services, cx);
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("left.filter")));
+        let subscriptions = vec![
+            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            // Al volver a la ventana se refresca el status (PLAN §4.3).
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active()
+                    && let Some(tab) = this.active_tab()
+                {
+                    tab.repo
+                        .update(cx, freekraken_repo_state::Repository::refresh_status);
+                }
+            }),
+        ];
         let mut this = Self {
             services,
             settings,
@@ -67,10 +98,33 @@ impl Workspace {
             recent: Vec::new(),
             activity: Vec::new(),
             focus_handle,
+            tabs: Vec::new(),
+            active: None,
+            collapsed: HashSet::from(["section:tags".to_owned()]),
+            filter,
+            logged_loads: HashSet::new(),
             _settings_watcher: watcher,
+            _subscriptions: subscriptions,
         };
         this.reload_recent(cx);
         this
+    }
+
+    /// Repos abiertos, en el orden de las pestañas.
+    pub fn open_repo_paths(&self, cx: &App) -> Vec<PathBuf> {
+        self.tabs
+            .iter()
+            .map(|tab| tab.repo.read(cx).path().to_path_buf())
+            .collect()
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// Repo de la pestaña activa.
+    pub fn active_repo(&self) -> Option<Entity<freekraken_repo_state::Repository>> {
+        self.active_tab().map(|tab| tab.repo.clone())
     }
 
     pub fn settings(&self) -> &Settings {
@@ -92,6 +146,9 @@ impl Workspace {
     /// Recarga en caliente: el watcher corre en otro hilo y envía las
     /// preferencias nuevas al hilo de la UI por un canal.
     fn watch_settings(services: &Services, cx: &mut Context<Self>) -> Option<SettingsWatcher> {
+        if !services.watch_files {
+            return None;
+        }
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let watcher = SettingsWatcher::spawn(&services.paths.settings_file(), move |settings| {
             let _ = tx.unbounded_send(settings);
@@ -130,6 +187,13 @@ impl Workspace {
         self.services
             .usage
             .set_enabled(settings.privacy.telemetry.enabled);
+        if settings.appearance.density != self.settings.appearance.density {
+            let height = freekraken_ui::row_height(settings.appearance.density);
+            for tab in &self.tabs {
+                tab.graph
+                    .update(cx, |graph, cx| graph.set_row_height(height, cx));
+            }
+        }
         self.settings = settings;
         tracing::info!(target: ACTIVITY_TARGET, "{}", t("activity.settings_reloaded"));
         cx.refresh_windows();
@@ -151,7 +215,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reload_recent(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_recent(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db.clone();
         let task = cx
             .background_executor()
@@ -246,6 +310,13 @@ impl Workspace {
         self.set_zoom(1.0, cx);
     }
 
+    fn on_focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.left_open = true;
+        let handle = self.filter.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
     // ── Render ───────────────────────────────────────────────────────────
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -254,6 +325,51 @@ impl Workspace {
         } else {
             IconName::Moon
         };
+        let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
+            let active = self.active == Some(ix);
+            let title = tab.title(cx);
+            let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
+            h_flex()
+                .id(("repo-tab", ix))
+                .h(px(28.))
+                .pl_3()
+                .pr_1()
+                .gap_1()
+                .rounded_t(px(6.))
+                .text_sm()
+                .cursor_pointer()
+                .when(active, |this| {
+                    this.bg(cx.theme().background)
+                        .text_color(cx.theme().foreground)
+                })
+                .when(!active, |this| {
+                    this.text_color(cx.theme().muted_foreground)
+                        .hover(|s| s.bg(cx.theme().list_hover))
+                })
+                .tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_tab(ix, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)),
+                )
+                .child(Icon::new(IconName::FolderGit2).xsmall())
+                .child(div().max_w(px(180.)).truncate().child(title))
+                .child(
+                    Button::new(("close-tab", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .tooltip(t("tabs.close"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(ix, window, cx);
+                        })),
+                )
+        });
         TitleBar::new().child(
             h_flex()
                 .id("title-bar-content")
@@ -263,9 +379,10 @@ impl Workspace {
                 .justify_between()
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap_1()
+                        .min_w_0()
                         .child(Icon::new(IconName::FolderGit2).text_color(cx.theme().primary))
-                        .child(div().text_sm().child(t("app.name")))
+                        .child(div().text_sm().pr_2().child(t("app.name")))
                         .child(
                             Button::new("tab-launchpad")
                                 .ghost()
@@ -275,13 +392,16 @@ impl Workspace {
                                 .disabled(true)
                                 .tooltip(t("toolbar.coming_soon")),
                         )
+                        .children(tabs)
                         .child(
                             Button::new("tab-new")
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Plus))
-                                .tooltip(t("tabs.new_tab"))
-                                .disabled(true),
+                                .tooltip(t("tabs.open"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.on_open_repository(&OpenRepository, window, cx);
+                                })),
                         ),
                 )
                 .child(
@@ -351,93 +471,62 @@ impl Workspace {
             )
     }
 
-    fn render_left_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = [
-            "left.local",
-            "left.remote",
-            "left.worktrees",
-            "left.pull_requests",
-            "left.issues",
-            "left.tags",
-            "left.stashes",
-            "left.submodules",
-        ];
-        v_flex()
-            .id("left-panel")
-            .size_full()
-            .bg(cx.theme().sidebar)
-            .text_color(cx.theme().sidebar_foreground)
-            .py_2()
-            .children(sections.iter().map(|key| {
-                h_flex()
-                    .px_3()
-                    .h(px(26.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t(key).to_uppercase())
-            }))
-            .child(
-                div()
-                    .px_3()
-                    .pt_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t("left.empty")),
-            )
-    }
-
     fn render_center(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pending_consent = self.settings.privacy.telemetry.is_pending();
-        v_flex()
+        let center = v_flex()
             .id("center")
             .size_full()
             .bg(cx.theme().background)
-            .when(pending_consent, |this| this.child(self.render_consent(cx)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(
-                        Icon::new(IconName::FolderGit2)
-                            .size(px(48.))
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(div().text_xl().child(t("empty.title")))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t("empty.subtitle")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .pt_2()
-                            .child(
-                                Button::new("empty-open")
-                                    .primary()
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .label(t("empty.open"))
-                                    .disabled(true)
-                                    .tooltip(t("toolbar.coming_soon")),
-                            )
-                            .child(
-                                Button::new("empty-clone")
-                                    .outline()
-                                    .label(t("empty.clone"))
-                                    .disabled(true),
-                            )
-                            .child(
-                                Button::new("empty-create")
-                                    .outline()
-                                    .label(t("empty.create"))
-                                    .disabled(true),
-                            ),
-                    )
-                    .child(self.render_recent(cx)),
-            )
+            .when(pending_consent, |this| this.child(self.render_consent(cx)));
+        if let Some(tab) = self.active_tab() {
+            return center.child(div().flex_1().min_h_0().child(tab.graph.clone()));
+        }
+        center.child(
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    Icon::new(IconName::FolderGit2)
+                        .size(px(48.))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(div().text_xl().child(t("empty.title")))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t("empty.subtitle")),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .pt_2()
+                        .child(
+                            Button::new("empty-open")
+                                .primary()
+                                .icon(Icon::new(IconName::FolderOpen))
+                                .label(t("empty.open"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.on_open_repository(&OpenRepository, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("empty-clone")
+                                .outline()
+                                .label(t("empty.clone"))
+                                .disabled(true),
+                        )
+                        .child(
+                            Button::new("empty-create")
+                                .outline()
+                                .label(t("empty.create"))
+                                .disabled(true),
+                        ),
+                )
+                .child(self.render_recent(cx)),
+        )
     }
 
     fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -459,14 +548,27 @@ impl Workspace {
                         .child(t("empty.no_recent")),
                 )
             })
-            .children(self.recent.iter().map(|repo| {
+            .children(self.recent.iter().enumerate().map(|(ix, repo)| {
+                let path = PathBuf::from(&repo.path);
                 h_flex()
+                    .id(("recent", ix))
                     .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
                     .text_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .when(repo.missing, |this| this.opacity(0.5))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_paths(vec![path.clone()], window, cx);
+                    }))
                     .child(Icon::new(IconName::FolderGit2))
-                    .child(repo.display_name().to_owned())
+                    .child(div().flex_shrink_0().child(repo.display_name().to_owned()))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(repo.path.clone()),
@@ -512,22 +614,6 @@ impl Workspace {
                     .small()
                     .label(t("consent.accept"))
                     .on_click(cx.listener(|this, _, _, cx| this.decide_consent(true, cx))),
-            )
-    }
-
-    fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("right-panel")
-            .size_full()
-            .bg(cx.theme().sidebar)
-            .p_3()
-            .gap_2()
-            .child(div().text_sm().child(t("right.title")))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t("right.empty")),
             )
     }
 
@@ -599,7 +685,7 @@ impl Workspace {
         let percent = format!("{:.0}", self.settings.appearance.clamped_zoom() * 100.0);
         StatusBar::new()
             .left(
-                h_flex().gap_3().child(t("status.no_repo")).child(
+                h_flex().gap_3().child(self.status_text(cx)).child(
                     Button::new("status-activity")
                         .ghost()
                         .xsmall()
@@ -616,6 +702,44 @@ impl Workspace {
                     .child(t_with("status.zoom", &[("percent", &percent)]))
                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             )
+    }
+}
+
+impl Workspace {
+    fn status_text(&self, cx: &App) -> String {
+        let Some(tab) = self.active_tab() else {
+            return t("status.no_repo");
+        };
+        let repo = tab.repo.read(cx);
+        let Some(snapshot) = repo.snapshot() else {
+            return t("graph.loading");
+        };
+        let head = match &snapshot.refs.head {
+            freekraken_git::Head::Branch { name, .. } => name.clone(),
+            freekraken_git::Head::Detached(oid) => {
+                t_with("status.detached", &[("sha", &oid.short(7))])
+            }
+        };
+        let mut text = format!("{} · {head}", repo.display_name());
+        if let Some(ms) = repo.last_load_ms() {
+            text.push_str(" · ");
+            text.push_str(&t_with(
+                "status.loaded",
+                &[
+                    ("count", &snapshot.items.len().to_string()),
+                    ("ms", &ms.to_string()),
+                ],
+            ));
+        }
+        text
+    }
+}
+
+/// Muestra un error como notificación si la ventana tiene la raíz de
+/// gpui-kit (en los tests sin raíz solo queda en el log).
+pub(crate) fn notify_error(window: &mut Window, message: String, cx: &mut App) {
+    if window.root::<gpui::base::Root>().flatten().is_some() {
+        window.push_notification(Notification::error(message), cx);
     }
 }
 
@@ -664,6 +788,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
+            .on_action(cx.listener(Self::on_focus_filter))
+            .on_action(cx.listener(Self::on_open_repository))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_previous_tab))
+            .on_action(cx.listener(Self::on_refresh))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

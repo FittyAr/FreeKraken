@@ -10,7 +10,10 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 freekraken-db.workspace = true
+freekraken-git.workspace = true
+freekraken-graph-view.workspace = true
 freekraken-i18n.workspace = true
+freekraken-repo-state.workspace = true
 freekraken-settings.workspace = true
 freekraken-telemetry.workspace = true
 freekraken-ui.workspace = true
@@ -20,6 +23,8 @@ jiff.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+pretty_assertions.workspace = true
+freekraken-test-support.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 

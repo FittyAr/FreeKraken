@@ -7,7 +7,11 @@
 extern crate gpui_kit as gpui;
 
 pub mod actions;
+mod detail;
 mod services;
+mod sidebar;
+mod tabs;
+mod tree;
 mod view;
 
 pub use actions::{CONTEXT, init};

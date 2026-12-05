@@ -1,0 +1,25 @@
+[package]
+name = "freekraken-repo-state"
+description = "Estado de cada repo abierto en FreeKraken: snapshot inmutable, carga en segundo plano, selección y vigilancia de cambios."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+freekraken-git.workspace = true
+freekraken-git-gix.workspace = true
+freekraken-graph.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+notify-debouncer-full.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+freekraken-test-support.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

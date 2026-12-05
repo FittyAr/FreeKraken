@@ -5,6 +5,8 @@ app:
 tabs:
   launchpad: "Launchpad"
   new_tab: "New tab"
+  close: "Close tab (Ctrl+W)"
+  open: "Open repository (Ctrl+O)"
 toolbar:
   undo: "Undo"
   redo: "Redo"
@@ -28,9 +30,23 @@ left:
   stashes: "Stashes"
   submodules: "Submodules"
   empty: "Open a repository to see its branches"
+  filter: "Filter (Ctrl+Alt+F)"
 right:
   title: "Commit"
   empty: "Select a commit or the work in progress"
+  loading: "Loading commit…"
+  copy_sha: "Copy SHA"
+  parents: "Parents"
+  author: "Author"
+  committer: "Committer"
+  co_authors: "Co-authors"
+  files: "%{count} files"
+  binary: "binary"
+  wip_title: "Uncommitted changes"
+  staged: "Staged"
+  unstaged: "Unstaged"
+  untracked: "Untracked"
+  conflicted: "Conflicted"
 empty:
   title: "No repositories open"
   subtitle: "Open, clone or create a repository to get started."
@@ -48,6 +64,8 @@ status:
   no_repo: "No repository"
   zoom: "%{percent}%"
   activity_log: "Activity Log"
+  detached: "HEAD detached at %{sha}"
+  loaded: "%{count} rows in %{ms} ms"
 activity:
   title: "Activity Log"
   app: "Application"
@@ -56,3 +74,27 @@ activity:
   started: "FreeKraken started"
   settings_reloaded: "Preferences reloaded"
   settings_error: "Preferences could not be saved"
+  repo_opened: "Repository opened: %{name}"
+  repo_loaded: "History loaded: %{name}"
+graph:
+  loading: "Loading history…"
+  empty: "This repository has no commits yet"
+  wip: "// WIP · %{count} changes"
+  show_all: "Showing %{count} rows · Show full history"
+  col:
+    refs: "Branch / tag"
+    graph: "Graph"
+    message: "Message"
+    author: "Author"
+    date: "Date"
+    sha: "SHA"
+  time:
+    now: "now"
+    minutes: "%{n} min"
+    hours: "%{n} h"
+    days: "%{n} d"
+
+errors:
+  not_a_repo: "%{path} is not a Git repository"
+  open_failed: "Could not open %{path}: %{error}"
+  restore_failed: "Could not restore %{path}: %{error}"

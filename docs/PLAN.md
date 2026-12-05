@@ -323,7 +323,12 @@ Cada fase termina con una release interna usable y sus criterios de aceptación.
 - Consentimiento de telemetría y crash reporting (desactivados).
 - **Aceptación:** `cargo nextest run` en verde en las tres plataformas; la ventana abre en < 300 ms; los ajustes persisten.
 
-### Fase 1 — Visor (solo lectura)
+### Fase 1 — Visor (solo lectura) — en curso
+
+**Hecho (2026-12-04):** crates `git` (tipos, `RepoReader`, errores), `git_gix` (refs, upstream y ahead/behind, stashes, worktrees, submódulos, recorrido topológico, detalle de commit con renombres, hunks con imara-diff, status), `graph` (layout incremental de carriles con rama fijada, tests de propiedades), `repo_state` (snapshot inmutable, carga cancelable en segundo plano, WIP y stashes en el grafo, watcher y refresco al recuperar el foco), `graph_view` (lista virtualizada, carriles con curvas, nodos con iniciales, WIP punteado, etiquetas de refs, «mostrar todo», navegación con teclado) y en `workspace` las pestañas (abrir, cerrar, ciclar, restaurar sesión, `freekraken [ruta…]`), el panel izquierdo (carpetas por prefijo, filtro, secciones plegables) y el detalle del commit.
+
+**Pendiente:** vista de diff (hunk/inline/split, resaltado, imágenes), historial y blame, comparar commits y multiselección, búsqueda en el grafo, ocultar/solo, ghost labels y resaltado al pasar el cursor, columnas configurables, avatares, gestor de repos (favoritos, grupos, alias), página de nueva pestaña y reordenar pestañas, paleta de comandos.
+
 - Abrir, añadir y quitar repos; gestor de repos (recientes, favoritos, grupos); pestañas con alias.
 - Panel izquierdo de solo lectura: ramas locales y remotas (en carpetas), tags, stashes, submódulos, worktrees; filtro.
 - **Grafo** completo: carriles de color, avatares o iniciales, etiquetas de refs, columnas configurables, nodo WIP, ghost labels, hide/solo, fijar rama a la izquierda, carga perezosa, búsqueda.

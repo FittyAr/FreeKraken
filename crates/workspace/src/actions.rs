@@ -17,6 +17,12 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        OpenRepository,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        Refresh,
+        FocusFilter,
     ]
 );
 
@@ -43,6 +49,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("-"), ZoomOut, ctx),
         KeyBinding::new(primary!("0"), ZoomReset, ctx),
         KeyBinding::new("f11", ToggleFullscreen, ctx),
+        KeyBinding::new(primary!("o"), OpenRepository, ctx),
+        KeyBinding::new(primary!("w"), CloseTab, ctx),
+        KeyBinding::new("ctrl-tab", NextTab, ctx),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, ctx),
+        KeyBinding::new("f5", Refresh, ctx),
+        KeyBinding::new(primary!("r"), Refresh, ctx),
+        KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
     ]);
+    freekraken_graph_view::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

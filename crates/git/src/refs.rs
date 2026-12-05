@@ -1,0 +1,302 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::Oid;
+
+/// Hacia dónde apunta HEAD.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    /// En una rama. `oid` es `None` si la rama aún no tiene commits.
+    Branch {
+        name: String,
+        oid: Option<Oid>,
+    },
+    Detached(Oid),
+}
+
+impl Head {
+    pub fn oid(&self) -> Option<Oid> {
+        match self {
+            Head::Branch { oid, .. } => *oid,
+            Head::Detached(oid) => Some(*oid),
+        }
+    }
+
+    pub fn branch_name(&self) -> Option<&str> {
+        match self {
+            Head::Branch { name, .. } => Some(name),
+            Head::Detached(_) => None,
+        }
+    }
+}
+
+/// Rama local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    /// Nombre corto (`feature/x`).
+    pub name: String,
+    pub target: Oid,
+    /// Upstream como nombre corto de rama remota (`origin/feature/x`).
+    pub upstream: Option<String>,
+    /// Commits por delante y por detrás del upstream.
+    pub ahead_behind: Option<(u32, u32)>,
+    pub is_head: bool,
+}
+
+/// Rama remota.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBranch {
+    pub remote: String,
+    /// Nombre dentro del remoto (`feature/x`).
+    pub name: String,
+    pub target: Oid,
+}
+
+impl RemoteBranch {
+    /// `origin/feature/x`.
+    pub fn short_name(&self) -> String {
+        format!("{}/{}", self.remote, self.name)
+    }
+}
+
+/// Tag, con el commit al que apunta ya resuelto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    pub target: Oid,
+    pub annotated: bool,
+}
+
+/// Entrada del stash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stash {
+    pub index: usize,
+    pub message: String,
+    pub oid: Oid,
+    /// Commit sobre el que se creó.
+    pub base: Oid,
+    pub time: i64,
+}
+
+/// Remoto configurado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    pub url: Option<String>,
+}
+
+/// Worktree (el principal y los enlazados).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub head: Option<Oid>,
+    pub is_main: bool,
+    pub locked: bool,
+}
+
+/// Submódulo declarado en `.gitmodules`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submodule {
+    pub name: String,
+    pub path: PathBuf,
+    pub url: Option<String>,
+    /// Commit registrado en el árbol de HEAD.
+    pub head: Option<Oid>,
+}
+
+/// Todas las referencias del repo en un momento dado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefsSnapshot {
+    pub head: Head,
+    pub branches: Vec<Branch>,
+    pub remote_branches: Vec<RemoteBranch>,
+    pub tags: Vec<Tag>,
+    pub stashes: Vec<Stash>,
+    pub remotes: Vec<Remote>,
+    pub worktrees: Vec<Worktree>,
+    pub submodules: Vec<Submodule>,
+}
+
+/// Tipo de etiqueta de ref en el grafo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RefKind {
+    /// HEAD desacoplado.
+    Head,
+    LocalBranch,
+    RemoteBranch,
+    Tag,
+}
+
+/// Etiqueta que se pinta junto a un commit del grafo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefLabel {
+    pub kind: RefKind,
+    /// Texto visible: `main`, `origin/main`, `v1.0`.
+    pub name: String,
+    /// Para ramas locales con una remota en el mismo commit: el remoto (`origin`).
+    pub merged_remote: Option<String>,
+    pub is_head: bool,
+}
+
+impl RefsSnapshot {
+    /// Puntas para recorrer el grafo: HEAD, ramas, remotos y tags.
+    pub fn tips(&self) -> Vec<Oid> {
+        let mut tips: Vec<Oid> = self.head.oid().into_iter().collect();
+        tips.extend(self.branches.iter().map(|b| b.target));
+        tips.extend(self.remote_branches.iter().map(|b| b.target));
+        tips.extend(self.tags.iter().map(|t| t.target));
+        let mut seen = std::collections::HashSet::new();
+        tips.retain(|oid| seen.insert(*oid));
+        tips
+    }
+
+    /// Etiquetas por commit, ordenadas: HEAD, local, remota, tag.
+    ///
+    /// Una rama local y su upstream en el mismo commit se combinan en una sola
+    /// etiqueta con `merged_remote`.
+    pub fn labels(&self) -> HashMap<Oid, Vec<RefLabel>> {
+        let mut map: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
+
+        if let Head::Detached(oid) = self.head {
+            map.entry(oid).or_default().push(RefLabel {
+                kind: RefKind::Head,
+                name: "HEAD".to_owned(),
+                merged_remote: None,
+                is_head: true,
+            });
+        }
+
+        let mut merged = std::collections::HashSet::new();
+        for b in &self.branches {
+            let merged_remote = b.upstream.as_ref().and_then(|up| {
+                self.remote_branches
+                    .iter()
+                    .find(|r| r.short_name() == *up && r.target == b.target)
+                    .map(|r| {
+                        merged.insert(r.short_name());
+                        r.remote.clone()
+                    })
+            });
+            map.entry(b.target).or_default().push(RefLabel {
+                kind: RefKind::LocalBranch,
+                name: b.name.clone(),
+                merged_remote,
+                is_head: b.is_head,
+            });
+        }
+        for r in &self.remote_branches {
+            let short = r.short_name();
+            if r.name == "HEAD" || merged.contains(&short) {
+                continue;
+            }
+            map.entry(r.target).or_default().push(RefLabel {
+                kind: RefKind::RemoteBranch,
+                name: short,
+                merged_remote: None,
+                is_head: false,
+            });
+        }
+        for t in &self.tags {
+            map.entry(t.target).or_default().push(RefLabel {
+                kind: RefKind::Tag,
+                name: t.name.clone(),
+                merged_remote: None,
+                is_head: false,
+            });
+        }
+        for labels in map.values_mut() {
+            labels.sort_by(|a, b| {
+                b.is_head
+                    .cmp(&a.is_head)
+                    .then(a.kind.cmp(&b.kind))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        map
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn oid(n: u8) -> Oid {
+        Oid::from_bytes(&[n; 20]).unwrap()
+    }
+
+    fn snapshot() -> RefsSnapshot {
+        RefsSnapshot {
+            head: Head::Branch {
+                name: "main".into(),
+                oid: Some(oid(1)),
+            },
+            branches: vec![
+                Branch {
+                    name: "main".into(),
+                    target: oid(1),
+                    upstream: Some("origin/main".into()),
+                    ahead_behind: Some((0, 0)),
+                    is_head: true,
+                },
+                Branch {
+                    name: "dev".into(),
+                    target: oid(2),
+                    upstream: Some("origin/dev".into()),
+                    ahead_behind: Some((1, 0)),
+                    is_head: false,
+                },
+            ],
+            remote_branches: vec![
+                RemoteBranch {
+                    remote: "origin".into(),
+                    name: "main".into(),
+                    target: oid(1),
+                },
+                RemoteBranch {
+                    remote: "origin".into(),
+                    name: "dev".into(),
+                    target: oid(3),
+                },
+                RemoteBranch {
+                    remote: "origin".into(),
+                    name: "HEAD".into(),
+                    target: oid(1),
+                },
+            ],
+            tags: vec![Tag {
+                name: "v1".into(),
+                target: oid(1),
+                annotated: true,
+            }],
+            stashes: vec![],
+            remotes: vec![],
+            worktrees: vec![],
+            submodules: vec![],
+        }
+    }
+
+    #[test]
+    fn merges_local_and_remote_on_same_commit() {
+        let labels = snapshot().labels();
+        let on_main: Vec<_> = labels[&oid(1)]
+            .iter()
+            .map(|l| (l.kind, l.name.as_str(), l.merged_remote.as_deref()))
+            .collect();
+        assert_eq!(
+            on_main,
+            vec![
+                (RefKind::LocalBranch, "main", Some("origin")),
+                (RefKind::Tag, "v1", None),
+            ]
+        );
+        assert_eq!(labels[&oid(3)][0].name, "origin/dev");
+        assert_eq!(labels[&oid(2)][0].merged_remote, None);
+    }
+
+    #[test]
+    fn tips_are_deduplicated() {
+        assert_eq!(snapshot().tips(), vec![oid(1), oid(2), oid(3)]);
+    }
+}

@@ -7,3 +7,4 @@ lcov.info
 /.idea
 /.vscode
 .DS_Store
+/.freekraken-dev
