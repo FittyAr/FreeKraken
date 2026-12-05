@@ -166,6 +166,58 @@ impl GitCli {
         Ok(())
     }
 
+    /// Añade `pattern` al `.gitignore` de la raíz (si no está ya). Los
+    /// archivos ya seguidos dejan de seguirse con `rm --cached`.
+    pub fn ignore(&self, pattern: &str, untrack: &[PathBuf]) -> Result<CmdOutput> {
+        let file = self.workdir().join(".gitignore");
+        let current = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(err.into()),
+        };
+        if !current.lines().any(|line| line.trim() == pattern) {
+            let mut text = current;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(pattern);
+            text.push('\n');
+            std::fs::write(&file, text)?;
+        }
+        if untrack.is_empty() {
+            Ok(CmdOutput::default())
+        } else {
+            self.run(
+                &paths_args(&["rm", "--cached", "-q", "--ignore-unmatch"], untrack),
+                None,
+            )
+        }
+    }
+
+    /// Valor de una clave de configuración (`git config --get`).
+    pub fn config_get(&self, key: &str) -> Option<String> {
+        let out = self.run(&["config", "--get", key], None).ok()?;
+        let value = out.stdout.trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// Contenido de la plantilla de mensaje (`commit.template`), sin las
+    /// líneas de comentario.
+    pub fn commit_template(&self) -> Option<String> {
+        let path = self.config_get("commit.template")?;
+        let path = if let Some(rest) = path.strip_prefix("~/") {
+            std::env::var_os("HOME").map(PathBuf::from)?.join(rest)
+        } else if Path::new(&path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            self.workdir().join(path)
+        };
+        let text = std::fs::read_to_string(path).ok()?;
+        let text: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        let text = text.join("\n").trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
     fn remove(&self, path: &Path) -> Result<()> {
         if self.use_trash {
             trash::delete(path).map_err(|err| GitError::Backend(err.to_string()))

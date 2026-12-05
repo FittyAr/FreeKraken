@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_lines, reason = "funciones de render declarativas")]
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use freekraken_diff_view::{DiffTarget, DiffView, WipAction, status_color};
@@ -16,6 +17,7 @@ use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -33,14 +35,26 @@ use crate::actions::CommitChanges;
 pub const COMMIT_CONTEXT: &str = "CommitBox";
 
 /// Mensaje y opciones del próximo commit de una pestaña.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "las casillas de la caja de commit"
+)]
 pub(crate) struct CommitBox {
     pub summary: Entity<InputState>,
     pub body: Entity<TextareaState>,
     pub amend: bool,
+    pub no_verify: bool,
+    pub signoff: bool,
+    pub allow_empty: bool,
+    /// Filtro de las listas de archivos.
+    pub filter: Entity<InputState>,
+    /// Plantilla del repo (`commit.template`), para volver a ponerla tras
+    /// cada commit.
+    pub template: Option<String>,
 }
 
 impl CommitBox {
-    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(signoff: bool, window: &mut Window, cx: &mut App) -> Self {
         Self {
             summary: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.summary"))),
             body: cx.new(|cx| {
@@ -49,7 +63,40 @@ impl CommitBox {
                     .auto_grow(3, 12)
             }),
             amend: false,
+            no_verify: false,
+            signoff,
+            allow_empty: false,
+            filter: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.filter"))),
+            template: None,
         }
+    }
+
+    /// Fija la plantilla y la pone en la caja si está vacía.
+    pub fn set_template(&mut self, template: String, window: &mut Window, cx: &mut App) {
+        if self.message(cx).is_empty() {
+            let (summary, body) = freekraken_git::split_message(&template);
+            self.set_message(summary, body.trim(), window, cx);
+        }
+        self.template = Some(template);
+    }
+
+    /// Vacía la caja tras un commit (o deja la plantilla).
+    fn reset(&mut self, window: &mut Window, cx: &mut App) {
+        self.amend = false;
+        self.allow_empty = false;
+        self.no_verify = false;
+        match self.template.clone() {
+            Some(template) => {
+                let (summary, body) = freekraken_git::split_message(&template);
+                self.set_message(summary, body.trim(), window, cx);
+            }
+            None => self.set_message("", "", window, cx),
+        }
+    }
+
+    fn matches(&self, path: &std::path::Path, cx: &App) -> bool {
+        let filter = self.filter.read(cx).value().trim().to_lowercase();
+        filter.is_empty() || path.to_string_lossy().to_lowercase().contains(&filter)
     }
 
     /// Resumen y descripción unidos como mensaje de commit.
@@ -249,15 +296,17 @@ impl Workspace {
             crate::view::notify_error(window, t("wip.empty_message"), cx);
             return;
         }
-        if working(tab.repo.read(cx)).staged.is_empty() && !amend {
+        let allow_empty = tab.commit.allow_empty;
+        if working(tab.repo.read(cx)).staged.is_empty() && !amend && !allow_empty {
             crate::view::notify_error(window, t("wip.nothing_staged"), cx);
             return;
         }
         let options = CommitOptions {
             message,
             amend,
-            signoff: self.settings.git.sign_off,
-            ..CommitOptions::default()
+            signoff: tab.commit.signoff,
+            no_verify: tab.commit.no_verify,
+            allow_empty,
         };
         self.run_operation(Operation::Commit(options), cx);
     }
@@ -314,6 +363,25 @@ impl Workspace {
             return;
         };
         let path = repo.read(cx).path().display().to_string();
+        let background = outcome.kind == "fetch" && self.background_ops.remove(&repo.entity_id());
+        if outcome.kind == "fetch" {
+            self.last_fetch
+                .insert(repo.entity_id(), std::time::Instant::now());
+        }
+        if background {
+            // El fetch automático no molesta: sin conexión, solo queda en el log.
+            if let Err(err) = &outcome.result {
+                tracing::debug!(%err, "fetch automático fallido");
+            }
+            self.services.auditor.record(NewAudit {
+                origin: Some(Origin::Background),
+                repository_path: Some(path),
+                operation: outcome.kind.to_owned(),
+                exit_code: Some(i32::from(outcome.result.is_err())),
+                ..NewAudit::default()
+            });
+            return;
+        }
         match &outcome.result {
             Ok(output) => {
                 tracing::info!(
@@ -328,14 +396,24 @@ impl Workspace {
                 if outcome.kind == "commit"
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
                 {
-                    tab.commit.amend = false;
-                    tab.commit.set_message("", "", window, cx);
+                    tab.commit.reset(window, cx);
                 }
             }
             Err(err) => {
                 let title = t_with("ops.failed", &[("name", &outcome.label)]);
                 tracing::error!(target: ACTIVITY_TARGET, "{title}: {err}");
-                crate::view::notify_error(window, format!("{title}\n{err}"), cx);
+                match &outcome.op {
+                    Some(Operation::Push(options))
+                        if !options.force_with_lease && push_rejected(err) =>
+                    {
+                        let forced = freekraken_repo_state::PushOptions {
+                            force_with_lease: true,
+                            ..options.clone()
+                        };
+                        self.offer_force_push(forced, err.clone(), window, cx);
+                    }
+                    _ => crate::view::notify_error(window, format!("{title}\n{err}"), cx),
+                }
             }
         }
         self.services.auditor.record(NewAudit {
@@ -346,6 +424,40 @@ impl Workspace {
             ..NewAudit::default()
         });
         cx.notify();
+    }
+
+    /// Ofrece repetir un push rechazado con `--force-with-lease`.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista por coherencia con el resto"
+    )]
+    fn offer_force_push(
+        &mut self,
+        options: freekraken_repo_state::PushOptions,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let options = options.clone();
+            alert
+                .title(t("ops.push_rejected"))
+                .description(format!("{}\n\n{error}", t("ops.push_rejected_body")))
+                .show_cancel(true)
+                .cancel_text(t("wip.cancel"))
+                .ok_text(t("ops.force_push"))
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let op = Operation::Push(options.clone());
+                    let _ = this.update(cx, |this, cx| this.run_operation(op, cx));
+                    true
+                })
+        });
     }
 
     pub(crate) fn render_wip_panel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -362,7 +474,20 @@ impl Workspace {
             .and_then(|t| Some((t.wip?, t.path.clone())));
         let theme = cx.theme().clone();
         let staged_count = working.staged.len();
-        let can_commit = (staged_count > 0 || tab.commit.amend) && !busy;
+        let can_commit = (staged_count > 0 || tab.commit.amend || tab.commit.allow_empty) && !busy;
+        let commit_box_state = &tab.commit;
+        let unstaged: Vec<WipFile> = working
+            .unstaged
+            .iter()
+            .filter(|f| commit_box_state.matches(&f.path, cx))
+            .cloned()
+            .collect();
+        let staged: Vec<WipFile> = working
+            .staged
+            .iter()
+            .filter(|f| commit_box_state.matches(&f.path, cx))
+            .cloned()
+            .collect();
 
         let unstaged_header = h_flex()
             .gap_1()
@@ -434,6 +559,34 @@ impl Workspace {
                     })),
             )
             .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
+                    .text_xs()
+                    .child(commit_option(
+                        "wip-no-verify",
+                        t("wip.no_verify"),
+                        commit.no_verify,
+                        |c, v| c.no_verify = v,
+                        cx,
+                    ))
+                    .child(commit_option(
+                        "wip-signoff",
+                        t("wip.signoff"),
+                        commit.signoff,
+                        |c, v| c.signoff = v,
+                        cx,
+                    ))
+                    .child(commit_option(
+                        "wip-allow-empty",
+                        t("wip.allow_empty"),
+                        commit.allow_empty,
+                        |c, v| c.allow_empty = v,
+                        cx,
+                    )),
+            )
+            .child(
                 Button::new("wip-commit")
                     .primary()
                     .small()
@@ -458,27 +611,25 @@ impl Workspace {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t("right.wip_title")),
             )
+            .when(working.unstaged.len() + staged_count > 1, |this| {
+                this.child(
+                    Input::new(&tab.commit.filter)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).xsmall())
+                        .cleanable(true),
+                )
+            })
             .child(
                 v_flex()
                     .gap_1()
                     .child(unstaged_header)
-                    .child(self.render_wip_files(
-                        &working.unstaged,
-                        WipSide::Unstaged,
-                        open.as_ref(),
-                        cx,
-                    )),
+                    .child(self.render_wip_files(&unstaged, WipSide::Unstaged, open.as_ref(), cx)),
             )
             .child(
                 v_flex()
                     .gap_1()
                     .child(staged_header)
-                    .child(self.render_wip_files(
-                        &working.staged,
-                        WipSide::Staged,
-                        open.as_ref(),
-                        cx,
-                    )),
+                    .child(self.render_wip_files(&staged, WipSide::Staged, open.as_ref(), cx)),
             )
             .child(commit_box)
             .into_any_element()
@@ -515,6 +666,9 @@ impl Workspace {
                 None => path.clone().into(),
             };
             let click_path = file.path.clone();
+            let menu_path = file.path.clone();
+            let menu_status = file.status;
+            let view = cx.entity();
             let action_path = file.path.clone();
             let discard_path = file.path.clone();
             let (icon, action, action_tip) = match side {
@@ -575,8 +729,160 @@ impl Workspace {
                             this.wip_action(vec![action_path.clone()], action, window, cx);
                         })),
                 )
+                .context_menu(move |menu, _, _| {
+                    wip_file_menu(&view, menu, &menu_path, side, menu_status)
+                })
         }))
     }
+}
+
+/// Si git rechazó el push porque el remoto tiene commits que no están aquí.
+fn push_rejected(error: &str) -> bool {
+    [
+        "[rejected]",
+        "non-fast-forward",
+        "fetch first",
+        "[remote rejected]",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
+        && !error.contains("protected branch")
+}
+
+/// Casilla de una opción del commit.
+fn commit_option(
+    id: &'static str,
+    label: String,
+    checked: bool,
+    set: fn(&mut CommitBox, bool),
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    Checkbox::new(id)
+        .label(label)
+        .checked(checked)
+        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+            if let Some(ix) = this.active
+                && let Some(tab) = this.tabs.get_mut(ix)
+            {
+                set(&mut tab.commit, *checked);
+                cx.notify();
+            }
+        }))
+}
+
+/// Lo que hace una entrada del menú de un archivo.
+type FileAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// Menú contextual de un archivo del WIP.
+fn wip_file_menu(
+    view: &Entity<Workspace>,
+    menu: PopupMenu,
+    path: &std::path::Path,
+    side: WipSide,
+    status: FileStatus,
+) -> PopupMenu {
+    let item = |label: String, action: FileAction| {
+        let view = view.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let action = action.clone();
+            view.update(cx, |this, cx| action(this, window, cx));
+        })
+    };
+    let p = path.to_path_buf();
+    let rel = path.to_string_lossy().replace('\\', "/");
+    let mut menu = menu.item(item(
+        t("wip.open_diff"),
+        Rc::new({
+            let p = p.clone();
+            move |this, window, cx| this.open_wip_diff(p.clone(), side, window, cx)
+        }),
+    ));
+    let (label, action) = match side {
+        WipSide::Unstaged => (t("diff.stage_file"), WipAction::Stage),
+        WipSide::Staged => (t("diff.unstage_file"), WipAction::Unstage),
+    };
+    menu = menu.item(item(
+        label,
+        Rc::new({
+            let p = p.clone();
+            move |this, window, cx| this.wip_action(vec![p.clone()], action, window, cx)
+        }),
+    ));
+    if side == WipSide::Unstaged {
+        menu = menu.item(item(
+            t("diff.discard_file"),
+            Rc::new({
+                let p = p.clone();
+                move |this, window, cx| {
+                    this.wip_action(vec![p.clone()], WipAction::Discard, window, cx);
+                }
+            }),
+        ));
+    }
+    if status != FileStatus::Conflicted {
+        menu = menu.item(item(
+            t("wip.stash_file"),
+            Rc::new({
+                let p = p.clone();
+                move |this, _, cx| {
+                    this.run_operation(
+                        Operation::StashPush {
+                            message: None,
+                            include_untracked: true,
+                            paths: vec![p.clone()],
+                        },
+                        cx,
+                    );
+                }
+            }),
+        ));
+    }
+    menu = menu.separator();
+    let tracked = status != FileStatus::Untracked;
+    let ignore = |pattern: String| -> FileAction {
+        let untrack = if tracked { vec![p.clone()] } else { Vec::new() };
+        Rc::new(move |this, _, cx| {
+            this.run_operation(
+                Operation::Ignore {
+                    pattern: pattern.clone(),
+                    untrack: untrack.clone(),
+                },
+                cx,
+            );
+        })
+    };
+    menu = menu.item(item(t("wip.ignore_file"), ignore(format!("/{rel}"))));
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let pattern = format!("*.{ext}");
+        menu = menu.item(item(
+            t_with("wip.ignore_ext", &[("ext", &pattern)]),
+            ignore(pattern.clone()),
+        ));
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let dir = format!("/{}/", dir.to_string_lossy().replace('\\', "/"));
+        menu = menu.item(item(
+            t_with("wip.ignore_dir", &[("dir", &dir)]),
+            ignore(dir.clone()),
+        ));
+    }
+    menu = menu.separator();
+    let copy = rel.clone();
+    menu = menu.item(item(
+        t("wip.copy_path"),
+        Rc::new(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+        }),
+    ));
+    menu.item(item(
+        t("wip.reveal"),
+        Rc::new(move |this, _, cx| {
+            if let Some(tab) = this.active_tab() {
+                let full = tab.repo.read(cx).path().join(&p);
+                cx.reveal_path(&full);
+            }
+        }),
+    ))
 }
 
 fn section_title(text: &str, cx: &App) -> impl IntoElement {

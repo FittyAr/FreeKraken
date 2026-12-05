@@ -32,6 +32,7 @@ use crate::actions::{
     ToggleTheme, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::palette::PaletteMode;
+use crate::services::AskpassRequests;
 use crate::tabs::RepoTab;
 
 const BASE_REM: f32 = 16.0;
@@ -58,8 +59,14 @@ pub struct Workspace {
     pub(crate) logged_loads: HashSet<EntityId>,
     /// Avatares compartidos por todas las pestañas.
     pub(crate) avatars: Entity<AvatarStore>,
-    /// Suscripción al campo del diálogo de texto abierto.
-    pub(crate) prompt_subscription: Option<Subscription>,
+    /// Suscripciones a los campos del diálogo de texto abierto.
+    pub(crate) prompt_subscriptions: Vec<Subscription>,
+    /// Bucle del fetch automático.
+    pub(crate) auto_fetch_task: Option<gpui::Task<()>>,
+    /// Último fetch de cada repo (manual o automático).
+    pub(crate) last_fetch: std::collections::HashMap<EntityId, std::time::Instant>,
+    /// Repos con un fetch automático en curso: sus fallos no se notifican.
+    pub(crate) background_ops: HashSet<EntityId>,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,7 +115,10 @@ impl Workspace {
             services,
             settings,
             avatars,
-            prompt_subscription: None,
+            prompt_subscriptions: Vec::new(),
+            auto_fetch_task: None,
+            last_fetch: std::collections::HashMap::new(),
+            background_ops: HashSet::new(),
             left_open: true,
             right_open: true,
             activity_open: false,
@@ -125,6 +135,17 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.reload_repos(cx);
+        if this.services.watch_files {
+            this.start_auto_fetch(cx);
+        }
+        if let Some(requests) = this
+            .services
+            .askpass
+            .as_ref()
+            .and_then(AskpassRequests::take)
+        {
+            this.listen_askpass(requests, window, cx);
+        }
         this
     }
 

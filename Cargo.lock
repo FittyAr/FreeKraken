@@ -2416,14 +2416,25 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "freekraken-askpass",
  "freekraken-db",
  "freekraken-i18n",
  "freekraken-settings",
  "freekraken-telemetry",
  "freekraken-ui",
  "freekraken-workspace",
+ "futures",
  "gpui-kit",
  "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "freekraken-askpass"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "pretty_assertions",
  "tracing",
 ]
 
@@ -2648,6 +2659,7 @@ name = "freekraken-workspace"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "freekraken-askpass",
  "freekraken-db",
  "freekraken-diff-view",
  "freekraken-fuzzy",

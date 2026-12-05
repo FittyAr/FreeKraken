@@ -13,6 +13,7 @@ use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Operation;
 use freekraken_repo_state::{CompareState, DetailState, NodeId, RepoEvent, Repository};
 use freekraken_telemetry::{ACTIVITY_TARGET, RepoId, UsageEvent};
+use gpui::component::input::InputEvent;
 use gpui::{
     AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable as _, PathPromptOptions,
     Subscription, Window,
@@ -38,7 +39,7 @@ pub(crate) struct RepoTab {
     pub alias: Option<String>,
     /// Mensaje y opciones del próximo commit.
     pub commit: crate::wip::CommitBox,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl RepoTab {
@@ -235,6 +236,24 @@ impl Workspace {
                 }
             }),
         ];
+        let commit = crate::wip::CommitBox::new(self.settings.git.sign_off, window, cx);
+        let filter_changed = cx.subscribe(&commit.filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let subscriptions = {
+            let [repo_sub, diff_sub, history_sub, blame_sub, graph_sub] = subscriptions;
+            [
+                repo_sub,
+                diff_sub,
+                history_sub,
+                blame_sub,
+                graph_sub,
+                filter_changed,
+            ]
+        };
+        self.load_commit_template(&repo, window, cx);
         self.tabs.push(RepoTab {
             repo,
             graph,
@@ -243,7 +262,7 @@ impl Workspace {
             blame,
             db_id,
             alias,
-            commit: crate::wip::CommitBox::new(window, cx),
+            commit,
             _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
@@ -254,6 +273,31 @@ impl Workspace {
             self.activate_tab(self.tabs.len() - 1, window, cx);
         }
         cx.notify();
+    }
+
+    /// Lee `commit.template` en segundo plano y la pone en la caja.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista por coherencia con el resto"
+    )]
+    fn load_commit_template(
+        &self,
+        repo: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let git = repo.read(cx).git().clone();
+        let repo = repo.clone();
+        let task = cx.background_spawn(async move { git.commit_template() });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(template) = task.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(tab) = this.tabs.iter_mut().find(|t| t.repo == repo) {
+                    tab.commit.set_template(template, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_repo_event(

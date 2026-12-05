@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use futures::channel::mpsc::UnboundedReceiver;
+
 use freekraken_db::Database;
 use freekraken_settings::AppPaths;
 use freekraken_telemetry::{Auditor, UsageRecorder};
@@ -20,6 +22,24 @@ pub struct Services {
     pub git_env: Vec<(String, String)>,
     /// Mover a la papelera lo que se descarta (los tests lo borran).
     pub git_trash: bool,
+    /// Preguntas de credenciales de git y ssh para mostrar en la ventana.
+    pub askpass: Option<AskpassRequests>,
+}
+
+/// Cola de preguntas de askpass; la toma la primera ventana.
+#[derive(Clone)]
+pub struct AskpassRequests(
+    Arc<std::sync::Mutex<Option<UnboundedReceiver<freekraken_askpass::Request>>>>,
+);
+
+impl AskpassRequests {
+    pub fn new(rx: UnboundedReceiver<freekraken_askpass::Request>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(rx))))
+    }
+
+    pub(crate) fn take(&self) -> Option<UnboundedReceiver<freekraken_askpass::Request>> {
+        self.0.lock().ok()?.take()
+    }
 }
 
 impl std::fmt::Debug for Services {
@@ -44,6 +64,7 @@ impl Services {
             watch_files: false,
             git_env: Vec::new(),
             git_trash: false,
+            askpass: None,
         })
     }
 }

@@ -6,8 +6,10 @@ use std::rc::Rc;
 use freekraken_git::Oid;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{LocalChanges, NodeId, Operation};
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{PopupMenu, PopupMenuItem};
-use gpui::{App, ClipboardItem, Context, Entity, Window};
+use gpui::component::{WindowExt as _, h_flex};
+use gpui::{App, ClipboardItem, Context, Entity, ParentElement as _, Styled as _, Window, div};
 
 use crate::Workspace;
 use crate::git_actions::push_branch_options;
@@ -29,6 +31,9 @@ pub(crate) enum RefMenu {
     Commit(Oid),
 }
 
+/// Continuación tras elegir qué hacer con los cambios locales.
+type ThenChanges = Rc<dyn Fn(&mut Workspace, LocalChanges, &mut Context<Workspace>)>;
+
 /// Lo que hace una entrada de menú sobre el workspace.
 type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
@@ -37,7 +42,7 @@ impl Workspace {
     pub(crate) fn ref_default_action(
         &mut self,
         menu: &RefMenu,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match menu {
@@ -45,28 +50,127 @@ impl Workspace {
                 name,
                 current: false,
                 ..
-            } => self.checkout_branch(name, cx),
-            RefMenu::Remote { remote, name } => self.checkout_remote(remote, name, cx),
+            } => {
+                let name = name.clone();
+                self.ask_local_changes(window, cx, move |this, changes, cx| {
+                    this.checkout_branch_with(&name, changes, cx);
+                });
+            }
+            RefMenu::Remote { remote, name } => {
+                let (remote, name) = (remote.clone(), name.clone());
+                self.ask_local_changes(window, cx, move |this, changes, cx| {
+                    this.checkout_remote_with(&remote, &name, changes, cx);
+                });
+            }
             RefMenu::Stash(index) => self.run_operation(Operation::StashApply(*index), cx),
             _ => {}
         }
     }
 
-    /// Cambia a la rama local `name`.
+    /// Cambia a la rama local `name` llevando los cambios locales.
     pub fn checkout_branch(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.checkout_branch_with(name, LocalChanges::Keep, cx);
+    }
+
+    pub fn checkout_branch_with(
+        &mut self,
+        name: &str,
+        changes: LocalChanges,
+        cx: &mut Context<Self>,
+    ) {
         self.run_operation(
             Operation::Checkout {
                 target: name.to_owned(),
                 detach: false,
-                changes: LocalChanges::Keep,
+                changes,
             },
             cx,
         );
     }
 
+    /// Si hay cambios sin commitear y la ventana puede mostrar diálogos,
+    /// pregunta qué hacer con ellos antes de cambiar de rama.
+    pub(crate) fn ask_local_changes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Workspace, LocalChanges, &mut Context<Workspace>) + 'static,
+    ) {
+        let dirty = self.active_tab().is_some_and(|tab| {
+            tab.repo
+                .read(cx)
+                .snapshot()
+                .is_some_and(|s| !s.working.is_clean())
+        });
+        let can_ask = window.root::<gpui::base::Root>().flatten().is_some();
+        if !dirty || !can_ask {
+            then(self, LocalChanges::Keep, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let then: ThenChanges = Rc::new(then);
+        window.open_dialog(cx, move |dialog, _, _| {
+            let choice = |id: &'static str, key: &str, changes: LocalChanges, primary: bool| {
+                let this = this.clone();
+                let then = then.clone();
+                let button = Button::new(id)
+                    .label(t(key))
+                    .on_click(move |_, window, cx| {
+                        let then = then.clone();
+                        let _ = this.update(cx, |this, cx| then(this, changes, cx));
+                        window.close_dialog(cx);
+                    });
+                if primary { button.primary() } else { button }
+            };
+            dialog
+                .title(t("checkout.title"))
+                .w(gpui::px(460.))
+                .child(div().text_sm().child(t("checkout.body")))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("checkout-cancel")
+                                .label(t("wip.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(choice(
+                            "checkout-discard",
+                            "checkout.discard",
+                            LocalChanges::Discard,
+                            false,
+                        ))
+                        .child(choice(
+                            "checkout-stash",
+                            "checkout.stash",
+                            LocalChanges::Stash,
+                            false,
+                        ))
+                        .child(choice(
+                            "checkout-keep",
+                            "checkout.keep",
+                            LocalChanges::Keep,
+                            true,
+                        )),
+                )
+        });
+    }
+
     /// Cambia a una rama local que sigue a `remote/name`; si ya existe una
     /// local con ese nombre, cambia a ella.
     pub fn checkout_remote(&mut self, remote: &str, name: &str, cx: &mut Context<Self>) {
+        self.checkout_remote_with(remote, name, LocalChanges::Keep, cx);
+    }
+
+    pub fn checkout_remote_with(
+        &mut self,
+        remote: &str,
+        name: &str,
+        changes: LocalChanges,
+        cx: &mut Context<Self>,
+    ) {
         let exists = self.active_tab().is_some_and(|tab| {
             tab.repo
                 .read(cx)
@@ -74,12 +178,12 @@ impl Workspace {
                 .is_some_and(|s| s.refs.branches.iter().any(|b| b.name == name))
         });
         if exists {
-            self.checkout_branch(name, cx);
+            self.checkout_branch_with(name, changes, cx);
         } else {
             self.run_operation(
                 Operation::CheckoutRemote {
                     remote_branch: format!("{remote}/{name}"),
-                    changes: LocalChanges::Keep,
+                    changes,
                 },
                 cx,
             );
@@ -140,18 +244,25 @@ impl Workspace {
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                     let target = target.clone();
-                    this.prompt_text(
+                    this.prompt_fields(
                         t("ops.new_tag_title"),
-                        t("ops.new_tag_placeholder"),
-                        String::new(),
-                        Rc::new(move |this, name, _, cx| {
-                            let name = name.trim().to_owned();
+                        vec![
+                            (t("ops.new_tag_placeholder"), String::new()),
+                            (t("ops.new_tag_message"), String::new()),
+                        ],
+                        Rc::new(move |this, values, _, cx| {
+                            let mut values = values.into_iter();
+                            let name = values.next().unwrap_or_default().trim().to_owned();
+                            let message = values
+                                .next()
+                                .map(|m| m.trim().to_owned())
+                                .filter(|m| !m.is_empty());
                             if !name.is_empty() {
                                 this.run_operation(
                                     Operation::CreateTag {
                                         name,
                                         target: target.clone(),
-                                        message: None,
+                                        message,
                                     },
                                     cx,
                                 );
@@ -185,9 +296,12 @@ impl Workspace {
                         t_with("menu.checkout", &[("name", name)]),
                         Rc::new(
                             move |this: &mut Workspace,
-                                  _: &mut Window,
+                                  window: &mut Window,
                                   cx: &mut Context<Workspace>| {
-                                this.checkout_branch(&n, cx);
+                                let n = n.clone();
+                                this.ask_local_changes(window, cx, move |this, changes, cx| {
+                                    this.checkout_branch_with(&n, changes, cx);
+                                });
                             },
                         ),
                     )));
@@ -263,8 +377,13 @@ impl Workspace {
                 entries.push(Some((
                     t_with("menu.checkout", &[("name", name)]),
                     Rc::new(
-                        move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-                            this.checkout_remote(&r, &n, cx);
+                        move |this: &mut Workspace,
+                              window: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                            let (r, n) = (r.clone(), n.clone());
+                            this.ask_local_changes(window, cx, move |this, changes, cx| {
+                                this.checkout_remote_with(&r, &n, changes, cx);
+                            });
                         },
                     ),
                 )));

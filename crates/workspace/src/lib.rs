@@ -21,5 +21,5 @@ mod wip;
 
 pub use actions::{CONTEXT, init};
 pub use palette::PaletteMode;
-pub use services::Services;
+pub use services::{AskpassRequests, Services};
 pub use view::Workspace;

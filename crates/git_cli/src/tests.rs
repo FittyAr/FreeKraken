@@ -512,3 +512,32 @@ fn checkout_remote_branch_tracks_it() {
         "origin/feature"
     );
 }
+
+#[test]
+fn ignore_appends_once_and_untracks() {
+    let repo = TestRepo::new();
+    repo.commit("a.log", "a\n", "Base");
+    repo.write("b.log", "b\n");
+    let git = cli(&repo);
+    git.ignore("*.log", &[PathBuf::from("a.log")]).unwrap();
+    git.ignore("*.log", &[]).unwrap();
+    let ignore = std::fs::read_to_string(repo.path().join(".gitignore")).unwrap();
+    assert_eq!(ignore, "*.log\n");
+    let (staged, unstaged) = status_of(&repo);
+    assert_eq!(staged, [("a.log".to_owned(), 'D')]);
+    assert_eq!(unstaged, [(".gitignore".to_owned(), '?')]);
+}
+
+#[test]
+fn commit_template_skips_comments() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    std::fs::write(
+        repo.path().join(".plantilla"),
+        "Resumen\n\n# Explica el porqué\nCuerpo\n",
+    )
+    .unwrap();
+    repo.git(&["config", "commit.template", ".plantilla"]);
+    let git = cli(&repo);
+    assert_eq!(git.commit_template().as_deref(), Some("Resumen\n\nCuerpo"));
+}

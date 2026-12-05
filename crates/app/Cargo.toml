@@ -14,12 +14,14 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+freekraken-askpass.workspace = true
 freekraken-db.workspace = true
 freekraken-i18n.workspace = true
 freekraken-settings.workspace = true
 freekraken-telemetry.workspace = true
 freekraken-ui.workspace = true
 freekraken-workspace.workspace = true
+futures.workspace = true
 gpui-kit.workspace = true
 tracing.workspace = true
 

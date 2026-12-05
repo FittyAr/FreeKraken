@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+freekraken-askpass.workspace = true
 freekraken-db.workspace = true
 freekraken-fuzzy.workspace = true
 freekraken-diff-view.workspace = true

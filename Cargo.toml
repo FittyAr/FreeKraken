@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # Crates internos
+freekraken-askpass = { path = "crates/askpass" }
 freekraken-avatars = { path = "crates/avatars" }
 freekraken-db = { path = "crates/db" }
 freekraken-diff-view = { path = "crates/diff_view" }
@@ -44,6 +45,7 @@ thiserror = "2"
 # Serialización y configuración
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+getrandom = "0.3"
 toml = "1.2"
 toml_edit = "0.25"
 schemars = "1.2"

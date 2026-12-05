@@ -14,8 +14,8 @@ use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Styled as _,
-    Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    Styled as _, Window, div,
 };
 
 use crate::Workspace;
@@ -23,6 +23,10 @@ use crate::actions::{Fetch, NewBranch, PopStash, Pull, Push, Redo, StashChanges,
 
 /// Lo que se hace con el texto de un diálogo de una línea.
 pub(crate) type Submit = Rc<dyn Fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>)>;
+
+/// Lo que se hace con los textos de un diálogo de varios campos.
+pub(crate) type SubmitMany =
+    Rc<dyn Fn(&mut Workspace, Vec<String>, &mut Window, &mut Context<Workspace>)>;
 
 /// Opciones de push de la rama actual.
 pub(crate) fn push_options(refs: &RefsSnapshot) -> Result<PushOptions, String> {
@@ -197,46 +201,86 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prompt_fields(
+            title,
+            vec![(placeholder, initial)],
+            Rc::new(move |this, mut values, window, cx| {
+                let value = values.pop().unwrap_or_default();
+                submit(this, value, window, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Diálogo con varios campos de texto (marcador y valor inicial de
+    /// cada uno). Intro en cualquiera de ellos acepta.
+    pub(crate) fn prompt_fields(
+        &mut self,
+        title: String,
+        fields: Vec<(String, String)>,
+        submit: SubmitMany,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(placeholder);
-            state.set_value(initial, window, cx);
-            state
-        });
+        let inputs: Vec<Entity<InputState>> = fields
+            .into_iter()
+            .map(|(placeholder, initial)| {
+                cx.new(|cx| {
+                    let mut state = InputState::new(window, cx).placeholder(placeholder);
+                    state.set_value(initial, window, cx);
+                    state
+                })
+            })
+            .collect();
         let this = cx.entity().downgrade();
         let run = {
-            let this = this.clone();
-            let input = input.clone();
+            let inputs = inputs.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                let value = input.read(cx).value().to_string();
+                let values = inputs
+                    .iter()
+                    .map(|input| input.read(cx).value().to_string())
+                    .collect();
                 let submit = submit.clone();
-                let _ = this.update(cx, |this, cx| submit(this, value, window, cx));
+                let _ = this.update(cx, |this, cx| submit(this, values, window, cx));
                 window.close_dialog(cx);
             })
         };
-        let on_enter = run.clone();
-        self.prompt_subscription = Some(cx.subscribe_in(
-            &input,
-            window,
-            move |_, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    on_enter(window, cx);
-                }
-            },
-        ));
+        self.prompt_subscriptions = inputs
+            .iter()
+            .map(|input| {
+                let on_enter = run.clone();
+                cx.subscribe_in(
+                    input,
+                    window,
+                    move |_, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            on_enter(window, cx);
+                        }
+                    },
+                )
+            })
+            .collect();
         let focus = std::cell::Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
-            if focus.replace(false) {
-                let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
+            if focus.replace(false)
+                && let Some(first) = inputs.first()
+            {
+                let handle = gpui::Focusable::focus_handle(first.read(cx), cx);
                 window.focus(&handle, cx);
             }
             let run = run.clone();
             dialog
                 .title(title.clone())
                 .w(gpui::px(420.))
-                .child(Input::new(&input))
+                .child(
+                    gpui::component::v_flex()
+                        .gap_2()
+                        .children(inputs.iter().map(Input::new)),
+                )
                 .footer(
                     h_flex()
                         .w_full()
@@ -255,6 +299,188 @@ impl Workspace {
                         ),
                 )
         });
+    }
+
+    /// Muestra en la ventana las preguntas de credenciales de git y ssh.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista por coherencia con el resto"
+    )]
+    pub(crate) fn listen_askpass(
+        &mut self,
+        mut requests: futures::channel::mpsc::UnboundedReceiver<freekraken_askpass::Request>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(request) = requests.next().await {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    this.show_askpass(request, window, cx);
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_lines, reason = "diálogo declarativo")]
+    fn show_askpass(
+        &mut self,
+        request: freekraken_askpass::Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use freekraken_askpass::PromptKind;
+
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            request.answer(None);
+            return;
+        }
+        let kind = request.kind;
+        let prompt = request.prompt.trim().to_owned();
+        let pending = Rc::new(std::cell::RefCell::new(Some(request)));
+        let input = cx.new(|cx| InputState::new(window, cx).masked(kind == PromptKind::Secret));
+        let respond = {
+            let pending = pending.clone();
+            Rc::new(move |answer: Option<String>| {
+                if let Some(request) = pending.borrow_mut().take() {
+                    request.answer(answer);
+                }
+            })
+        };
+        let on_enter = {
+            let respond = respond.clone();
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| {
+                respond(Some(input.read(cx).value().to_string()));
+                window.close_dialog(cx);
+            }
+        };
+        self.prompt_subscriptions = vec![cx.subscribe_in(
+            &input,
+            window,
+            move |_, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    on_enter(window, cx);
+                }
+            },
+        )];
+        let focus = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if focus.replace(false) && kind != PromptKind::Confirm {
+                let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
+                window.focus(&handle, cx);
+            }
+            let ok = {
+                let respond = respond.clone();
+                let input = input.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    let answer = if kind == PromptKind::Confirm {
+                        "yes".to_owned()
+                    } else {
+                        input.read(cx).value().to_string()
+                    };
+                    respond(Some(answer));
+                    window.close_dialog(cx);
+                }
+            };
+            let cancel = {
+                let respond = respond.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    respond(if kind == PromptKind::Confirm {
+                        Some("no".to_owned())
+                    } else {
+                        None
+                    });
+                    window.close_dialog(cx);
+                }
+            };
+            let on_close = {
+                let respond = respond.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| respond(None)
+            };
+            dialog
+                .title(t("askpass.title"))
+                .w(gpui::px(460.))
+                .on_close(on_close)
+                .child(
+                    gpui::component::v_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(prompt.clone()))
+                        .when(kind != PromptKind::Confirm, |this| {
+                            this.child(Input::new(&input))
+                        }),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("askpass-cancel")
+                                .label(if kind == PromptKind::Confirm {
+                                    t("askpass.no")
+                                } else {
+                                    t("wip.cancel")
+                                })
+                                .on_click(cancel),
+                        )
+                        .child(
+                            Button::new("askpass-ok")
+                                .primary()
+                                .label(if kind == PromptKind::Confirm {
+                                    t("askpass.yes")
+                                } else {
+                                    t("wip.confirm")
+                                })
+                                .on_click(ok),
+                        ),
+                )
+        });
+    }
+
+    /// Fetch automático: cada minuto mira qué repos llevan más de
+    /// `auto_fetch_minutes` sin fetch y lo lanza en segundo plano.
+    pub(crate) fn start_auto_fetch(&mut self, cx: &mut Context<Self>) {
+        self.auto_fetch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
+                if this.update(cx, Workspace::auto_fetch_tick).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn auto_fetch_tick(&mut self, cx: &mut Context<Self>) {
+        let minutes = self.settings.general.auto_fetch_minutes;
+        if minutes == 0 {
+            return;
+        }
+        let every = std::time::Duration::from_secs(u64::from(minutes) * 60);
+        let now = std::time::Instant::now();
+        for tab in &self.tabs {
+            let id = tab.repo.entity_id();
+            let repo = tab.repo.read(cx);
+            let has_remotes = repo.snapshot().is_some_and(|s| !s.refs.remotes.is_empty());
+            let due = self
+                .last_fetch
+                .get(&id)
+                .is_none_or(|at| now.duration_since(*at) >= every);
+            if !has_remotes || !due || repo.running().is_some() || repo.queued() > 0 {
+                continue;
+            }
+            self.last_fetch.insert(id, now);
+            self.background_ops.insert(id);
+            tab.repo.update(cx, |repo, cx| {
+                repo.run(Operation::Fetch { remote: None }, cx);
+            });
+        }
     }
 
     /// Operación en curso en la barra de estado, con su progreso y un botón

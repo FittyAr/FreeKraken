@@ -44,6 +44,10 @@ struct Bootstrap {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Lanzado por git o ssh como askpass: responder y salir.
+    if let Some(code) = freekraken_askpass::client_main() {
+        std::process::exit(code);
+    }
     let started = Instant::now();
     let cli = Cli::parse();
 
@@ -178,20 +182,50 @@ fn bootstrap(cli: &Cli) -> anyhow::Result<Bootstrap> {
         ..NewAudit::default()
     });
 
+    let (askpass_env, askpass) = start_askpass();
     let services = Services {
         usage: UsageRecorder::new(db.clone(), privacy.telemetry.enabled),
         auditor,
         paths,
         db,
         watch_files: true,
-        git_env: Vec::new(),
+        git_env: askpass_env,
         git_trash: true,
+        askpass,
     };
     Ok(Bootstrap {
         services,
         settings,
         telemetry,
     })
+}
+
+/// Arranca el servidor de askpass. Sin él, git usa solo los credential
+/// helpers y ssh-agent (y falla si necesita preguntar).
+fn start_askpass() -> (
+    Vec<(String, String)>,
+    Option<freekraken_workspace::AskpassRequests>,
+) {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(err) => {
+            tracing::warn!(%err, "sin askpass: no se conoce la ruta del ejecutable");
+            return (Vec::new(), None);
+        }
+    };
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    match freekraken_askpass::AskpassServer::start(program, move |request| {
+        let _ = tx.unbounded_send(request);
+    }) {
+        Ok(server) => (
+            server.env(),
+            Some(freekraken_workspace::AskpassRequests::new(rx)),
+        ),
+        Err(err) => {
+            tracing::warn!(%err, "sin askpass");
+            (Vec::new(), None)
+        }
+    }
 }
 
 /// Aplica la retención configurada al Activity Log y a la auditoría.

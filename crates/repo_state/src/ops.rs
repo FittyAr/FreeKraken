@@ -29,6 +29,11 @@ pub enum Operation {
         tracked: Vec<PathBuf>,
         untracked: Vec<PathBuf>,
     },
+    /// Añade un patrón al `.gitignore` y deja de seguir `untrack`.
+    Ignore {
+        pattern: String,
+        untrack: Vec<PathBuf>,
+    },
     Commit(CommitOptions),
     CreateBranch {
         name: String,
@@ -114,6 +119,7 @@ impl Operation {
             Operation::Discard { tracked, untracked } => {
                 count_label("ops.discard", tracked.len() + untracked.len())
             }
+            Operation::Ignore { pattern, .. } => one("ops.ignore", pattern),
             Operation::Commit(options) if options.amend => t("ops.amend"),
             Operation::Commit(_) => t("ops.commit"),
             Operation::CreateBranch { name, .. } => one("ops.create_branch", name),
@@ -157,6 +163,7 @@ impl Operation {
             Operation::UnstageAll => "unstage_all",
             Operation::ApplyPatch { .. } => "apply_patch",
             Operation::Discard { .. } => "discard",
+            Operation::Ignore { .. } => "ignore",
             Operation::Commit(_) => "commit",
             Operation::CreateBranch { .. } => "create_branch",
             Operation::Checkout { .. } | Operation::CheckoutRemote { .. } => "checkout",
@@ -224,6 +231,7 @@ impl Operation {
                 reverse,
             } => git.apply_patch(patch, *cached, *reverse),
             Operation::Discard { tracked, untracked } => done(git.discard(tracked, untracked)),
+            Operation::Ignore { pattern, untrack } => git.ignore(pattern, untrack),
             Operation::Commit(options) => git.commit(options).map(|(_, out)| out),
             Operation::CreateBranch {
                 name,
@@ -298,6 +306,8 @@ pub struct JournalEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpOutcome {
     pub label: String,
+    /// La operación, salvo en deshacer y rehacer.
+    pub op: Option<Operation>,
     /// Tipo de operación, sin datos (auditoría).
     pub kind: &'static str,
     /// Salida de git y de los hooks si fue bien; el mensaje de error si no.

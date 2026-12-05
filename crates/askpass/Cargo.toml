@@ -1,0 +1,18 @@
+[package]
+name = "freekraken-askpass"
+description = "Credenciales para git y ssh de FreeKraken: el propio ejecutable hace de askpass y pregunta a la ventana por un socket local."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

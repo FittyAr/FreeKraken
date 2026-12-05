@@ -566,6 +566,10 @@ impl Repository {
         }
         self.last_outcome = Some(OpOutcome {
             label,
+            op: match job {
+                Job::Run(op) => Some(op.clone()),
+                Job::Restore { .. } => None,
+            },
             kind,
             result: result
                 .map(|out| out.combined())
