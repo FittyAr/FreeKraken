@@ -8,15 +8,17 @@ use freekraken_graph_view::AvatarStore;
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::{Appearance, AvatarStyle, Settings, SettingsWatcher};
 use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{InputEvent, InputState};
+use gpui::component::live_region::LiveRegion;
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::notification::Notification;
 use gpui::component::status_bar::StatusBar;
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar,
-    WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex, window_border,
+    WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex, v_resizable, window_border,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -79,6 +81,11 @@ pub struct Workspace {
     pub(crate) terminal_open: bool,
     /// Hay una petición de IA en curso.
     pub(crate) ai_busy: bool,
+    /// Acción en lote en curso sobre un grupo de repos y la última hecha.
+    pub(crate) bulk: Option<crate::bulk::BulkJob>,
+    pub(crate) last_bulk: Option<crate::bulk::BulkSummary>,
+    /// Pantalla de preferencias abierta (con las apps detectadas al abrirla).
+    pub(crate) preferences: Option<crate::preferences::DetectedApps>,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -135,6 +142,9 @@ impl Workspace {
             hosting: crate::hosting::HostingState::default(),
             terminal_open: false,
             ai_busy: false,
+            preferences: None,
+            bulk: None,
+            last_bulk: None,
             left_open: true,
             right_open: true,
             activity_open: false,
@@ -243,6 +253,14 @@ impl Workspace {
         if settings == self.settings {
             return;
         }
+        self.apply_changes(settings, cx);
+        tracing::info!(target: ACTIVITY_TARGET, "{}", t("activity.settings_reloaded"));
+        cx.refresh_windows();
+    }
+
+    /// Aplica a la vista lo que cambia entre las preferencias actuales y
+    /// `settings` (tema, idioma, grafo, diff…) y las adopta.
+    fn apply_changes(&mut self, settings: Settings, cx: &mut Context<Self>) {
         if settings.appearance.theme != self.settings.appearance.theme
             || settings.appearance.custom_theme != self.settings.appearance.custom_theme
         {
@@ -290,8 +308,6 @@ impl Workspace {
             }
         }
         self.settings = settings;
-        tracing::info!(target: ACTIVITY_TARGET, "{}", t("activity.settings_reloaded"));
-        cx.refresh_windows();
         cx.notify();
     }
 
@@ -301,7 +317,9 @@ impl Workspace {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Settings),
     ) {
-        edit(&mut self.settings);
+        let mut next = self.settings.clone();
+        edit(&mut next);
+        self.apply_changes(next, cx);
         let path = self.services.paths.settings_file();
         let snapshot = self.settings.clone();
         cx.background_executor()
@@ -472,7 +490,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::X))
-                        .tooltip(t("tabs.close"))
+                        .hint(t("tabs.close"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab(ix, window, cx);
@@ -523,7 +541,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Plus))
-                                .tooltip(t("tabs.new_tab"))
+                                .hint(t("tabs.new_tab"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_home(window, cx);
                                 })),
@@ -534,7 +552,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(theme_icon))
-                        .tooltip(t("toolbar.toggle_theme"))
+                        .hint(t("toolbar.toggle_theme"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_toggle_theme(&ToggleTheme, window, cx);
                         })),
@@ -584,7 +602,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::PanelLeft))
-                    .tooltip(t("toolbar.toggle_left"))
+                    .hint(t("toolbar.toggle_left"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_left(&ToggleLeftPanel, window, cx);
                     })),
@@ -676,11 +694,20 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_launchpad(cx))),
             )
             .child(
+                Button::new("preferences")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Settings))
+                    .selected(self.preferences.is_some())
+                    .hint(t("toolbar.preferences"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_preferences(cx))),
+            )
+            .child(
                 Button::new("accounts")
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::User))
-                    .tooltip(t("toolbar.accounts"))
+                    .hint(t("toolbar.accounts"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_accounts(window, cx))),
             )
             .child(
@@ -688,7 +715,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::PanelRight))
-                    .tooltip(t("toolbar.toggle_right"))
+                    .hint(t("toolbar.toggle_right"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_right(&ToggleRightPanel, window, cx);
                     })),
@@ -702,26 +729,45 @@ impl Workspace {
             .size_full()
             .bg(cx.theme().background)
             .when(pending_consent, |this| this.child(self.render_consent(cx)));
+        if self.preferences.is_some() {
+            return center.child(div().flex_1().min_h_0().child(self.render_preferences(cx)));
+        }
         if self.hosting.launchpad.open {
             return center.child(div().flex_1().min_h_0().child(self.render_launchpad(cx)));
         }
         match self.active_tab() {
             Some(tab) if !self.home.open => {
                 let (body, _) = tab.center(cx);
-                let terminal = tab.terminal.clone().filter(|_| self.terminal_open);
-                center
-                    .children(self.render_in_progress(cx))
-                    .child(div().flex_1().min_h_0().child(body))
-                    .when_some(terminal, |this, terminal| {
-                        this.child(
-                            div()
-                                .h(px(280.))
-                                .flex_shrink_0()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .child(terminal),
-                        )
-                    })
+                let center = center.children(self.render_in_progress(cx));
+                let terminal = tab
+                    .terminals
+                    .get(tab.active_terminal)
+                    .filter(|_| self.terminal_open)
+                    .map(|slot| slot.view.clone());
+                match terminal {
+                    None => center.child(div().flex_1().min_h_0().child(body)),
+                    Some(terminal) => {
+                        let ws = cx.entity().downgrade();
+                        let split = v_resizable("center-split")
+                            .child(resizable_panel().child(body))
+                            .child(
+                                resizable_panel()
+                                    .size(px(self.settings.terminal.panel_height))
+                                    .size_range(px(120.)..px(4000.))
+                                    .fixed()
+                                    .child(self.render_terminal_panel(terminal, cx)),
+                            )
+                            .on_resize(move |state, _, cx| {
+                                let Some(height) = state.read(cx).sizes().get(1).copied() else {
+                                    return;
+                                };
+                                let _ = ws.update(cx, |ws, cx| {
+                                    ws.set_terminal_height(f32::from(height), cx);
+                                });
+                            });
+                        center.child(div().flex_1().min_h_0().child(split))
+                    }
+                }
             }
             _ => center.child(div().flex_1().min_h_0().child(self.render_home(cx))),
         }
@@ -838,6 +884,12 @@ impl Workspace {
             .left(
                 h_flex()
                     .gap_3()
+                    .child(
+                        LiveRegion::new("status-announce", self.announcement(cx))
+                            .absolute()
+                            .size_0()
+                            .overflow_hidden(),
+                    )
                     .child(self.status_text(cx))
                     .children(self.render_running_op(cx))
                     .children(self.render_clone_status(cx))
@@ -862,6 +914,42 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Lo que los lectores de pantalla anuncian al cambiar: la operación en
+    /// curso o cómo terminó la última, y el avance de las acciones en lote.
+    pub fn announcement(&self, cx: &App) -> String {
+        if let Some(job) = &self.bulk {
+            return t_with(
+                "a11y.bulk",
+                &[
+                    ("group", &job.group),
+                    ("done", &job.done.to_string()),
+                    ("total", &job.total.to_string()),
+                ],
+            );
+        }
+        let Some(tab) = self.active_tab() else {
+            return String::new();
+        };
+        let repo = tab.repo.read(cx);
+        if let Some(running) = repo.running() {
+            return t_with("a11y.running", &[("op", &running.label)]);
+        }
+        match repo.last_outcome() {
+            Some(outcome) if outcome.stopped => t_with("a11y.stopped", &[("op", &outcome.label)]),
+            Some(outcome) => match &outcome.result {
+                Ok(_) => t_with("a11y.done", &[("op", &outcome.label)]),
+                Err(err) => t_with(
+                    "a11y.failed",
+                    &[
+                        ("op", &outcome.label),
+                        ("error", err.lines().next().unwrap_or_default()),
+                    ],
+                ),
+            },
+            None => String::new(),
+        }
+    }
+
     fn status_text(&self, cx: &App) -> String {
         let Some(tab) = self.active_tab() else {
             return t("status.no_repo");
@@ -1126,6 +1214,13 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &crate::actions::NewTerminal, window, cx| {
+                    if this.active_tab().is_some() {
+                        this.new_terminal(window, cx);
+                    }
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::actions::OpenInEditor, window, cx| {
                     this.open_in_editor(None, window, cx);
                 }),
@@ -1155,6 +1250,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::actions::SetAiKey, window, cx| {
                     this.open_ai_key(None, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenPreferences, _, cx| {
+                    this.toggle_preferences(cx);
                 }),
             )
             .on_action(

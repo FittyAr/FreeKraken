@@ -23,6 +23,7 @@ use freekraken_git::{
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::{DiffLayout, DiffSettings};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui::component::diff::{
@@ -526,7 +527,7 @@ impl DiffView {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::Undo2))
-                        .tooltip(t("diff.discard_file"))
+                        .hint(t("diff.discard_file"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.file_action(WipAction::Discard, cx);
                         })),
@@ -578,7 +579,7 @@ impl DiffView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ArrowLeft))
-                    .tooltip(t("diff.back"))
+                    .hint(t("diff.back"))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .when_some(diff, |this, diff| {
@@ -685,7 +686,7 @@ impl DiffView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ChevronUp))
-                    .tooltip(t("diff.previous_file"))
+                    .hint(t("diff.previous_file"))
                     .disabled(at_first)
                     .on_click(cx.listener(|this, _, window, cx| this.step_file(-1, window, cx))),
             )
@@ -694,7 +695,7 @@ impl DiffView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ChevronDown))
-                    .tooltip(t("diff.next_file"))
+                    .hint(t("diff.next_file"))
                     .disabled(at_last)
                     .on_click(cx.listener(|this, _, window, cx| this.step_file(1, window, cx))),
             )
@@ -704,7 +705,7 @@ impl DiffView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::FileClock))
-                        .tooltip(t("diff.history"))
+                        .hint(t("diff.history"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(target) = &this.target {
                                 cx.emit(DiffViewEvent::ShowHistory {
@@ -721,7 +722,7 @@ impl DiffView {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::ScanText))
-                        .tooltip(t("diff.blame"))
+                        .hint(t("diff.blame"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let Some(target) = &this.target else { return };
                             let deleted = this
@@ -766,7 +767,7 @@ impl DiffView {
                     .small()
                     .outline()
                     .icon(Icon::new(IconName::UnfoldVertical))
-                    .tooltip(t("diff.full_file"))
+                    .hint(t("diff.full_file"))
                     .selected(self.settings.full_file)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.change_settings(|s| s.full_file = !s.full_file, cx);
@@ -777,7 +778,7 @@ impl DiffView {
                     .small()
                     .outline()
                     .icon(Icon::new(IconName::TextWrap))
-                    .tooltip(t("diff.wrap"))
+                    .hint(t("diff.wrap"))
                     .selected(self.settings.wrap)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.change_settings(|s| s.wrap = !s.wrap, cx);

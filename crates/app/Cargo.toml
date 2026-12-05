@@ -11,8 +11,12 @@ publish.workspace = true
 name = "freekraken"
 path = "src/main.rs"
 
+[features]
+# Compilación para la tienda de Microsoft: sin actualizador propio.
+msstore = []
+
 [dependencies]
-velopack.workspace = true
+freekraken-updater.workspace = true
 freekraken-ai.workspace = true
 anyhow.workspace = true
 clap.workspace = true

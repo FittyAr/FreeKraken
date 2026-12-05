@@ -840,3 +840,136 @@ fn ai_actions_wait_for_consent(cx: &mut TestAppContext) {
         Some(String::new())
     );
 }
+
+#[gpui::test]
+fn preferences_open_with_the_shortcut(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    // El atajo abre la pantalla y la dibuja con todas sus páginas.
+    h.cx.simulate_keystrokes(shortcut);
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| w.is_preferences_open()));
+
+    // El Launchpad ocupa el mismo sitio: abrirlo cierra las preferencias.
+    h.cx.dispatch_action(freekraken_workspace::actions::ToggleLaunchpad);
+    h.cx.run_until_parked();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_preferences_open()));
+
+    h.cx.dispatch_action(freekraken_workspace::actions::OpenPreferences);
+    h.cx.simulate_keystrokes(shortcut);
+    h.cx.run_until_parked();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_preferences_open()));
+}
+
+#[gpui::test]
+fn each_repo_keeps_several_terminals(cx: &mut TestAppContext) {
+    use freekraken_workspace::actions::{NewTerminal, ToggleTerminal};
+
+    let h = open(cx);
+    let repo = sample_repo("terminales");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    let count = |h: &Harness<'_>| ws.read_with(h.cx, Workspace::terminal_titles);
+    // Ctrl+` abre el panel con una terminal; Ctrl+Mayús+` añade otra.
+    h.cx.dispatch_action(ToggleTerminal);
+    h.cx.dispatch_action(NewTerminal);
+    h.cx.dispatch_action(NewTerminal);
+    h.cx.run_until_parked();
+    let (titles, active) = count(&h);
+    let names: Vec<_> = titles.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, ["Terminal 1", "Terminal 2", "Terminal 3"]);
+    assert_eq!(active, 2);
+
+    // Cerrar la del medio deja visible la anterior y no reutiliza números.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.select_terminal(1, window, cx);
+        w.close_terminal(1, window, cx);
+    });
+    h.cx.dispatch_action(NewTerminal);
+    h.cx.run_until_parked();
+    let (titles, active) = count(&h);
+    let names: Vec<_> = titles.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, ["Terminal 1", "Terminal 3", "Terminal 4"]);
+    assert_eq!(active, 2);
+
+    // Ocultar el panel conserva las terminales; cerrar la última lo oculta.
+    h.cx.dispatch_action(ToggleTerminal);
+    h.cx.run_until_parked();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_terminal_open()));
+    assert_eq!(count(&h).0.len(), 3);
+    h.cx.dispatch_action(ToggleTerminal);
+    ws.update_in(h.cx, |w, window, cx| {
+        for _ in 0..3 {
+            w.close_terminal(0, window, cx);
+        }
+    });
+    h.cx.run_until_parked();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_terminal_open()));
+    assert!(count(&h).0.is_empty());
+}
+
+#[gpui::test]
+fn groups_run_bulk_actions(cx: &mut TestAppContext) {
+    use freekraken_workspace::BulkAction;
+
+    // Un repo con remoto y otro sin: el fetch en lote informa del fallo
+    // sin parar el resto.
+    let upstream = TestRepo::bare();
+    let with_remote = sample_repo("con-remoto");
+    let alone = sample_repo("sin-remoto");
+    let env = git_env(&with_remote);
+    let url = upstream.path().display().to_string();
+    with_remote.git(&["remote", "add", "origin", &url]);
+    with_remote.git(&["push", "-q", "origin", "feature/x"]);
+    alone.git(&["remote", "add", "origin", "/no/existe"]);
+    let h = open_with_env(cx, env);
+    let ws = h.workspace.clone();
+    let paths = vec![with_remote.path().to_path_buf(), alone.path().to_path_buf()];
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(paths, window, cx));
+    h.cx.run_until_parked();
+    let db = h.services.db.clone();
+    for repo in ws.read_with(h.cx, |w, _| w.known_repos().to_vec()) {
+        freekraken_db::repositories::set_group(&db, repo.id, Some("Trabajo")).unwrap();
+    }
+    ws.update(h.cx, Workspace::reload_known_repos);
+    h.cx.run_until_parked();
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.run_bulk("Trabajo", BulkAction::Fetch, window, cx);
+        assert_eq!(w.bulk_progress("Trabajo").map(|p| p.2), Some(2));
+        // Los lectores de pantalla oyen el avance.
+        assert!(w.announcement(cx).contains("Trabajo"));
+    });
+    h.cx.run_until_parked();
+    let summary = ws.read_with(h.cx, |w, _| w.last_bulk().cloned()).unwrap();
+    assert_eq!(summary.action, BulkAction::Fetch);
+    assert_eq!(summary.succeeded, 1);
+    let failed: Vec<_> = summary
+        .failed
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let alone_name = alone
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(failed, [alone_name.as_str()]);
+    assert!(ws.read_with(h.cx, |w, _| w.bulk_progress("Trabajo").is_none()));
+
+    // «Abrir todos» no duplica las pestañas ya abiertas.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.run_bulk("Trabajo", BulkAction::Open, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), 2);
+}

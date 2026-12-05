@@ -19,6 +19,7 @@ use freekraken_graph::Row;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{GraphItem, LoadState, RepoEvent, RepoSnapshot, Repository};
 use freekraken_settings::GraphSettings;
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::{IconName, lane_color};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -435,7 +436,7 @@ impl GraphView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::ChevronUp))
-                        .tooltip(t("graph.previous_match"))
+                        .hint(t("graph.previous_match"))
                         .disabled(no_matches)
                         .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
                 )
@@ -444,7 +445,7 @@ impl GraphView {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::ChevronDown))
-                        .tooltip(t("graph.next_match"))
+                        .hint(t("graph.next_match"))
                         .disabled(no_matches)
                         .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
                 )
@@ -512,7 +513,7 @@ impl GraphView {
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(IconName::Columns2))
-                    .tooltip(t("graph.columns"))
+                    .hint(t("graph.columns"))
                     .dropdown_menu(move |menu, _, _| {
                         let avatar_toggle = |label: &str, checked: bool, next: (bool, bool)| {
                             let view = view.clone();

@@ -27,6 +27,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Variante para la tienda de Microsoft (sin actualizador propio).
+      - run: cargo clippy -p freekraken --locked --features msstore -- -D warnings
+      - run: shellcheck --severity=warning scripts/install.sh
 
   test:
     name: Tests (${{ matrix.os }})

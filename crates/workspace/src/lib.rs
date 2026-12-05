@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 
 pub mod actions;
 mod ai;
+mod bulk;
 mod detail;
 mod git_actions;
 mod home;
@@ -15,6 +16,7 @@ mod hosting;
 mod launchpad;
 mod onboarding;
 mod palette;
+mod preferences;
 mod pulls;
 mod rebase;
 mod ref_menu;
@@ -29,6 +31,7 @@ mod view;
 mod wip;
 
 pub use actions::{CONTEXT, init};
+pub use bulk::{BulkAction, BulkSummary};
 pub use palette::PaletteMode;
 pub use sequence::SequenceStep;
 pub use services::{AskpassRequests, Services};

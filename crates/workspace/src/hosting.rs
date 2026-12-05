@@ -12,6 +12,7 @@ use freekraken_hosting::{
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
 use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
@@ -973,7 +974,7 @@ impl Render for AccountsForm {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Trash))
-                                    .tooltip(t("accounts.remove"))
+                                    .hint(t("accounts.remove"))
                                     .on_click(move |_, _, cx| {
                                         let _ = workspace
                                             .update(cx, |ws, cx| ws.remove_account(id, cx));

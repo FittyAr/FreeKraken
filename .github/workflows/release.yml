@@ -1,36 +1,56 @@
 name: Release
 
-# Se lanza al publicar una etiqueta de versión (v1.2.3). Compila en las tres
-# plataformas, empaqueta con Velopack (instaladores y paquetes de
-# actualización) y sube todo a la release de GitHub.
+# Con una etiqueta vX.Y.Z: compila, empaqueta, firma con minisign, prueba los
+# instaladores y publica la release. A mano (workflow_dispatch) hace todo
+# igual pero con una clave de usar y tirar y sin publicar: sirve de ensayo.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  INNO_VERSION: "7.1.1"
 
 jobs:
-  package:
-    name: Paquete (${{ matrix.os }})
+  version:
+    name: Versión
+    runs-on: ubuntu-24.04
+    outputs:
+      value: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "freekraken") | .version')"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "La etiqueta $GITHUB_REF_NAME no coincide con la versión $version de Cargo.toml" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Paquete (${{ matrix.target }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
-            channel: linux
-            exe: freekraken
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
           - os: windows-2022
-            channel: win
-            exe: freekraken.exe
+            target: x86_64-pc-windows-msvc
           - os: macos-15
-            channel: osx
-            exe: freekraken
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.value }}
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
@@ -39,82 +59,198 @@ jobs:
         with:
           toolchain: "1.100"
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "9.0.x"
-      - name: Instalar vpk
-        run: dotnet tool install -g vpk
-
-      - name: Versión
-        id: version
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            version="$(cargo metadata --no-deps --format-version 1 \
-              | jq -r '.packages[] | select(.name == "freekraken") | .version')"
-          fi
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Compilar
-        run: cargo build --release --locked -p freekraken
-
-      - name: Preparar carpeta
-        shell: bash
-        run: |
-          mkdir -p dist/app
-          cp "target/release/${{ matrix.exe }}" dist/app/
-          cp LICENSE* dist/app/ 2>/dev/null || true
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            sudo apt-get install -y --no-install-recommends librsvg2-bin
-            rsvg-convert -w 512 -h 512 packaging/icons/freekraken.svg -o dist/icon.png
-            cp packaging/linux/dev.freekraken.FreeKraken.desktop dist/app/
-          fi
+      - run: cargo build --release --locked -p freekraken
 
       - name: Empaquetar (Linux)
         if: runner.os == 'Linux'
-        run: >
-          vpk pack --packId FreeKraken --packVersion ${{ steps.version.outputs.value }}
-          --packDir dist/app --mainExe freekraken --icon dist/icon.png
-          --categories Development --outputDir dist/releases
-
-      # La firma usa secretos opcionales: sin ellos el paquete sale sin firmar.
-      - name: Empaquetar (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          SIGN_PARAMS: ${{ secrets.WINDOWS_SIGN_PARAMS }}
         run: |
-          args=(--packId FreeKraken --packVersion "${{ steps.version.outputs.value }}"
-            --packDir dist/app --mainExe freekraken.exe --outputDir dist/releases)
-          if [[ -n "$SIGN_PARAMS" ]]; then args+=(--signParams "$SIGN_PARAMS"); fi
-          vpk pack "${args[@]}"
+          mkdir -p stage dist
+          cp target/release/freekraken stage/
+          cp packaging/linux/dev.freekraken.FreeKraken.desktop packaging/icons/freekraken.svg \
+            LICENSE-MIT LICENSE-APACHE stage/
+          tar -czf "dist/freekraken-$VERSION-${{ matrix.target }}.tar.gz" -C stage .
 
       - name: Empaquetar (macOS)
         if: runner.os == 'macOS'
-        env:
-          SIGN_APP: ${{ secrets.MACOS_SIGN_APP_IDENTITY }}
-          SIGN_INSTALL: ${{ secrets.MACOS_SIGN_INSTALL_IDENTITY }}
-          NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
         run: |
-          args=(--packId FreeKraken --packVersion "${{ steps.version.outputs.value }}"
-            --packDir dist/app --mainExe freekraken --outputDir dist/releases)
-          if [[ -n "$SIGN_APP" ]]; then
-            args+=(--signAppIdentity "$SIGN_APP" --signInstallIdentity "$SIGN_INSTALL"
-              --notaryProfile "$NOTARY_PROFILE")
-          fi
-          vpk pack "${args[@]}"
+          app=stage/FreeKraken.app/Contents
+          mkdir -p "$app/MacOS" "$app/Resources" dist
+          cp target/release/freekraken "$app/MacOS/"
+          cp packaging/icons/freekraken.icns "$app/Resources/"
+          sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$app/Info.plist"
+          cp LICENSE-MIT LICENSE-APACHE "$app/Resources/"
+          # Firma y notarización de Apple: desactivadas hasta tener una cuenta
+          # Apple Developer. Para activarlas, descomentar y crear los secretos
+          # MACOS_SIGN_APP_IDENTITY y MACOS_NOTARY_PROFILE.
+          # codesign --force --deep --options runtime --timestamp \
+          #   --sign "${{ secrets.MACOS_SIGN_APP_IDENTITY }}" stage/FreeKraken.app
+          # ditto -c -k --keepParent stage/FreeKraken.app notarize.zip
+          # xcrun notarytool submit notarize.zip --keychain-profile \
+          #   "${{ secrets.MACOS_NOTARY_PROFILE }}" --wait
+          # xcrun stapler staple stage/FreeKraken.app
+          tar -czf "dist/freekraken-$VERSION-${{ matrix.target }}.tar.gz" -C stage FreeKraken.app
 
-      - name: Subir a la release
-        if: github.ref_type == 'tag'
-        run: >
-          vpk upload github --outputDir dist/releases
-          --repoUrl https://github.com/${{ github.repository }}
-          --token ${{ secrets.GITHUB_TOKEN }}
-          --tag ${{ github.ref_name }} --releaseName "FreeKraken ${{ github.ref_name }}"
-          --publish --merge
+      - name: Empaquetar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage, dist | Out-Null
+          Copy-Item target/release/freekraken.exe, LICENSE-MIT, LICENSE-APACHE stage/
+          Compress-Archive -Path stage/* `
+            -DestinationPath "dist/freekraken-$env:VERSION-${{ matrix.target }}.zip"
+
+      - name: Instalar Inno Setup ${{ env.INNO_VERSION }}
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-$($env:INNO_VERSION -replace '\.', '_')/innosetup-$env:INNO_VERSION-x64.exe"
+          Invoke-WebRequest -UseBasicParsing -OutFile inno.exe $url
+          $p = Start-Process -Wait -PassThru inno.exe -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', '/DIR=C:\InnoSetup'
+          if ($p.ExitCode -ne 0) { throw "Inno Setup no se instaló ($($p.ExitCode))" }
+          if (-not (Test-Path C:\InnoSetup\ISCC.exe)) { throw 'No se encontró ISCC.exe' }
+
+      - name: Instalador (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & C:\InnoSetup\ISCC.exe /Qp "/DAppVersion=$env:VERSION" `
+            "/DSourceDir=$PWD\target\release" "/DOutputDir=$PWD\dist" packaging\windows\freekraken.iss
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC falló' }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: freekraken-${{ matrix.channel }}
-          path: dist/releases
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  sign:
+    name: Firmar
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - name: Clave
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            [[ -n "$MINISIGN_SECRET_KEY" ]] || { echo "Falta el secreto MINISIGN_SECRET_KEY" >&2; exit 1; }
+            printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/keys/release.key"
+            cp packaging/minisign.pub "$RUNNER_TEMP/keys/release.pub"
+          else
+            # Ensayo: clave de usar y tirar; no se publica nada.
+            minisign -G -W -p "$RUNNER_TEMP/keys/release.pub" -s "$RUNNER_TEMP/keys/release.key"
+          fi
+      - name: Firmar y comprobar
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          for file in *; do
+            minisign -S -s "$RUNNER_TEMP/keys/release.key" -m "$file" \
+              -t "file:$file version:$VERSION"
+          done
+          for file in $(ls | grep -v '\.minisig$'); do
+            minisign -V -p "$RUNNER_TEMP/keys/release.pub" -m "$file" \
+              | grep -q "file:$file version:$VERSION"
+          done
+          sed -n 2p "$RUNNER_TEMP/keys/release.pub" > ../pubkey.txt
+          rm -f "$RUNNER_TEMP/keys/release.key"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            dist/*
+            pubkey.txt
+
+  verify-unix:
+    name: Probar install.sh (${{ matrix.os }})
+    needs: [version, sign]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - if: runner.os == 'macOS'
+        run: brew install minisign
+      - name: Instalar con install.sh
+        run: |
+          FREEKRAKEN_DIST="$PWD/release/dist" \
+          FREEKRAKEN_VERSION="${{ needs.version.outputs.value }}" \
+          FREEKRAKEN_PUBKEY="$(cat release/pubkey.txt)" \
+          FREEKRAKEN_REQUIRE_SIGNATURE=1 sh scripts/install.sh
+          "$HOME/.local/bin/freekraken" --version | grep -q "${{ needs.version.outputs.value }}"
+      - name: Rechaza paquetes alterados
+        run: |
+          printf 'x' >> "release/dist/freekraken-${{ needs.version.outputs.value }}-${{ matrix.target }}.tar.gz"
+          if FREEKRAKEN_DIST="$PWD/release/dist" \
+             FREEKRAKEN_VERSION="${{ needs.version.outputs.value }}" \
+             FREEKRAKEN_PUBKEY="$(cat release/pubkey.txt)" \
+             FREEKRAKEN_REQUIRE_SIGNATURE=1 sh scripts/install.sh; then
+            echo "install.sh aceptó un paquete alterado" >&2
+            exit 1
+          fi
+
+  verify-windows:
+    name: Probar install.ps1 e instalador
+    needs: [version, sign]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Instalar con install.ps1
+        shell: pwsh
+        run: |
+          $env:FREEKRAKEN_DIST = "$PWD\release\dist"
+          $env:FREEKRAKEN_VERSION = '${{ needs.version.outputs.value }}'
+          ./scripts/install.ps1
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\FreeKraken\freekraken.exe'
+          if (-not (Test-Path $exe)) { throw "No se instaló $exe" }
+          $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\freekraken\shell\open\command').'(default)'
+          if ($cmd -notlike "*freekraken.exe*") { throw "Enlace freekraken:// no registrado: $cmd" }
+          $uninstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B0C2E7A-3F4D-4C1E-9A57-6E2B8F0D1C42}_is1'
+          if ($uninstall.DisplayVersion -ne '${{ needs.version.outputs.value }}') {
+            throw "Versión instalada inesperada: $($uninstall.DisplayVersion)"
+          }
+
+  publish:
+    name: Publicar
+    if: github.ref_type == 'tag'
+    needs: [version, verify-unix, verify-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/dist/* scripts/install.sh scripts/install.ps1 \
+            --title "FreeKraken $GITHUB_REF_NAME" --generate-notes --verify-tag

@@ -37,7 +37,7 @@ fn theme_label(name: &str) -> String {
 }
 
 /// Todas las opciones de tema con su etiqueta.
-fn theme_options(cx: &gpui::App) -> Vec<(ThemeOption, String)> {
+pub(crate) fn theme_options(cx: &gpui::App) -> Vec<(ThemeOption, String)> {
     let mut options = vec![
         (ThemeOption::Mode(ThemeChoice::System), t("theme.system")),
         (ThemeOption::Mode(ThemeChoice::Light), t("theme.light")),

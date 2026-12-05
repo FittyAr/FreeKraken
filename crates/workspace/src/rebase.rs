@@ -6,6 +6,7 @@ use std::sync::Arc;
 use freekraken_git::{Oid, RepoReader};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{GraphItem, Operation, RebaseAction, RebaseStep, RepoSnapshot};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
@@ -181,7 +182,7 @@ impl Render for RebaseEditor {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::ArrowUp))
-                                .tooltip(t("rebase.move_up"))
+                                .hint(t("rebase.move_up"))
                                 .disabled(ix + 1 >= total)
                                 .on_click(cx.listener(move |this, _, _, cx| this.shift(ix, 1, cx))),
                         )
@@ -190,7 +191,7 @@ impl Render for RebaseEditor {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::ArrowDown))
-                                .tooltip(t("rebase.move_down"))
+                                .hint(t("rebase.move_down"))
                                 .disabled(ix == 0)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.shift(ix, -1, cx)),

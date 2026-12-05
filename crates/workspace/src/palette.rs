@@ -281,6 +281,11 @@ impl Workspace {
                     Box::new(crate::actions::ToggleTerminal),
                 ),
                 action(
+                    "palette.new_terminal",
+                    IconName::Plus,
+                    Box::new(crate::actions::NewTerminal),
+                ),
+                action(
                     "palette.open_editor",
                     IconName::ExternalLink,
                     Box::new(crate::actions::OpenInEditor),
@@ -314,6 +319,11 @@ impl Workspace {
                     "palette.ai_key",
                     IconName::KeyRound,
                     Box::new(crate::actions::SetAiKey),
+                ),
+                action(
+                    "palette.preferences",
+                    IconName::Settings,
+                    Box::new(crate::actions::OpenPreferences),
                 ),
                 action(
                     "palette.choose_theme",

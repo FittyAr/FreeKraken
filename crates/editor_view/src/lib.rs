@@ -11,6 +11,7 @@ pub use encoding::{Decoded, decode, encode, language_for};
 use std::path::{Path, PathBuf};
 
 use freekraken_i18n::{t, t_with};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Editor, EditorState, InputEvent};
@@ -309,7 +310,7 @@ impl Render for FileEditor {
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(IconName::X))
-                    .tooltip(t("editor.close"))
+                    .hint(t("editor.close"))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             );
         let notice = self.error.clone().or_else(|| {

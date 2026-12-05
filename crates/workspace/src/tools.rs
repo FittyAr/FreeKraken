@@ -10,10 +10,26 @@ use freekraken_launcher::{AppKind, ExternalApp, custom_app, detect};
 use freekraken_repo_state::Operation;
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_terminal_view::{TerminalEvent, TerminalOptions, TerminalView};
-use gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
+use freekraken_ui::ButtonHint as _;
+use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 
 use crate::Workspace;
 use crate::ref_menu::MenuAction;
+
+/// Una terminal del panel.
+pub struct TerminalSlot {
+    pub view: Entity<TerminalView>,
+    /// Número para nombrarla mientras el shell no ponga un título.
+    pub number: usize,
+    _subscription: gpui::Subscription,
+}
 
 /// App externa elegida en los ajustes (id detectado o línea de comando) o
 /// la primera que se encuentre.
@@ -191,34 +207,206 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Crea la terminal de la pestaña activa si no tiene y le da el foco.
+    /// Da el foco a la terminal visible de la pestaña activa; si no tiene
+    /// ninguna, la crea.
     pub(crate) fn ensure_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        match tab.terminals.get(tab.active_terminal) {
+            Some(slot) => {
+                let focus = slot.view.focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            None => self.new_terminal(window, cx),
+        }
+    }
+
+    /// Abre otra terminal en la carpeta del repo activo y la muestra.
+    pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else { return };
         let Some(tab) = self.tabs.get(ix) else { return };
-        if let Some(terminal) = tab.terminal.as_ref().filter(|t| !t.read(cx).has_exited()) {
-            let focus = terminal.focus_handle(cx);
-            window.focus(&focus, cx);
-            return;
-        }
         let options = TerminalOptions {
             cwd: tab.repo.read(cx).path().to_path_buf(),
             shell: self.settings.terminal.shell.clone(),
             font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
         };
-        let terminal = cx.new(|cx| TerminalView::new(&options, cx));
-        if let Some(err) = terminal.read(cx).error() {
+        let spawn = self.services.spawn_shells;
+        let view = cx.new(|cx| {
+            if spawn {
+                TerminalView::new(&options, cx)
+            } else {
+                TerminalView::without_shell(&options, cx)
+            }
+        });
+        if let Some(err) = view.read(cx).error() {
             tracing::warn!(%err, "no se pudo lanzar el shell");
         }
-        let subscription = cx.subscribe(&terminal, |this, _, event: &TerminalEvent, cx| {
+        let subscription = cx.subscribe(&view, |this, _, event: &TerminalEvent, cx| {
             this.on_terminal_event(event, cx);
         });
-        let focus = terminal.focus_handle(cx);
-        if let Some(tab) = self.tabs.get_mut(ix) {
-            tab.terminal = Some(terminal);
-            tab.terminal_subscription = Some(subscription);
-        }
+        let focus = view.focus_handle(cx);
+        let Some(tab) = self.tabs.get_mut(ix) else {
+            return;
+        };
+        let number = tab.terminals.iter().map(|t| t.number).max().unwrap_or(0) + 1;
+        tab.terminals.push(TerminalSlot {
+            view,
+            number,
+            _subscription: subscription,
+        });
+        tab.active_terminal = tab.terminals.len() - 1;
+        self.terminal_open = true;
         window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Muestra otra terminal de la pestaña activa.
+    pub fn select_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|ix| self.tabs.get_mut(ix)) else {
+            return;
+        };
+        if index < tab.terminals.len() {
+            tab.active_terminal = index;
+            self.ensure_terminal(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Cierra una terminal (y su shell). Sin terminales, se oculta el panel.
+    pub fn close_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|ix| self.tabs.get_mut(ix)) else {
+            return;
+        };
+        if index >= tab.terminals.len() {
+            return;
+        }
+        tab.terminals.remove(index);
+        if tab.active_terminal >= index && tab.active_terminal > 0 {
+            tab.active_terminal -= 1;
+        }
+        if tab.terminals.is_empty() {
+            self.terminal_open = false;
+            let (_, focus) = tab.center(cx);
+            window.focus(&focus, cx);
+        } else {
+            self.ensure_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Terminales de la pestaña activa: (título, terminó) de cada una y la
+    /// visible.
+    pub fn terminal_titles(&self, cx: &gpui::App) -> (Vec<(String, bool)>, usize) {
+        self.active_tab().map_or_else(
+            || (Vec::new(), 0),
+            |tab| {
+                let titles = tab
+                    .terminals
+                    .iter()
+                    .map(|slot| {
+                        let view = slot.view.read(cx);
+                        let title = if view.title().trim().is_empty() {
+                            t_with("terminal.tab", &[("n", &slot.number.to_string())])
+                        } else {
+                            view.title().trim().to_owned()
+                        };
+                        (title, view.has_exited())
+                    })
+                    .collect();
+                (titles, tab.active_terminal)
+            },
+        )
+    }
+
+    /// Panel de terminales: una pestaña por terminal, botones para abrir otra
+    /// y ocultar el panel, y la terminal visible.
+    pub(crate) fn render_terminal_panel(
+        &self,
+        terminal: Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (titles, active) = self.terminal_titles(cx);
+        let theme = cx.theme();
+        let tabs = titles.into_iter().enumerate().map(|(ix, (title, exited))| {
+            let selected = ix == active;
+            h_flex()
+                .id(("terminal-tab", ix))
+                .gap_1()
+                .pl_2()
+                .pr_1()
+                .h_full()
+                .max_w_48()
+                .border_r_1()
+                .border_color(theme.border)
+                .when(selected, |this| this.bg(theme.background))
+                .text_color(if exited || !selected {
+                    theme.muted_foreground
+                } else {
+                    theme.foreground
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_terminal(ix, window, cx);
+                }))
+                .child(Icon::new(IconName::SquareTerminal).xsmall())
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(title))
+                .child(
+                    Button::new(("terminal-close", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .hint(t("terminal.close"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_terminal(ix, window, cx);
+                        })),
+                )
+        });
+        v_flex()
+            .size_full()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .h_7()
+                    .flex_shrink_0()
+                    .bg(theme.secondary)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .children(tabs)
+                    .child(
+                        Button::new("terminal-new")
+                            .ghost()
+                            .xsmall()
+                            .mx_1()
+                            .icon(Icon::new(IconName::Plus))
+                            .hint(t("terminal.new"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_terminal(window, cx);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("terminal-hide")
+                            .ghost()
+                            .xsmall()
+                            .mr_1()
+                            .icon(Icon::new(IconName::ChevronDown))
+                            .hint(t("terminal.hide"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_terminal(window, cx);
+                            })),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(terminal))
+    }
+
+    /// Guarda el alto del panel de terminales tras arrastrar su borde.
+    pub(crate) fn set_terminal_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        let height = height.clamp(120.0, 4000.0).round();
+        if (self.settings.terminal.panel_height - height).abs() >= 1.0 {
+            self.update_settings(cx, |s| s.terminal.panel_height = height);
+        }
     }
 
     /// Atiende lo que llega por la línea de comandos, otra instancia o un
@@ -252,7 +440,11 @@ impl Workspace {
 
     #[allow(clippy::unused_self, reason = "firma de los manejadores de eventos")]
     pub(crate) fn on_terminal_event(&mut self, event: &TerminalEvent, cx: &mut Context<Self>) {
-        if *event == TerminalEvent::Exited {
+        // El título y el fin del shell se ven en las pestañas del panel.
+        if matches!(
+            event,
+            TerminalEvent::Exited | TerminalEvent::TitleChanged(_)
+        ) {
             cx.notify();
         }
     }

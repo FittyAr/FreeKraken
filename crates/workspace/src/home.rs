@@ -12,12 +12,13 @@ use std::sync::Arc;
 use freekraken_db::Database;
 use freekraken_db::repositories::{self, Repository};
 use freekraken_fuzzy::Fuzzy;
-use freekraken_i18n::t;
+use freekraken_i18n::{t, t_with};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -27,6 +28,7 @@ use gpui::{
 
 use crate::Workspace;
 use crate::actions::OpenRepository;
+use crate::bulk::BulkAction;
 
 const PAGE_WIDTH: f32 = 720.0;
 
@@ -87,6 +89,8 @@ impl HomeState {
 struct Section {
     title: SharedString,
     rows: Vec<usize>,
+    /// Grupo (espacio de trabajo) al que pertenece, con sus acciones en lote.
+    group: Option<String>,
 }
 
 impl Workspace {
@@ -219,6 +223,7 @@ impl Workspace {
             return vec![Section {
                 title: t("home.results").into(),
                 rows,
+                group: None,
             }];
         }
         let mut sections = Vec::new();
@@ -227,16 +232,21 @@ impl Workspace {
             sections.push(Section {
                 title: t("home.favorites").into(),
                 rows: favorites,
+                group: None,
             });
         }
         for group in &self.home.groups {
             let rows: Vec<usize> = (0..repos.len())
                 .filter(|&i| !repos[i].favorite && repos[i].group_name.as_ref() == Some(group))
                 .collect();
-            if !rows.is_empty() {
+            // Un grupo con todos sus repos en favoritos sigue mostrando su
+            // cabecera para las acciones en lote.
+            let any = repos.iter().any(|r| r.group_name.as_ref() == Some(group));
+            if any {
                 sections.push(Section {
                     title: group.clone().into(),
                     rows,
+                    group: Some(group.clone()),
                 });
             }
         }
@@ -247,6 +257,7 @@ impl Workspace {
             sections.push(Section {
                 title: t("home.recent").into(),
                 rows: rest,
+                group: None,
             });
         }
         sections
@@ -334,10 +345,22 @@ impl Workspace {
                         v_flex()
                             .gap_1()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(section.title.to_uppercase()),
+                                h_flex()
+                                    .gap_1()
+                                    .min_h_6()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(section.title.to_uppercase()),
+                                    )
+                                    .children(
+                                        section
+                                            .group
+                                            .as_deref()
+                                            .map(|group| self.render_bulk_actions(s, group, cx)),
+                                    ),
                             )
                             .children(
                                 section
@@ -347,6 +370,64 @@ impl Workspace {
                             )
                     })),
             )
+    }
+
+    /// Acciones en lote de un grupo: abrir todos, fetch y pull.
+    fn render_bulk_actions(
+        &self,
+        section: usize,
+        group: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some((_, done, total)) = self.bulk_progress(group) {
+            return div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t_with(
+                    "bulk.progress",
+                    &[("done", &done.to_string()), ("total", &total.to_string())],
+                ))
+                .into_any_element();
+        }
+        let busy = self.bulk.is_some();
+        let button =
+            |id: &'static str, icon: IconName, label: &str, tip: &str, action: BulkAction| {
+                let group = group.to_owned();
+                Button::new((id, section))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .label(t(label))
+                    .tooltip(t_with(tip, &[("group", &group)]))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_bulk(&group, action, window, cx);
+                    }))
+            };
+        h_flex()
+            .gap_1()
+            .child(button(
+                "bulk-open",
+                IconName::FolderOpen,
+                "bulk.open",
+                "bulk.open_tip",
+                BulkAction::Open,
+            ))
+            .child(button(
+                "bulk-fetch",
+                IconName::RefreshCw,
+                "bulk.fetch",
+                "bulk.fetch_tip",
+                BulkAction::Fetch,
+            ))
+            .child(button(
+                "bulk-pull",
+                IconName::ArrowDownToLine,
+                "bulk.pull",
+                "bulk.pull_tip",
+                BulkAction::Pull,
+            ))
+            .into_any_element()
     }
 
     fn render_repo_row(&self, section: usize, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -402,7 +483,7 @@ impl Workspace {
                         })
                         .when(favorite, |icon| icon.text_color(theme.warning)),
                     )
-                    .tooltip(if favorite {
+                    .hint(if favorite {
                         t("home.unfavorite")
                     } else {
                         t("home.favorite")
@@ -443,7 +524,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Pencil))
-                            .tooltip(t("home.rename"))
+                            .hint(t("home.rename"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.start_edit(id, EditKind::Alias, window, cx);
@@ -455,7 +536,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Folders))
-                            .tooltip(t("home.group"))
+                            .hint(t("home.group"))
                             .dropdown_menu(move |menu, _, _| {
                                 let mut menu = menu;
                                 for group in groups.iter() {
@@ -512,7 +593,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip(t("home.remove"))
+                            .hint(t("home.remove"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.update_repo(move |db| repositories::remove(db, id), cx);

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use freekraken_git::{Blame, CommitInfo, Oid, RepoReader};
 use freekraken_graph_view::format::relative_time;
 use freekraken_i18n::{t, t_with};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -222,7 +223,7 @@ impl BlameView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ArrowLeft))
-                    .tooltip(t("history.back"))
+                    .hint(t("history.back"))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(Icon::new(IconName::ScanText).text_color(theme.muted_foreground))

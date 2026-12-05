@@ -14,6 +14,7 @@ use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{
     CompareState, Comparison, DetailState, GraphItem, NodeId, RepoSnapshot, SignatureStatus,
 };
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::ContextMenuExt as _;
@@ -120,7 +121,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip(t("right.copy_sha"))
+                            .hint(t("right.copy_sha"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
                             }),
@@ -221,7 +222,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip(t("right.compare_close"))
+                            .hint(t("right.compare_close"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(tab) = this.active_tab() {
                                     tab.repo.update(

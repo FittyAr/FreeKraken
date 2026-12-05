@@ -63,6 +63,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     Rows2,
     ScanText,
     Search,
+    Settings,
     ShieldAlert,
     ShieldCheck,
     SkipForward,

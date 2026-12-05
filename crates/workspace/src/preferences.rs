@@ -1,0 +1,775 @@
+//! Pantalla de preferencias.
+//!
+//! Cada campo lee y escribe `settings.toml` a través de la vista raíz: los
+//! cambios se aplican al momento y se guardan en segundo plano.
+
+use freekraken_i18n::t;
+use freekraken_launcher::AppKind;
+use freekraken_settings::{AiProvider, Settings, ThemeChoice};
+use freekraken_ui::ButtonHint as _;
+use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::setting::{
+    AnySettingField, NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage,
+    Settings as SettingsView,
+};
+use gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui::{App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, div};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::Workspace;
+use crate::onboarding::ThemeOption;
+
+/// Apps externas detectadas al abrir las preferencias (buscar en el PATH en
+/// cada fotograma sería caro).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DetectedApps {
+    editors: Vec<(String, String)>,
+    terminals: Vec<(String, String)>,
+}
+
+impl DetectedApps {
+    fn detect() -> Self {
+        let list = |kind| {
+            freekraken_launcher::detect(kind)
+                .into_iter()
+                .map(|app| (app.id, app.name))
+                .collect()
+        };
+        Self {
+            editors: list(AppKind::Editor),
+            terminals: list(AppKind::Terminal),
+        }
+    }
+}
+
+/// Clave en minúsculas con la que serde guarda una variante.
+fn variant_key<T: Serialize>(value: &T) -> SharedString {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+        .into()
+}
+
+fn variant_from<T: DeserializeOwned>(key: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(key.to_owned())).ok()
+}
+
+fn options(pairs: &[(&str, &str)]) -> Vec<(SharedString, SharedString)> {
+    pairs
+        .iter()
+        .map(|(key, label)| (SharedString::from((*key).to_owned()), t(label).into()))
+        .collect()
+}
+
+/// Constructores de campos enlazados a un valor de las preferencias.
+struct Fields(Entity<Workspace>);
+
+impl Fields {
+    fn read<T: 'static>(&self, get: fn(&Settings) -> T) -> impl Fn(&App) -> T + 'static {
+        let ws = self.0.clone();
+        move |cx| get(&ws.read(cx).settings)
+    }
+
+    fn write<T: 'static>(&self, set: fn(&mut Settings, T)) -> impl Fn(T, &mut App) + 'static {
+        let ws = self.0.clone();
+        move |value, cx| {
+            ws.update(cx, |ws, cx| ws.update_settings(cx, |s| set(s, value)));
+        }
+    }
+
+    fn switch(
+        &self,
+        get: fn(&Settings) -> bool,
+        set: fn(&mut Settings, bool),
+    ) -> SettingField<bool> {
+        SettingField::switch(self.read(get), self.write(set))
+    }
+
+    fn number(
+        &self,
+        (min, max, step): (f64, f64, f64),
+        get: fn(&Settings) -> f64,
+        set: fn(&mut Settings, f64),
+    ) -> SettingField<f64> {
+        SettingField::number_input(NumberFieldOptions { min, max, step }, self.read(get), {
+            let write = self.write(set);
+            move |value: f64, cx: &mut App| write(value.clamp(min, max), cx)
+        })
+    }
+
+    fn text(
+        &self,
+        get: fn(&Settings) -> Option<String>,
+        set: fn(&mut Settings, Option<String>),
+    ) -> SettingField<SharedString> {
+        let read = self.read(get);
+        let write = self.write(set);
+        SettingField::input(
+            move |cx| read(cx).unwrap_or_default().into(),
+            move |value: SharedString, cx| {
+                let value = value.trim();
+                write((!value.is_empty()).then(|| value.to_owned()), cx);
+            },
+        )
+    }
+
+    fn choice(
+        &self,
+        options: Vec<(SharedString, SharedString)>,
+        get: fn(&Settings) -> SharedString,
+        set: fn(&mut Settings, &str),
+    ) -> SettingField<SharedString> {
+        let read = self.read(get);
+        let ws = self.0.clone();
+        SettingField::dropdown(options, read, move |value: SharedString, cx| {
+            ws.update(cx, |ws, cx| ws.update_settings(cx, |s| set(s, &value)));
+        })
+    }
+
+    /// Botón que lanza una acción de la vista raíz.
+    fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        run: fn(&mut Workspace, &mut gpui::Window, &mut Context<Workspace>),
+    ) -> SettingField<SharedString> {
+        let ws = self.0.clone();
+        SettingField::render(move |_, _, _| {
+            let ws = ws.clone();
+            Button::new(id)
+                .outline()
+                .label(t(label))
+                .on_click(move |_, window, cx| {
+                    ws.update(cx, |ws, cx| run(ws, window, cx));
+                })
+        })
+    }
+}
+
+fn item(key: &str, field: impl AnySettingField + 'static) -> SettingItem {
+    SettingItem::new(t(key), field)
+}
+
+/// Campo con una explicación debajo (clave `<clave>_hint`).
+fn described(key: &str, field: impl AnySettingField + 'static) -> SettingItem {
+    SettingItem::new(t(key), field).description(t(&format!("{key}_hint")))
+}
+
+/// Lista de apps para elegir: la automática y las detectadas.
+fn app_options(found: &[(String, String)]) -> Vec<(SharedString, SharedString)> {
+    let mut list = vec![(SharedString::default(), t("prefs.tools.auto").into())];
+    list.extend(
+        found
+            .iter()
+            .map(|(id, name)| (id.clone().into(), name.clone().into())),
+    );
+    list
+}
+
+impl Workspace {
+    /// Abre o cierra la pantalla de preferencias.
+    pub fn toggle_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.preferences.is_some() {
+            self.preferences = None;
+        } else {
+            self.preferences = Some(DetectedApps::detect());
+            self.hosting.launchpad.open = false;
+        }
+        cx.notify();
+    }
+
+    pub fn is_preferences_open(&self) -> bool {
+        self.preferences.is_some()
+    }
+
+    #[allow(clippy::too_many_lines, reason = "una entrada por preferencia")]
+    pub(crate) fn render_preferences(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let apps = self.preferences.clone().unwrap_or_default();
+        let f = Fields(cx.entity());
+
+        let general = SettingPage::new(t("prefs.general.title"))
+            .icon(Icon::new(IconName::Settings))
+            .group(
+                SettingGroup::new()
+                    .item(item(
+                        "prefs.general.language",
+                        f.choice(
+                            options(&[
+                                ("", "prefs.general.language_system"),
+                                ("es", "prefs.general.language_es"),
+                                ("en", "prefs.general.language_en"),
+                            ]),
+                            |s| s.general.locale.clone().unwrap_or_default().into(),
+                            |s, v| s.general.locale = (!v.is_empty()).then(|| v.to_owned()),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.general.restore_tabs",
+                        f.switch(
+                            |s| s.general.restore_tabs,
+                            |s, v| s.general.restore_tabs = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.general.auto_fetch",
+                        f.number(
+                            (0.0, 240.0, 1.0),
+                            |s| f64::from(s.general.auto_fetch_minutes),
+                            |s, v| s.general.auto_fetch_minutes = to_u32(v),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.general.initial_commits",
+                        f.number(
+                            (100.0, 100_000.0, 100.0),
+                            |s| f64::from(s.general.initial_graph_commits),
+                            |s, v| s.general.initial_graph_commits = to_u32(v),
+                        ),
+                    )),
+            );
+
+        let mut themes: Vec<(SharedString, SharedString)> = crate::onboarding::theme_options(cx)
+            .into_iter()
+            .map(|(option, label)| {
+                let key = match option {
+                    ThemeOption::Mode(choice) => format!("mode:{}", variant_key(&choice)),
+                    ThemeOption::Named(name) => format!("named:{name}"),
+                };
+                (key.into(), label.into())
+            })
+            .collect();
+        themes.dedup();
+        let appearance = SettingPage::new(t("prefs.appearance.title"))
+            .icon(Icon::new(IconName::Sun))
+            .group(
+                SettingGroup::new()
+                    .item(item(
+                        "prefs.appearance.theme",
+                        f.choice(
+                            themes,
+                            |s| match &s.appearance.custom_theme {
+                                Some(name) => format!("named:{name}").into(),
+                                None => format!("mode:{}", variant_key(&s.appearance.theme)).into(),
+                            },
+                            |s, v| {
+                                if let Some(name) = v.strip_prefix("named:") {
+                                    s.appearance.custom_theme = Some(name.to_owned());
+                                } else if let Some(choice) = v
+                                    .strip_prefix("mode:")
+                                    .and_then(variant_from::<ThemeChoice>)
+                                {
+                                    s.appearance.theme = choice;
+                                    s.appearance.custom_theme = None;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.density",
+                        f.choice(
+                            options(&[
+                                ("compact", "prefs.appearance.density_compact"),
+                                ("normal", "prefs.appearance.density_normal"),
+                                ("comfortable", "prefs.appearance.density_comfortable"),
+                            ]),
+                            |s| variant_key(&s.appearance.density),
+                            |s, v| {
+                                if let Some(d) = variant_from(v) {
+                                    s.appearance.density = d;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.avatars",
+                        f.choice(
+                            options(&[
+                                ("avatar", "prefs.appearance.avatars_image"),
+                                ("initials", "prefs.appearance.avatars_initials"),
+                            ]),
+                            |s| variant_key(&s.appearance.avatars),
+                            |s, v| {
+                                if let Some(a) = variant_from(v) {
+                                    s.appearance.avatars = a;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.absolute_dates",
+                        f.switch(
+                            |s| s.appearance.absolute_dates,
+                            |s, v| s.appearance.absolute_dates = v,
+                        ),
+                    )),
+            );
+
+        let graph = SettingPage::new(t("prefs.graph.title"))
+            .icon(Icon::new(IconName::GitCommitHorizontal))
+            .group(
+                SettingGroup::new()
+                    .item(item(
+                        "prefs.graph.show_refs",
+                        f.switch(|s| s.graph.show_refs, |s, v| s.graph.show_refs = v),
+                    ))
+                    .item(item(
+                        "prefs.graph.show_author",
+                        f.switch(|s| s.graph.show_author, |s, v| s.graph.show_author = v),
+                    ))
+                    .item(item(
+                        "prefs.graph.show_date",
+                        f.switch(|s| s.graph.show_date, |s, v| s.graph.show_date = v),
+                    ))
+                    .item(item(
+                        "prefs.graph.show_sha",
+                        f.switch(|s| s.graph.show_sha, |s, v| s.graph.show_sha = v),
+                    ))
+                    .item(item(
+                        "prefs.graph.highlight",
+                        f.switch(
+                            |s| s.graph.highlight_on_hover,
+                            |s, v| s.graph.highlight_on_hover = v,
+                        ),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.diff.title"))
+                    .item(item(
+                        "prefs.diff.layout",
+                        f.choice(
+                            options(&[
+                                ("unified", "prefs.diff.unified"),
+                                ("split", "prefs.diff.split"),
+                            ]),
+                            |s| variant_key(&s.diff.layout),
+                            |s, v| {
+                                if let Some(l) = variant_from(v) {
+                                    s.diff.layout = l;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.diff.full_file",
+                        f.switch(|s| s.diff.full_file, |s, v| s.diff.full_file = v),
+                    ))
+                    .item(item(
+                        "prefs.diff.wrap",
+                        f.switch(|s| s.diff.wrap, |s, v| s.diff.wrap = v),
+                    ))
+                    .item(item(
+                        "prefs.diff.context",
+                        f.number(
+                            (0.0, 50.0, 1.0),
+                            |s| f64::from(s.diff.context_lines),
+                            |s, v| s.diff.context_lines = to_u32(v),
+                        ),
+                    )),
+            );
+
+        let git = SettingPage::new(t("prefs.git.title"))
+            .icon(Icon::new(IconName::GitBranch))
+            .group(
+                SettingGroup::new()
+                    .item(item(
+                        "prefs.git.pull",
+                        f.choice(
+                            options(&[
+                                ("fast_forward_or_merge", "prefs.git.pull_merge"),
+                                ("fast_forward_only", "prefs.git.pull_ff"),
+                                ("rebase", "prefs.git.pull_rebase"),
+                            ]),
+                            |s| variant_key(&s.git.pull),
+                            |s, v| {
+                                if let Some(p) = variant_from(v) {
+                                    s.git.pull = p;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.git.confirm_discard",
+                        f.switch(|s| s.git.confirm_discard, |s, v| s.git.confirm_discard = v),
+                    ))
+                    .item(item(
+                        "prefs.git.sign_off",
+                        f.switch(|s| s.git.sign_off, |s, v| s.git.sign_off = v),
+                    ))
+                    .item(described(
+                        "prefs.git.merge_tool",
+                        f.text(|s| s.git.merge_tool.clone(), |s, v| s.git.merge_tool = v),
+                    ))
+                    .item(described(
+                        "prefs.git.diff_tool",
+                        f.text(|s| s.git.diff_tool.clone(), |s, v| s.git.diff_tool = v),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.hosting.title"))
+                    .item(item(
+                        "prefs.hosting.accounts",
+                        f.button(
+                            "prefs-accounts",
+                            "prefs.hosting.manage",
+                            |ws, window, cx| {
+                                ws.open_accounts(window, cx);
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.hosting.refresh",
+                        f.number(
+                            (1.0, 240.0, 1.0),
+                            |s| f64::from(s.hosting.refresh_minutes),
+                            |s, v| s.hosting.refresh_minutes = to_u32(v),
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.hosting.github_client",
+                        f.text(
+                            |s| s.hosting.github_client_id.clone(),
+                            |s, v| s.hosting.github_client_id = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.hosting.gitlab_client",
+                        f.text(
+                            |s| s.hosting.gitlab_client_id.clone(),
+                            |s, v| s.hosting.gitlab_client_id = v,
+                        ),
+                    )),
+            );
+
+        let tools = SettingPage::new(t("prefs.tools.title"))
+            .icon(Icon::new(IconName::SquareTerminal))
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.tools.external"))
+                    .item(item("prefs.tools.editor", {
+                        let ids: Vec<String> =
+                            apps.editors.iter().map(|(id, _)| id.clone()).collect();
+                        let ws = cx.entity();
+                        SettingField::dropdown(
+                            app_options(&apps.editors),
+                            move |cx| {
+                                let value = ws
+                                    .read(cx)
+                                    .settings
+                                    .tools
+                                    .editor
+                                    .clone()
+                                    .unwrap_or_default();
+                                if ids.contains(&value) {
+                                    value.into()
+                                } else {
+                                    SharedString::default()
+                                }
+                            },
+                            {
+                                let ws = cx.entity();
+                                move |value: SharedString, cx| {
+                                    ws.update(cx, |ws, cx| {
+                                        ws.update_settings(cx, |s| {
+                                            s.tools.editor =
+                                                (!value.is_empty()).then(|| value.to_string());
+                                        });
+                                    });
+                                }
+                            },
+                        )
+                    }))
+                    .item(described(
+                        "prefs.tools.editor_custom",
+                        f.text(|s| s.tools.editor.clone(), |s, v| s.tools.editor = v),
+                    ))
+                    .item(item("prefs.tools.terminal", {
+                        let ids: Vec<String> =
+                            apps.terminals.iter().map(|(id, _)| id.clone()).collect();
+                        let ws = cx.entity();
+                        SettingField::dropdown(
+                            app_options(&apps.terminals),
+                            move |cx| {
+                                let value = ws
+                                    .read(cx)
+                                    .settings
+                                    .tools
+                                    .terminal
+                                    .clone()
+                                    .unwrap_or_default();
+                                if ids.contains(&value) {
+                                    value.into()
+                                } else {
+                                    SharedString::default()
+                                }
+                            },
+                            {
+                                let ws = cx.entity();
+                                move |value: SharedString, cx| {
+                                    ws.update(cx, |ws, cx| {
+                                        ws.update_settings(cx, |s| {
+                                            s.tools.terminal =
+                                                (!value.is_empty()).then(|| value.to_string());
+                                        });
+                                    });
+                                }
+                            },
+                        )
+                    }))
+                    .item(described(
+                        "prefs.tools.terminal_custom",
+                        f.text(|s| s.tools.terminal.clone(), |s, v| s.tools.terminal = v),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.terminal.title"))
+                    .item(described(
+                        "prefs.terminal.shell",
+                        f.text(|s| s.terminal.shell.clone(), |s, v| s.terminal.shell = v),
+                    ))
+                    .item(item(
+                        "prefs.terminal.font_size",
+                        f.number(
+                            (8.0, 32.0, 1.0),
+                            |s| f64::from(s.terminal.font_size),
+                            #[allow(clippy::cast_possible_truncation, reason = "acotado a 8–32")]
+                            |s, v| s.terminal.font_size = v as f32,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.terminal.scrollback",
+                        f.number(
+                            (1000.0, 200_000.0, 1000.0),
+                            |s| f64::from(s.terminal.scrollback),
+                            |s, v| s.terminal.scrollback = to_u32(v),
+                        ),
+                    )),
+            );
+
+        let ai = SettingPage::new(t("prefs.ai.title"))
+            .icon(Icon::new(IconName::Sparkles))
+            .description(t("prefs.ai.description"))
+            .group(
+                SettingGroup::new()
+                    .item(described(
+                        "prefs.ai.enabled",
+                        f.switch(
+                            |s| s.ai.enabled && s.ai.acknowledged,
+                            |s, v| {
+                                s.ai.enabled = v;
+                                // Activarlo aquí cuenta como aceptar el aviso,
+                                // que se muestra en la descripción.
+                                s.ai.acknowledged = s.ai.acknowledged || v;
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.ai.provider",
+                        f.choice(
+                            options(&[
+                                ("anthropic", "prefs.ai.anthropic"),
+                                ("open_ai_compatible", "prefs.ai.compatible"),
+                            ]),
+                            |s| variant_key(&s.ai.provider),
+                            |s, v| {
+                                if let Some(p) = variant_from::<AiProvider>(v) {
+                                    s.ai.provider = p;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.ai.model",
+                        f.text(|s| s.ai.model.clone(), |s, v| s.ai.model = v),
+                    ))
+                    .item(described(
+                        "prefs.ai.base_url",
+                        f.text(|s| s.ai.base_url.clone(), |s, v| s.ai.base_url = v),
+                    ))
+                    .item(item(
+                        "prefs.ai.key",
+                        f.button("prefs-ai-key", "prefs.ai.key_button", |ws, window, cx| {
+                            ws.open_ai_key(None, window, cx);
+                        }),
+                    )),
+            );
+
+        let privacy = SettingPage::new(t("prefs.privacy.title"))
+            .icon(Icon::new(IconName::ShieldCheck))
+            .group(
+                SettingGroup::new()
+                    .item(described(
+                        "prefs.privacy.telemetry",
+                        f.switch(
+                            |s| s.privacy.telemetry.enabled,
+                            |s, v| s.privacy.telemetry.decide(v, jiff::Timestamp::now()),
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.privacy.crash_reports",
+                        f.switch(
+                            |s| s.privacy.crash_reports.enabled,
+                            |s, v| s.privacy.crash_reports.decide(v, jiff::Timestamp::now()),
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.privacy.remote_avatars",
+                        f.switch(
+                            |s| s.privacy.remote_avatars,
+                            |s, v| s.privacy.remote_avatars = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.privacy.activity_days",
+                        f.number(
+                            (1.0, 3650.0, 1.0),
+                            |s| f64::from(s.privacy.activity_log_retention_days),
+                            |s, v| s.privacy.activity_log_retention_days = to_u32(v),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.privacy.audit_days",
+                        f.number(
+                            (1.0, 3650.0, 1.0),
+                            |s| f64::from(s.privacy.audit_log_retention_days),
+                            |s, v| s.privacy.audit_log_retention_days = to_u32(v),
+                        ),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.updates.title"))
+                    .item(described(
+                        "prefs.updates.check",
+                        f.switch(|s| s.updates.check, |s, v| s.updates.check = v),
+                    ))
+                    .item(described(
+                        "prefs.updates.repo",
+                        f.text(|s| s.updates.repo.clone(), |s, v| s.updates.repo = v),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.logging.title"))
+                    .item(item(
+                        "prefs.logging.level",
+                        f.choice(
+                            options(&[
+                                ("error", "prefs.logging.error"),
+                                ("warn", "prefs.logging.warn"),
+                                ("info", "prefs.logging.info"),
+                                ("debug", "prefs.logging.debug"),
+                                ("trace", "prefs.logging.trace"),
+                            ]),
+                            |s| s.logging.level.clone().into(),
+                            |s, v| v.clone_into(&mut s.logging.level),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.logging.retention",
+                        f.number(
+                            (1.0, 365.0, 1.0),
+                            |s| f64::from(s.logging.retention_days),
+                            |s, v| s.logging.retention_days = to_u32(v),
+                        ),
+                    )),
+            );
+
+        let theme = cx.theme();
+        let close = cx.listener(|this, _, _, cx| this.toggle_preferences(cx));
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().text_base().child(t("prefs.title")))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t("prefs.saved_hint")),
+                    )
+                    .child(
+                        Button::new("prefs-close")
+                            .ghost()
+                            .icon(Icon::new(IconName::X))
+                            .hint(t("prefs.close"))
+                            .on_click(close),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    SettingsView::new("preferences")
+                        .pages([general, appearance, graph, git, tools, ai, privacy]),
+                ),
+            )
+    }
+}
+
+/// Número de un campo a entero sin signo (los campos ya acotan el rango).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "valores acotados por el campo"
+)]
+fn to_u32(value: f64) -> u32 {
+    value.round().max(0.0) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use freekraken_settings::{
+        AiProvider, AvatarStyle, Density, DiffLayout, PullStrategy, ThemeChoice,
+    };
+
+    use super::{variant_from, variant_key};
+
+    /// Las claves de las listas desplegables son las que serde escribe en
+    /// `settings.toml`.
+    #[test]
+    fn dropdown_keys_match_the_settings_file() {
+        let keys = [
+            variant_key(&PullStrategy::FastForwardOrMerge),
+            variant_key(&PullStrategy::FastForwardOnly),
+            variant_key(&PullStrategy::Rebase),
+            variant_key(&AiProvider::Anthropic),
+            variant_key(&AiProvider::OpenAiCompatible),
+            variant_key(&Density::Compact),
+            variant_key(&Density::Comfortable),
+            variant_key(&AvatarStyle::Initials),
+            variant_key(&DiffLayout::Split),
+            variant_key(&ThemeChoice::Dark),
+        ];
+        assert_eq!(
+            keys.map(|k| k.to_string()),
+            [
+                "fast_forward_or_merge",
+                "fast_forward_only",
+                "rebase",
+                "anthropic",
+                "open_ai_compatible",
+                "compact",
+                "comfortable",
+                "initials",
+                "split",
+                "dark",
+            ]
+            .map(str::to_owned)
+        );
+        assert_eq!(
+            variant_from::<PullStrategy>("rebase"),
+            Some(PullStrategy::Rebase)
+        );
+        assert_eq!(variant_from::<PullStrategy>("otra"), None);
+    }
+}

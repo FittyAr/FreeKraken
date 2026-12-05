@@ -49,6 +49,7 @@ actions!(
         PublishRepository,
         ForkRepository,
         ToggleTerminal,
+        NewTerminal,
         OpenInEditor,
         OpenInTerminal,
         RevealRepository,
@@ -59,6 +60,7 @@ actions!(
         GenerateCommitMessage,
         ExplainCommit,
         SetAiKey,
+        OpenPreferences,
     ]
 );
 
@@ -100,6 +102,12 @@ pub fn init(cx: &mut App) {
             ToggleTerminal,
             Some(freekraken_terminal_view::CONTEXT),
         ),
+        KeyBinding::new("ctrl-shift-`", NewTerminal, ctx),
+        KeyBinding::new(
+            "ctrl-shift-`",
+            NewTerminal,
+            Some(freekraken_terminal_view::CONTEXT),
+        ),
         KeyBinding::new(
             primary!("enter"),
             CommitChanges,
@@ -111,6 +119,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("shift-l"), Pull, ctx),
         KeyBinding::new(primary!("shift-k"), Push, ctx),
         KeyBinding::new(primary!("b"), NewBranch, ctx),
+        KeyBinding::new(primary!(","), OpenPreferences, ctx),
     ]);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);

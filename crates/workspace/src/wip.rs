@@ -13,6 +13,7 @@ use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{CommitOptions, Operation, Repository};
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_telemetry::audit::{NewAudit, Origin};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
@@ -523,7 +524,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::Undo2))
-                        .tooltip(t("wip.discard_all"))
+                        .hint(t("wip.discard_all"))
                         .on_click(cx.listener(|this, _, window, cx| this.discard_all(window, cx))),
                 )
                 .child(
@@ -748,7 +749,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Undo2))
-                            .tooltip(t("diff.discard_file"))
+                            .hint(t("diff.discard_file"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.wip_action(
@@ -765,7 +766,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(icon))
-                        .tooltip(action_tip)
+                        .hint(action_tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.wip_action(vec![action_path.clone()], action, window, cx);

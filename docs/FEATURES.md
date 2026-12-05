@@ -332,7 +332,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ONB-01 | Bienvenida: conectar cuentas (opcional), configurar nombre y email de git, elegir tema y consentimiento de telemetría | 5 |
 | ONB-02 | Vista sin repos: clonar, crear, añadir, tutorial | 1 |
 | ONB-03 | Repo tutorial guiado: editor → rama → editar → commit → push → PR | 5 |
-| UPD-01 | Auto-update (Velopack) con canales stable y beta, banner de actualización, notas de versión | 5 |
+| UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda | 5 |
 | UPD-02 | Diálogo «Acerca de», licencias de terceros, enlaces de soporte | 5 |
 | ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar) | 2 |
 

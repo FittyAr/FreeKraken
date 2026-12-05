@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -27,6 +27,7 @@ freekraken-history-view = { path = "crates/history_view" }
 freekraken-hosting = { path = "crates/hosting" }
 freekraken-i18n = { path = "crates/i18n" }
 freekraken-ai = { path = "crates/ai" }
+freekraken-updater = { path = "crates/updater" }
 freekraken-launcher = { path = "crates/launcher" }
 freekraken-repo-state = { path = "crates/repo_state" }
 freekraken-settings = { path = "crates/settings" }
@@ -79,7 +80,13 @@ rust-i18n = "4"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 ureq = "3"
-velopack = "1.3.39-g8d2844f"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+semver = "1"
+minisign-verify = "0.3"
+minisign = "0.10"
+self-replace = "1"
 base64 = "0.22"
 # Llavero del sistema para los tokens de las cuentas.
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }

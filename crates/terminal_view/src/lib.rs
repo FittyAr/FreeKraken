@@ -1,5 +1,7 @@
 //! Terminal integrada: un shell sobre un PTY en la carpeta del repo, con la
-//! rejilla VT de `alacritty_terminal` pintada en GPUI.
+//! rejilla VT de `alacritty_terminal` pintada en GPUI. Se selecciona texto
+//! con el ratón (doble clic: palabra; triple: línea) y se copia con
+//! Ctrl+Mayús+C (⌘C en macOS).
 
 extern crate gpui_kit as gpui;
 
@@ -17,6 +19,8 @@ use std::sync::Arc;
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -28,9 +32,10 @@ use gpui::component::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    ScrollDelta, ScrollEvent, StrikethroughStyle, Styled as _, StyledText, Task, UnderlineStyle,
-    WeakEntity, Window, canvas, div, font, px,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
+    StyledText, Task, UnderlineStyle, WeakEntity, Window, canvas, div, font, point, px,
 };
 
 /// Contexto de teclado de la terminal.
@@ -90,6 +95,13 @@ struct Session {
     _events: Task<()>,
 }
 
+impl Drop for Session {
+    /// Al cerrar la terminal se para el hilo del PTY y con él el shell.
+    fn drop(&mut self) {
+        let _ = self.sender.send(Msg::Shutdown);
+    }
+}
+
 /// Una terminal con su shell.
 pub struct TerminalView {
     session: Option<Session>,
@@ -100,6 +112,12 @@ pub struct TerminalView {
     title: String,
     exited: bool,
     focus: FocusHandle,
+    /// Esquina superior izquierda de la rejilla en la ventana.
+    origin: Point<Pixels>,
+    /// Ancho de una celda medido al pintar.
+    cell_width: f32,
+    /// Se está arrastrando una selección.
+    selecting: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -151,6 +169,28 @@ impl TerminalView {
             font_size: options.font_size,
             title: String::new(),
             focus: cx.focus_handle(),
+            origin: Point::default(),
+            cell_width: options.font_size * 0.6,
+            selecting: false,
+        }
+    }
+
+    /// Terminal sin shell (tests de la interfaz): se dibuja vacía.
+    pub fn without_shell(options: &TerminalOptions, cx: &mut Context<Self>) -> Self {
+        Self {
+            session: None,
+            error: None,
+            size: GridSize {
+                columns: 100,
+                lines: 24,
+            },
+            font_size: options.font_size,
+            title: String::new(),
+            exited: false,
+            focus: cx.focus_handle(),
+            origin: Point::default(),
+            cell_width: options.font_size * 0.6,
+            selecting: false,
         }
     }
 
@@ -294,7 +334,13 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         let m = &keystroke.modifiers;
         // Copiar y pegar con Ctrl+Mayús (⌘ en macOS).
-        let paste = (m.control && m.shift || m.platform) && keystroke.key == "v";
+        let shortcut = m.control && m.shift || m.platform;
+        if shortcut && keystroke.key == "c" {
+            self.copy_selection(cx);
+            cx.stop_propagation();
+            return;
+        }
+        let paste = shortcut && keystroke.key == "v";
         if paste {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.paste(&text);
@@ -318,11 +364,75 @@ impl TerminalView {
             .with_term(|t| t.mode().contains(TermMode::APP_CURSOR))
             .unwrap_or(false);
         if let Some(bytes) = to_bytes(keystroke, app_cursor) {
-            // Al teclear se vuelve al final del historial.
-            self.with_term(|t| t.scroll_display(Scroll::Bottom));
+            // Al teclear se vuelve al final del historial y se quita la
+            // selección.
+            self.with_term(|t| {
+                t.scroll_display(Scroll::Bottom);
+                t.selection = None;
+            });
             self.write(bytes);
             cx.stop_propagation();
         }
+    }
+
+    /// Texto seleccionado.
+    pub fn selected_text(&self) -> Option<String> {
+        self.with_term(|t| t.selection_to_string())
+            .flatten()
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Copia la selección al portapapeles. Devuelve si había algo que copiar.
+    pub fn copy_selection(&self, cx: &mut App) -> bool {
+        match self.selected_text() {
+            Some(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Celda bajo una posición de la ventana.
+    fn cell_at(&self, position: Point<Pixels>) -> (GridPoint, Side) {
+        let offset = self.with_term(|t| t.grid().display_offset()).unwrap_or(0);
+        grid_point(
+            position - self.origin,
+            (self.cell_width, line_height(self.font_size)),
+            self.size,
+            offset,
+        )
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let (cell, side) = self.cell_at(event.position);
+        let kind = selection_kind(event.click_count);
+        self.with_term(|t| t.selection = Some(Selection::new(kind, cell, side)));
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let (cell, side) = self.cell_at(event.position);
+        self.with_term(|t| {
+            if let Some(selection) = t.selection.as_mut() {
+                selection.update(cell, side);
+            }
+        });
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.selecting = false;
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -352,6 +462,7 @@ impl TerminalView {
         let offset = i32::try_from(content.display_offset).unwrap_or(0);
         let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && offset == 0;
         let cursor = content.cursor.point;
+        let selection = content.selection;
         let mut rows: Vec<Row> = vec![(String::new(), Vec::new()); self.size.lines];
         for indexed in content.display_iter {
             let cell = &indexed.cell;
@@ -377,6 +488,9 @@ impl TerminalView {
             }
             if cell.flags.contains(Flags::HIDDEN) {
                 fg = bg;
+            }
+            if selection.is_some_and(|s| s.contains(indexed.point)) {
+                bg = base.selection;
             }
             let is_cursor = show_cursor && indexed.point == cursor;
             if is_cursor && focused {
@@ -430,6 +544,44 @@ fn line_height(font_size: f32) -> f32 {
     (font_size * 1.35).round()
 }
 
+/// Un clic selecciona letras; dos, palabras; tres, líneas.
+fn selection_kind(click_count: usize) -> SelectionType {
+    match click_count {
+        0 | 1 => SelectionType::Simple,
+        2 => SelectionType::Semantic,
+        _ => SelectionType::Lines,
+    }
+}
+
+/// Celda y mitad de la celda en una posición relativa a la rejilla, teniendo
+/// en cuenta cuánto se ha desplazado hacia el historial.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "posiciones dentro de una rejilla pequeña"
+)]
+fn grid_point(
+    position: Point<Pixels>,
+    (cell_width, line_height): (f32, f32),
+    size: GridSize,
+    display_offset: usize,
+) -> (GridPoint, Side) {
+    let x = f32::from(position.x).max(0.0) / cell_width.max(1.0);
+    let y = f32::from(position.y).max(0.0) / line_height.max(1.0);
+    let column = (x.floor() as usize).min(size.columns.saturating_sub(1));
+    let line = (y.floor() as usize).min(size.lines.saturating_sub(1));
+    // Pasado el final de la línea cuenta como la mitad derecha de la última.
+    let past_end = x.floor() as usize > column;
+    let half = if past_end || x.fract() >= 0.5 {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    let point = GridPoint::new(Line(line as i32 - display_offset as i32), Column(column));
+    (point, half)
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -460,6 +612,7 @@ impl Render for TerminalView {
             foreground: theme.foreground,
             background: theme.background,
             cursor: theme.primary,
+            selection: theme.selection,
             dark: theme.is_dark(),
         };
         let rows = self.rows(focused, base);
@@ -479,7 +632,12 @@ impl Render for TerminalView {
                     columns: (width / cell_width).floor().max(2.0) as usize,
                     lines: (height / line_height).floor().max(1.0) as usize,
                 };
-                let _ = view.update(cx, |this, cx| this.set_size(size, cx));
+                let origin = bounds.origin + point(px(padding), px(padding));
+                let _ = view.update(cx, |this, cx| {
+                    this.origin = origin;
+                    this.cell_width = cell_width;
+                    this.set_size(size, cx);
+                });
             },
             |_, (), _, _| {},
         )
@@ -489,16 +647,20 @@ impl Render for TerminalView {
         let error = self.error.clone();
         div()
             .id("terminal")
+            .role(gpui::Role::Terminal)
+            .aria_label(if self.title.is_empty() {
+                t("terminal.label")
+            } else {
+                t_with("terminal.label_titled", &[("title", &self.title)])
+            })
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .cursor_text()
             .relative()
             .size_full()
             .p(px(padding))
@@ -540,5 +702,68 @@ mod tests {
         );
         assert_eq!((size.num_cols, size.num_lines), (80, 24));
         assert_eq!(size.cell_height, 18);
+    }
+
+    fn grid() -> GridSize {
+        GridSize {
+            columns: 20,
+            lines: 4,
+        }
+    }
+
+    #[test]
+    fn positions_map_to_cells() {
+        let cell = (10.0, 20.0);
+        let at = |x: f32, y: f32, offset| grid_point(point(px(x), px(y)), cell, grid(), offset);
+        assert_eq!(
+            at(0.0, 0.0, 0),
+            (GridPoint::new(Line(0), Column(0)), Side::Left)
+        );
+        assert_eq!(
+            at(17.0, 45.0, 0),
+            (GridPoint::new(Line(2), Column(1)), Side::Right)
+        );
+        // Fuera de la rejilla se queda en el borde.
+        assert_eq!(
+            at(500.0, 500.0, 0),
+            (GridPoint::new(Line(3), Column(19)), Side::Right)
+        );
+        assert_eq!(
+            at(-5.0, -5.0, 0),
+            (GridPoint::new(Line(0), Column(0)), Side::Left)
+        );
+        // Con el historial desplazado, la primera fila visible es una línea
+        // anterior.
+        assert_eq!(at(0.0, 0.0, 3).0, GridPoint::new(Line(-3), Column(0)));
+    }
+
+    #[test]
+    fn selections_copy_the_text_under_the_pointer() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(Config::default(), &grid(), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"git status\r\nhola mundo");
+        let cell = (10.0, 20.0);
+        let at = |x: f32, y: f32| grid_point(point(px(x), px(y)), cell, grid(), 0);
+
+        // Arrastre desde la «h» hasta el final de «hola».
+        let (start, side) = at(1.0, 25.0);
+        let mut selection = Selection::new(selection_kind(1), start, side);
+        let (end, side) = at(38.0, 25.0);
+        selection.update(end, side);
+        term.selection = Some(selection);
+        assert_eq!(term.selection_to_string().as_deref(), Some("hola"));
+
+        // Doble clic: la palabra entera.
+        let (word, side) = at(72.0, 25.0);
+        term.selection = Some(Selection::new(selection_kind(2), word, side));
+        assert_eq!(term.selection_to_string().as_deref(), Some("mundo"));
+
+        // Triple clic: la línea.
+        let (line, side) = at(0.0, 5.0);
+        term.selection = Some(Selection::new(selection_kind(3), line, side));
+        assert_eq!(term.selection_to_string().as_deref(), Some("git status\n"));
     }
 }

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use freekraken_i18n::{t, t_with};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffState};
@@ -207,7 +208,7 @@ impl ConflictView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ArrowLeft))
-                    .tooltip(t("diff.back"))
+                    .hint(t("diff.back"))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
@@ -274,7 +275,7 @@ impl ConflictView {
                     .small()
                     .ghost()
                     .icon(Icon::new(IconName::ExternalLink))
-                    .tooltip(t("conflict.external"))
+                    .hint(t("conflict.external"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.emit_with_path(cx, ConflictEvent::External);
                     })),
@@ -307,7 +308,7 @@ impl ConflictView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ChevronUp))
-                    .tooltip(t("diff.previous_file"))
+                    .hint(t("diff.previous_file"))
                     .disabled(at_first)
                     .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
             )
@@ -316,7 +317,7 @@ impl ConflictView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ChevronDown))
-                    .tooltip(t("diff.next_file"))
+                    .hint(t("diff.next_file"))
                     .disabled(at_last)
                     .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
             )

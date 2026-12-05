@@ -12,6 +12,7 @@ use freekraken_git_cli::{CloneOptions, GitCli, Progress};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{MergeMode, Operation};
 use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
@@ -221,7 +222,7 @@ impl Render for CloneForm {
 
 impl Workspace {
     /// `git` con el entorno de la app (askpass) en `dir`.
-    fn base_git(&self, dir: &Path) -> GitCli {
+    pub(crate) fn base_git(&self, dir: &Path) -> GitCli {
         self.services
             .git_env
             .iter()
@@ -375,7 +376,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(Icon::new(IconName::X))
-                        .tooltip(t("ops.cancel"))
+                        .hint(t("ops.cancel"))
                         .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
                 )
                 .into_any_element(),

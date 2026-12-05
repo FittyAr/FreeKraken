@@ -4,10 +4,12 @@
 //! usa lo que se reexporta aquí, de modo que cambiar de versión de GPUI quede
 //! acotado.
 
+mod a11y;
 mod assets;
 mod palette;
 mod theme;
 
+pub use a11y::ButtonHint;
 pub use assets::{AppIcons, FreeKrakenAssets};
 pub use gpui_kit;
 pub use gpui_kit::assets::IconName;

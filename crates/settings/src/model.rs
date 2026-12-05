@@ -277,6 +277,8 @@ pub struct TerminalSettings {
     pub font_size: f32,
     /// Líneas que se guardan al desplazar hacia arriba.
     pub scrollback: u32,
+    /// Alto del panel de terminales en píxeles (se ajusta arrastrando su borde).
+    pub panel_height: f32,
 }
 
 impl Default for TerminalSettings {
@@ -285,6 +287,7 @@ impl Default for TerminalSettings {
             shell: None,
             font_size: 13.0,
             scrollback: 10_000,
+            panel_height: 280.0,
         }
     }
 }
@@ -293,19 +296,21 @@ impl Default for TerminalSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
-    /// Buscar versiones nuevas al arrancar (solo en instalaciones con
-    /// instalador; no envía datos de uso).
+    /// Buscar, verificar e instalar la última versión estable al arrancar.
+    /// Solo descarga: no envía datos de uso. La compilación para la tienda
+    /// de Microsoft lo ignora (se actualiza por la tienda).
     pub check: bool,
-    /// Dónde están los paquetes. Sin valor, las releases del proyecto.
+    /// Repositorio de GitHub de las releases (`dueño/nombre`). Sin valor,
+    /// el del proyecto.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    pub repo: Option<String>,
 }
 
 impl Default for Updates {
     fn default() -> Self {
         Self {
             check: true,
-            url: None,
+            repo: None,
         }
     }
 }

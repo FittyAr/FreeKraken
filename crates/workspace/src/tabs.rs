@@ -39,9 +39,10 @@ pub(crate) struct RepoTab {
     pub conflict: Entity<ConflictView>,
     /// Editor integrado; se apila sobre los conflictos y el diff.
     pub editor: Entity<freekraken_editor_view::FileEditor>,
-    /// Terminal integrada (se crea al abrirla por primera vez).
-    pub terminal: Option<Entity<freekraken_terminal_view::TerminalView>>,
-    pub terminal_subscription: Option<Subscription>,
+    /// Terminales integradas del repo (la primera se crea al abrir el panel).
+    pub terminals: Vec<crate::tools::TerminalSlot>,
+    /// Terminal visible del panel.
+    pub active_terminal: usize,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
     /// Mensaje y opciones del próximo commit.
@@ -271,8 +272,8 @@ impl Workspace {
             blame,
             conflict,
             editor,
-            terminal: None,
-            terminal_subscription: None,
+            terminals: Vec::new(),
+            active_terminal: 0,
             db_id,
             alias,
             commit,

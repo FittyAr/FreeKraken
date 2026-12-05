@@ -1,5 +1,9 @@
 //! Punto de entrada de FreeKraken.
 
+// En Windows, sin ventana de consola junto a la app (las compilaciones de
+// desarrollo la conservan para ver los logs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 extern crate gpui_kit as gpui;
 
 use std::path::PathBuf;
@@ -75,8 +79,6 @@ fn main() -> anyhow::Result<()> {
     if let Some(code) = freekraken_askpass::client_main() {
         std::process::exit(code);
     }
-    // Ganchos del instalador y actualización pendiente.
-    updates::handle_installer_hooks();
     let started = Instant::now();
     let cli = Cli::parse();
 
@@ -110,7 +112,7 @@ fn main() -> anyhow::Result<()> {
     let boot = bootstrap(paths)?;
     let services = boot.services.clone();
     let settings = boot.settings.clone();
-    updates::check_in_background(&settings.updates);
+    updates::check_in_background(&settings.updates, services.paths.cache_dir.clone());
     let restore = requests
         .iter()
         .all(|r| matches!(r, freekraken_launcher::Request::Focus));
@@ -298,6 +300,7 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         paths,
         db,
         watch_files: true,
+        spawn_shells: true,
         git_env: askpass_env,
         git_trash: true,
         askpass,

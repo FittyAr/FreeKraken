@@ -9,6 +9,7 @@ use freekraken_hosting::{
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, Repository};
 use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants};
 use gpui::component::checkbox::Checkbox;
@@ -657,7 +658,7 @@ impl Workspace {
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::Folders))
-                            .tooltip(t("pulls.checkout_worktree"))
+                            .hint(t("pulls.checkout_worktree"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.checkout_pull(number, true, cx);
                             })),
@@ -667,7 +668,7 @@ impl Workspace {
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::ExternalLink))
-                            .tooltip(t("hosting.open_web"))
+                            .hint(t("hosting.open_web"))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
             );
@@ -814,7 +815,7 @@ impl Workspace {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::ExternalLink))
-                        .tooltip(t("hosting.open_web"))
+                        .hint(t("hosting.open_web"))
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 ),
         );
@@ -861,7 +862,7 @@ fn item_header(number: String, title: String, cx: &mut Context<Workspace>) -> im
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::X))
-                .tooltip(t("pulls.close"))
+                .hint(t("pulls.close"))
                 .on_click(cx.listener(|this, _, _, cx| this.close_item(cx))),
         )
 }

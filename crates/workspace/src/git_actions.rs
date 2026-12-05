@@ -8,6 +8,7 @@ use freekraken_git::RefsSnapshot;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, PullMode, PushOptions, RepoSnapshot};
 use freekraken_settings::PullStrategy;
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -82,7 +83,7 @@ pub(crate) fn push_branch_options(
     })
 }
 
-fn pull_mode(strategy: PullStrategy) -> PullMode {
+pub(crate) fn pull_mode(strategy: PullStrategy) -> PullMode {
     match strategy {
         PullStrategy::FastForwardOrMerge => PullMode::Merge,
         PullStrategy::FastForwardOnly => PullMode::FastForwardOnly,
@@ -518,7 +519,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip(t("ops.cancel"))
+                            .hint(t("ops.cancel"))
                             .on_click(move |_, _, cx| repo.read(cx).cancel_operation()),
                     )
                 })

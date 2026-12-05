@@ -278,7 +278,8 @@ En macOS, Ctrl se sustituye por ⌘ y Alt por ⌥. Todos los atajos se pueden re
 | Rebase interactivo | P R S F E D · Alt+↑/↓ | Acción de la fila · mover la fila |
 | Conflictos | ↑ · ↓ · Ctrl+S | Conflicto anterior o siguiente · guardar y marcar resuelto |
 | Editor | Ctrl+S | Guardar |
-| Terminal | Ctrl+Shift+N · Ctrl+Shift+W · Ctrl+PgDn/PgUp | Nueva pestaña · cerrar · siguiente o anterior |
+| Terminal | Ctrl+Shift+` · Ctrl+Shift+C · Ctrl+Shift+V · Shift+PgUp/PgDn | Nueva terminal · copiar la selección · pegar · desplazar el historial |
+| | Arrastrar · doble clic · triple clic | Seleccionar texto · una palabra · una línea |
 
 ---
 
@@ -382,3 +383,16 @@ Formato JSON de gpui-kit, extendido con estos grupos propios:
 - Código: JetBrains Mono (incluida, OFL), configurable.
 
 **Iconos:** Lucide (ISC).
+
+---
+
+## 18. Accesibilidad
+
+GPUI publica un árbol de accesibilidad (AccessKit) que leen NVDA y Narrador en Windows, VoiceOver en macOS y Orca en Linux (AT-SPI).
+
+- **Nombres:** todo botón tiene nombre. Los que solo muestran un icono usan `.hint(...)` de `freekraken_ui::ButtonHint`, que pone el tooltip y el nombre accesible a la vez. Un test (`icon_only_buttons_have_an_accessible_name`) revisa el código y falla si aparece uno sin nombre.
+- **Anuncios:** la barra de estado tiene una región viva que anuncia la operación en curso, cómo terminó (bien, con error o detenida por conflictos) y el avance de las acciones en lote, sin mover el foco.
+- **Terminal:** se expone con el rol de terminal y su título.
+- **Teclado:** toda acción está en la paleta de comandos (Ctrl+Shift+P); los paneles se muestran y ocultan con atajos (§14); la terminal se abre, crea y oculta sin ratón.
+
+**Limitaciones conocidas:** el grafo de commits y el texto de la terminal se pintan como un lienzo, así que el lector de pantalla no recorre sus filas una a una (sí el detalle del commit y las listas de archivos). El orden de tabulación entre paneles sigue el de los componentes de gpui-kit.

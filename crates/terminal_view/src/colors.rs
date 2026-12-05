@@ -214,6 +214,8 @@ pub struct Base {
     pub foreground: Hsla,
     pub background: Hsla,
     pub cursor: Hsla,
+    /// Fondo del texto seleccionado.
+    pub selection: Hsla,
     pub dark: bool,
 }
 

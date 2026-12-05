@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use freekraken_i18n::{t, t_with};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -89,6 +90,7 @@ impl Workspace {
         let launchpad = &mut self.hosting.launchpad;
         launchpad.open = !launchpad.open;
         if launchpad.open {
+            self.preferences = None;
             self.load_launchpad_marks();
             let repos: Vec<_> = self.tabs.iter().map(|t| t.repo.clone()).collect();
             for repo in repos {
@@ -252,7 +254,7 @@ impl Workspace {
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
                     .loading(loading)
-                    .tooltip(t("launchpad.refresh"))
+                    .hint(t("launchpad.refresh"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_hosting(cx))),
             )
             .child(
@@ -260,7 +262,7 @@ impl Workspace {
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(IconName::X))
-                    .tooltip(t("launchpad.close"))
+                    .hint(t("launchpad.close"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_launchpad(cx))),
             );
         let empty = if self.hosting.accounts.is_empty() {
@@ -325,7 +327,7 @@ impl Workspace {
                         } else {
                             IconName::Pin
                         }))
-                        .tooltip(t(if pinned {
+                        .hint(t(if pinned {
                             "launchpad.unpin"
                         } else {
                             "launchpad.pin"
@@ -344,7 +346,7 @@ impl Workspace {
                         } else {
                             IconName::EyeOff
                         }))
-                        .tooltip(t(if snoozed {
+                        .hint(t(if snoozed {
                             "launchpad.unsnooze"
                         } else {
                             "launchpad.snooze"
