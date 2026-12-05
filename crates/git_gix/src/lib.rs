@@ -3,15 +3,17 @@
 //! Guarda un `gix::ThreadSafeRepository` y crea una vista local al hilo en
 //! cada llamada, así que se puede compartir entre hilos de fondo.
 
+mod history;
 mod hunks;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_git::{
-    Branch, CommitDetail, CommitInfo, FileChange, FileDiff, FileStatus, GitError, Head, LogQuery,
-    Oid, RefsSnapshot, Remote, RemoteBranch, RepoInfo, RepoReader, Result, Signature, Stash,
-    StatusSummary, Submodule, Tag, Worktree, parse_co_authors, split_message,
+    Blame, Branch, CommitDetail, CommitInfo, FileChange, FileDiff, FileRevision, FileStatus,
+    GitError, Head, LogQuery, Oid, RefsSnapshot, Remote, RemoteBranch, RepoInfo, RepoReader,
+    Result, Signature, Stash, StatusSummary, Submodule, Tag, Worktree, parse_co_authors,
+    split_message,
 };
 use gix::bstr::ByteSlice as _;
 
@@ -311,6 +313,19 @@ impl RepoReader for GixRepo {
             return Ok(None);
         }
         Ok(Some(repo.find_blob(id).map_err(be)?.take_data()))
+    }
+
+    fn file_history(
+        &self,
+        start: Oid,
+        path: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<FileRevision>> {
+        history::file_history(&self.local(), to_gix(start)?, path, cancel)
+    }
+
+    fn blame(&self, commit: Oid, path: &Path) -> Result<Blame> {
+        history::blame(&self.local(), to_gix(commit)?, path)
     }
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary> {

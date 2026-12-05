@@ -251,6 +251,44 @@ fn commit_files_open_a_diff_that_esc_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn history_and_blame_stack_over_the_graph(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("historia");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    let head: freekraken_git::Oid = repo.head().parse().unwrap();
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_file_history(head, "README.md".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let history = ws.read_with(h.cx, |w, _| w.active_history()).unwrap();
+    let count = history.read_with(h.cx, |v, _| v.revisions().map(<[_]>::len));
+    assert_eq!(count, Some(2));
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_blame(head, "README.md".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let blame = ws.read_with(h.cx, |w, _| w.active_blame()).unwrap();
+    assert_eq!(
+        blame.read_with(h.cx, |v, _| v.blame().map(|b| b.lines.len())),
+        Some(3)
+    );
+
+    // Esc cierra el blame y deja el historial; otro Esc vuelve al grafo.
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert!(blame.read_with(h.cx, |v, _| !v.is_open()));
+    assert!(history.read_with(h.cx, |v, _| v.is_open()));
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert!(history.read_with(h.cx, |v, _| !v.is_open()));
+}
+
+#[gpui::test]
 fn tabs_close_cycle_and_restore(cx: &mut TestAppContext) {
     let h = open(cx);
     let a = sample_repo("a");

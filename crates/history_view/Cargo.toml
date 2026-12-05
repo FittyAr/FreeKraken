@@ -1,0 +1,27 @@
+[package]
+name = "freekraken-history-view"
+description = "Historial y blame de archivos en FreeKraken."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+freekraken-diff-view.workspace = true
+freekraken-git.workspace = true
+freekraken-graph-view.workspace = true
+freekraken-i18n.workspace = true
+freekraken-settings.workspace = true
+freekraken-ui.workspace = true
+gpui-kit.workspace = true
+jiff.workspace = true
+
+[dev-dependencies]
+freekraken-git-gix.workspace = true
+freekraken-test-support.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

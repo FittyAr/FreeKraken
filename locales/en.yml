@@ -115,4 +115,18 @@ diff:
   before: "Before"
   after: "After"
   missing: "Does not exist"
+  history: "File history"
+  blame: "Blame: who changed each line"
   renamed_from: "renamed from %{path}"
+
+history:
+  back: "Back (Esc)"
+  title: "History of %{path}"
+  count: "%{count} commits"
+  loading: "Finding the commits that changed the file…"
+  empty: "No commit changed this file."
+  show_commit: "Show in graph"
+
+blame:
+  title: "Blame of %{path}"
+  loading: "Computing blame…"

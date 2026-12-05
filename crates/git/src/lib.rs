@@ -6,11 +6,13 @@
 
 mod diff;
 mod error;
+mod history;
 mod oid;
 mod refs;
 
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
 pub use error::GitError;
+pub use history::{Blame, BlameHunk, FileRevision};
 pub use oid::{Oid, ParseOidError};
 pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
@@ -137,6 +139,18 @@ pub trait RepoReader: Send + Sync {
     fn blob(&self, id: Oid, max_bytes: u64) -> Result<Option<Vec<u8>>>;
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary>;
+
+    /// Commits que cambiaron `path` alcanzables desde `start`, del más nuevo
+    /// al más antiguo, siguiendo los renombres.
+    fn file_history(
+        &self,
+        start: Oid,
+        path: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<FileRevision>>;
+
+    /// Blame de `path` tal como está en `commit`.
+    fn blame(&self, commit: Oid, path: &Path) -> Result<Blame>;
 }
 
 /// Extrae los `Co-authored-by: Nombre <email>` de un mensaje.

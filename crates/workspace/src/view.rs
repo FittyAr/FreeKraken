@@ -197,7 +197,10 @@ impl Workspace {
         if settings.diff != self.settings.diff {
             for tab in &self.tabs {
                 let diff = settings.diff.clone();
-                tab.diff.update(cx, |view, cx| view.set_settings(diff, cx));
+                tab.diff
+                    .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
+                tab.history
+                    .update(cx, |view, cx| view.set_settings(diff, cx));
             }
         }
         self.settings = settings;
@@ -489,11 +492,7 @@ impl Workspace {
             .bg(cx.theme().background)
             .when(pending_consent, |this| this.child(self.render_consent(cx)));
         if let Some(tab) = self.active_tab() {
-            let body = if tab.diff.read(cx).is_open() {
-                tab.diff.clone().into_any_element()
-            } else {
-                tab.graph.clone().into_any_element()
-            };
+            let (body, _) = tab.center(cx);
             return center.child(div().flex_1().min_h_0().child(body));
         }
         center.child(

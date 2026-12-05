@@ -18,6 +18,7 @@ freekraken-git = { path = "crates/git" }
 freekraken-git-gix = { path = "crates/git_gix" }
 freekraken-graph = { path = "crates/graph" }
 freekraken-graph-view = { path = "crates/graph_view" }
+freekraken-history-view = { path = "crates/history_view" }
 freekraken-i18n = { path = "crates/i18n" }
 freekraken-repo-state = { path = "crates/repo_state" }
 freekraken-settings = { path = "crates/settings" }
@@ -30,7 +31,7 @@ freekraken-workspace = { path = "crates/workspace" }
 gpui-kit = "0.12"
 
 # Git y diff
-gix = { version = "0.91", default-features = false, features = ["max-performance", "sha1", "basic", "status", "mailmap"] }
+gix = { version = "0.91", default-features = false, features = ["max-performance", "sha1", "basic", "status", "mailmap", "blame"] }
 imara-diff = "0.2"
 
 # Errores

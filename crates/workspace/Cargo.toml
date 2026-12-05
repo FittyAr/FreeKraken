@@ -13,6 +13,7 @@ freekraken-db.workspace = true
 freekraken-diff-view.workspace = true
 freekraken-git.workspace = true
 freekraken-graph-view.workspace = true
+freekraken-history-view.workspace = true
 freekraken-i18n.workspace = true
 freekraken-repo-state.workspace = true
 freekraken-settings.workspace = true

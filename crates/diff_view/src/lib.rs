@@ -71,6 +71,10 @@ pub enum DiffViewEvent {
     Closed,
     /// El usuario cambió una preferencia desde la barra.
     SettingsChanged(DiffSettings),
+    /// Pidió el historial del archivo hasta `commit`.
+    ShowHistory { commit: Oid, path: PathBuf },
+    /// Pidió el blame del archivo en `commit`.
+    ShowBlame { commit: Oid, path: PathBuf },
 }
 
 enum Content {
@@ -101,6 +105,10 @@ pub struct DiffView {
     settings: DiffSettings,
     focus_handle: FocusHandle,
     load_task: Option<Task<()>>,
+    /// Mostrar el botón de historial (no tiene sentido dentro del historial).
+    history_button: bool,
+    /// Enfocar el diff al abrirlo. Dentro del historial el foco sigue en la lista.
+    autofocus: bool,
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -142,7 +150,23 @@ impl DiffView {
             settings,
             focus_handle: cx.focus_handle(),
             load_task: None,
+            history_button: true,
+            autofocus: true,
         }
+    }
+
+    /// Oculta el botón de historial (la vista ya está dentro del historial).
+    #[must_use]
+    pub fn without_history_button(mut self) -> Self {
+        self.history_button = false;
+        self
+    }
+
+    /// No toma el foco al abrir un archivo.
+    #[must_use]
+    pub fn without_autofocus(mut self) -> Self {
+        self.autofocus = false;
+        self
     }
 
     pub fn is_open(&self) -> bool {
@@ -190,7 +214,9 @@ impl DiffView {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| this.apply(result, window, cx));
         }));
-        window.focus(&self.focus_handle, cx);
+        if self.autofocus {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 
@@ -217,8 +243,10 @@ impl DiffView {
             Ok(loaded) => {
                 self.state
                     .update(cx, |state, cx| state.set_files(loaded.files, cx));
-                let focus = self.state.read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
+                if self.autofocus {
+                    let focus = self.state.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
                 Content::Text(Arc::new(loaded.diff))
             }
             Err(err) => {
@@ -358,6 +386,7 @@ impl DiffView {
     }
 
     /// Navegación entre archivos y opciones de presentación.
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
     fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let position = self.position();
@@ -367,17 +396,20 @@ impl DiffView {
 
         h_flex()
             .gap_2()
-            .when_some(position, |this, (ix, total)| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t_with(
-                            "diff.position",
-                            &[("n", &(ix + 1).to_string()), ("total", &total.to_string())],
-                        )),
-                )
-            })
+            .when_some(
+                position.filter(|(_, total)| *total > 1),
+                |this, (ix, total)| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t_with(
+                                "diff.position",
+                                &[("n", &(ix + 1).to_string()), ("total", &total.to_string())],
+                            )),
+                    )
+                },
+            )
             .child(
                 Button::new("diff-prev")
                     .ghost()
@@ -395,6 +427,42 @@ impl DiffView {
                     .tooltip(t("diff.next_file"))
                     .disabled(at_last)
                     .on_click(cx.listener(|this, _, window, cx| this.step_file(1, window, cx))),
+            )
+            .when(self.history_button, |this| {
+                this.child(
+                    Button::new("diff-history")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::FileClock))
+                        .tooltip(t("diff.history"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(target) = &this.target {
+                                cx.emit(DiffViewEvent::ShowHistory {
+                                    commit: target.commit,
+                                    path: target.path.clone(),
+                                });
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("diff-blame")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ScanText))
+                    .tooltip(t("diff.blame"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let Some(target) = &this.target else { return };
+                        let deleted = this
+                            .file_diff()
+                            .is_some_and(|d| d.status == FileStatus::Deleted);
+                        if !deleted {
+                            cx.emit(DiffViewEvent::ShowBlame {
+                                commit: target.commit,
+                                path: target.path.clone(),
+                            });
+                        }
+                    })),
             )
             .child(
                 ButtonGroup::new("diff-layout")

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use freekraken_git::{FileStatus, Head, LogQuery, Oid, RepoReader as _};
+use freekraken_git::{FileStatus, GitError, Head, LogQuery, Oid, RepoReader as _};
 use freekraken_test_support::TestRepo;
 use pretty_assertions::assert_eq;
 
@@ -381,4 +381,78 @@ fn lists_linked_worktrees() {
     assert!(worktrees[0].is_main);
     assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
     assert_eq!(worktrees[1].branch.as_deref(), Some("dev"));
+}
+
+#[test]
+fn file_history_follows_renames_like_git() {
+    let repo = TestRepo::new();
+    repo.commit("otro.txt", "x\n", "Otro archivo");
+    let body: String = (1..=20).map(|n| format!("línea {n}\n")).collect();
+    repo.commit("viejo.txt", &body, "Crea viejo");
+    repo.commit("viejo.txt", &(body.clone() + "más\n"), "Edita viejo");
+    repo.git(&["mv", "viejo.txt", "nuevo.txt"]);
+    repo.commit_staged("Renombra");
+    repo.commit("otro.txt", "y\n", "No toca el archivo");
+    let head = repo.commit("nuevo.txt", &(body + "más\nfin\n"), "Edita nuevo");
+
+    let history = open(&repo)
+        .file_history(oid(&head), Path::new("nuevo.txt"), &AtomicBool::new(false))
+        .unwrap();
+    let ours: Vec<String> = history.iter().map(|r| r.commit.oid.to_string()).collect();
+    let git: Vec<String> = repo
+        .git(&["log", "--follow", "--format=%H", "--", "nuevo.txt"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(ours, git);
+    let shape: Vec<(&str, FileStatus)> = history
+        .iter()
+        .map(|r| (r.path.to_str().unwrap(), r.status))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("nuevo.txt", FileStatus::Modified),
+            ("nuevo.txt", FileStatus::Renamed),
+            ("viejo.txt", FileStatus::Modified),
+            ("viejo.txt", FileStatus::Added),
+        ]
+    );
+}
+
+#[test]
+fn blame_matches_git_blame() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\ndos\ntres\n", "Base");
+    repo.commit("a.txt", "uno\nDOS\ntres\ncuatro\n", "Cambia");
+    let head = repo.head();
+
+    let blame = open(&repo).blame(oid(&head), Path::new("a.txt")).unwrap();
+    assert_eq!(blame.lines, vec!["uno", "DOS", "tres", "cuatro"]);
+    let ours: Vec<String> = (1..=4)
+        .map(|line| blame.commit_of_line(line).unwrap().oid.to_string())
+        .collect();
+    let git: Vec<String> = repo
+        .git(&["blame", "--porcelain", "a.txt"])
+        .lines()
+        .filter(|l| {
+            l.len() > 40
+                && l.as_bytes()[40] == b' '
+                && l[..40].bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(|l| l[..40].to_owned())
+        .collect();
+    assert_eq!(ours, git);
+    assert_eq!(blame.commits.len(), 2);
+    assert_eq!(blame.commits[0].summary, "Cambia");
+}
+
+#[test]
+fn blame_of_missing_file_is_not_found() {
+    let repo = TestRepo::new();
+    let head = repo.commit("a.txt", "a\n", "Base");
+    let err = open(&repo)
+        .blame(oid(&head), Path::new("no.txt"))
+        .unwrap_err();
+    assert!(matches!(err, GitError::ObjectNotFound(_)));
 }

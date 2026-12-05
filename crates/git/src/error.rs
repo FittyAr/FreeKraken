@@ -15,6 +15,9 @@ pub enum GitError {
     #[error("operación cancelada")]
     Cancelled,
 
+    #[error("el archivo es demasiado grande ({0} bytes)")]
+    TooLarge(u64),
+
     #[error("error de E/S: {0}")]
     Io(#[from] std::io::Error),
 

@@ -59,5 +59,6 @@ pub fn init(cx: &mut App) {
     ]);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);
+    freekraken_history_view::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

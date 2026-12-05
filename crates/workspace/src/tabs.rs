@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use freekraken_db::session::{self, TabToSave};
 use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent};
-use freekraken_git::RepoReader;
+use freekraken_git::{Oid, RepoReader};
 use freekraken_graph_view::GraphView;
+use freekraken_history_view::{BlameView, FileHistoryView, HistoryEvent};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{DetailState, NodeId, RepoEvent, Repository};
 use freekraken_telemetry::{ACTIVITY_TARGET, RepoId, UsageEvent};
 use gpui::{
-    AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Subscription, Window,
+    AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable as _, PathPromptOptions,
+    Subscription, Window,
 };
 
 use crate::Workspace;
@@ -27,12 +29,30 @@ pub(crate) struct RepoTab {
     pub graph: Entity<GraphView>,
     /// Ocupa el centro en lugar del grafo mientras tiene un archivo abierto.
     pub diff: Entity<DiffView>,
+    /// Historial de un archivo; se apila sobre el diff.
+    pub history: Entity<FileHistoryView>,
+    /// Blame de un archivo; se apila sobre todo lo demás.
+    pub blame: Entity<BlameView>,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl RepoTab {
+    /// Vista que ocupa el centro: la más alta de la pila blame › historial ›
+    /// diff › grafo, con su foco.
+    pub fn center(&self, cx: &gpui::App) -> (AnyView, FocusHandle) {
+        if self.blame.read(cx).is_open() {
+            (self.blame.clone().into(), self.blame.focus_handle(cx))
+        } else if self.history.read(cx).is_open() {
+            (self.history.clone().into(), self.history.focus_handle(cx))
+        } else if self.diff.read(cx).is_open() {
+            (self.diff.clone().into(), self.diff.focus_handle(cx))
+        } else {
+            (self.graph.clone().into(), self.graph.focus_handle(cx))
+        }
+    }
+
     pub fn title(&self, cx: &gpui::App) -> String {
         self.alias
             .clone()
@@ -139,7 +159,10 @@ impl Workspace {
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
         let graph = cx.new(|cx| GraphView::new(repo.clone(), row_height, cx));
         let diff_settings = self.settings.diff.clone();
-        let diff = cx.new(|cx| DiffView::new(repo.read(cx).reader().clone(), diff_settings, cx));
+        let reader = repo.read(cx).reader().clone();
+        let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
+        let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
+        let blame = cx.new(|cx| BlameView::new(reader, cx));
         let subscriptions = [
             cx.subscribe(&repo, |this, repo, event, cx| {
                 this.on_repo_event(&repo, *event, cx);
@@ -147,11 +170,19 @@ impl Workspace {
             cx.subscribe_in(&diff, window, |this, _, event, window, cx| {
                 this.on_diff_event(event, window, cx);
             }),
+            cx.subscribe_in(&history, window, |this, _, event, window, cx| {
+                this.on_history_event(event, window, cx);
+            }),
+            cx.subscribe_in(&blame, window, |this, _, event, window, cx| {
+                this.on_history_event(event, window, cx);
+            }),
         ];
         self.tabs.push(RepoTab {
             repo,
             graph,
             diff,
+            history,
+            blame,
             db_id,
             alias,
             _subscriptions: subscriptions,
@@ -216,22 +247,96 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DiffViewEvent::Closed => {
-                if let Some(tab) = self.active_tab() {
-                    let graph = tab.graph.clone();
-                    window.focus(&graph.focus_handle(cx), cx);
-                }
-            }
+            DiffViewEvent::Closed => self.focus_center(window, cx),
             DiffViewEvent::SettingsChanged(diff) => {
                 let diff = diff.clone();
                 for tab in &self.tabs {
                     tab.diff
                         .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
+                    tab.history
+                        .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
                 }
                 self.update_settings(cx, |settings| settings.diff = diff);
             }
+            DiffViewEvent::ShowHistory { commit, path } => {
+                self.open_file_history(*commit, path.clone(), window, cx);
+            }
+            DiffViewEvent::ShowBlame { commit, path } => {
+                self.open_blame(*commit, path.clone(), window, cx);
+            }
         }
         cx.notify();
+    }
+
+    fn on_history_event(
+        &mut self,
+        event: &HistoryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            HistoryEvent::Closed => self.focus_center(window, cx),
+            HistoryEvent::ShowCommit(oid) => {
+                if let Some(tab) = self.active_tab() {
+                    let (history, blame, repo) =
+                        (tab.history.clone(), tab.blame.clone(), tab.repo.clone());
+                    history.update(cx, FileHistoryView::close);
+                    blame.update(cx, BlameView::close);
+                    repo.update(cx, |repo, cx| repo.select(NodeId::Commit(*oid), cx));
+                }
+                self.focus_center(window, cx);
+            }
+            HistoryEvent::Diff(event) => self.on_diff_event(event, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Enfoca la vista que ocupa el centro de la pestaña activa.
+    fn focus_center(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            let (_, focus) = tab.center(cx);
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// Abre el historial de `path` hasta `start` en la pestaña activa.
+    pub fn open_file_history(
+        &mut self,
+        start: Oid,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_tab() {
+            let history = tab.history.clone();
+            history.update(cx, |view, cx| view.open(start, path, window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Abre el blame de `path` en `commit` en la pestaña activa.
+    pub fn open_blame(
+        &mut self,
+        commit: Oid,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_tab() {
+            let blame = tab.blame.clone();
+            blame.update(cx, |view, cx| view.open(commit, path, window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Historial de la pestaña activa (para tests).
+    pub fn active_history(&self) -> Option<Entity<FileHistoryView>> {
+        self.active_tab().map(|tab| tab.history.clone())
+    }
+
+    /// Blame de la pestaña activa (para tests).
+    pub fn active_blame(&self) -> Option<Entity<BlameView>> {
+        self.active_tab().map(|tab| tab.blame.clone())
     }
 
     /// Abre el diff de `path` en el commit seleccionado de la pestaña activa.
@@ -264,12 +369,7 @@ impl Workspace {
             return;
         }
         self.active = Some(ix);
-        let tab = &self.tabs[ix];
-        let focus = if tab.diff.read(cx).is_open() {
-            tab.diff.focus_handle(cx)
-        } else {
-            tab.graph.focus_handle(cx)
-        };
+        let (_, focus) = self.tabs[ix].center(cx);
         window.focus(&focus, cx);
         self.save_session(cx);
         cx.notify();

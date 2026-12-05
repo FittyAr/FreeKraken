@@ -115,4 +115,18 @@ diff:
   before: "Antes"
   after: "Después"
   missing: "No existe"
+  history: "Historial del archivo"
+  blame: "Blame: quién cambió cada línea"
   renamed_from: "renombrado desde %{path}"
+
+history:
+  back: "Volver (Esc)"
+  title: "Historial de %{path}"
+  count: "%{count} commits"
+  loading: "Buscando los commits que cambiaron el archivo…"
+  empty: "Ningún commit cambió este archivo."
+  show_commit: "Ver en el grafo"
+
+blame:
+  title: "Blame de %{path}"
+  loading: "Calculando el blame…"
