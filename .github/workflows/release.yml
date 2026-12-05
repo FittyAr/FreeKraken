@@ -189,8 +189,13 @@ jobs:
         with:
           name: release
           path: release
+      # Bibliotecas que un escritorio Linux ya trae y el runner no (la app
+      # las enlaza aunque solo se pida --version).
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign \
+            libxkbcommon-x11-0 libxcb1 libx11-xcb1 libwayland-client0 libfontconfig1 libvulkan1
       - if: runner.os == 'macOS'
         run: brew install minisign
       - name: Instalar con install.sh
