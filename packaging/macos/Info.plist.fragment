@@ -1,0 +1,13 @@
+<!-- Fragmento para el Info.plist del paquete de macOS: registra los
+     enlaces freekraken:// (abrir, clonar y traer al frente). -->
+<key>CFBundleURLTypes</key>
+<array>
+  <dict>
+    <key>CFBundleURLName</key>
+    <string>dev.freekraken.FreeKraken</string>
+    <key>CFBundleURLSchemes</key>
+    <array>
+      <string>freekraken</string>
+    </array>
+  </dict>
+</array>

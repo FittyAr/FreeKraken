@@ -37,6 +37,11 @@ pub(crate) struct RepoTab {
     pub blame: Entity<BlameView>,
     /// Herramienta de conflictos; se apila sobre el diff.
     pub conflict: Entity<ConflictView>,
+    /// Editor integrado; se apila sobre los conflictos y el diff.
+    pub editor: Entity<freekraken_editor_view::FileEditor>,
+    /// Terminal integrada (se crea al abrirla por primera vez).
+    pub terminal: Option<Entity<freekraken_terminal_view::TerminalView>>,
+    pub terminal_subscription: Option<Subscription>,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
     /// Mensaje y opciones del próximo commit.
@@ -46,12 +51,14 @@ pub(crate) struct RepoTab {
 
 impl RepoTab {
     /// Vista que ocupa el centro: la más alta de la pila blame › historial ›
-    /// diff › grafo, con su foco.
+    /// editor › conflictos › diff › grafo, con su foco.
     pub fn center(&self, cx: &gpui::App) -> (AnyView, FocusHandle) {
         if self.blame.read(cx).is_open() {
             (self.blame.clone().into(), self.blame.focus_handle(cx))
         } else if self.history.read(cx).is_open() {
             (self.history.clone().into(), self.history.focus_handle(cx))
+        } else if self.editor.read(cx).is_open() {
+            (self.editor.clone().into(), self.editor.focus_handle(cx))
         } else if self.conflict.read(cx).is_open() {
             (self.conflict.clone().into(), self.conflict.focus_handle(cx))
         } else if self.diff.read(cx).is_open() {
@@ -204,7 +211,11 @@ impl Workspace {
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
         let blame = cx.new(|cx| BlameView::new(reader, cx));
         let conflict = cx.new(ConflictView::new);
+        let editor = cx.new(freekraken_editor_view::FileEditor::new);
         let mut subscriptions = vec![
+            cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+                this.on_editor_event(event, window, cx);
+            }),
             cx.subscribe_in(&conflict, window, |this, _, event, window, cx| {
                 this.on_conflict_event(event, window, cx);
             }),
@@ -259,6 +270,9 @@ impl Workspace {
             history,
             blame,
             conflict,
+            editor,
+            terminal: None,
+            terminal_subscription: None,
             db_id,
             alias,
             commit,
@@ -541,8 +555,13 @@ impl Workspace {
         self.hosting.launchpad.open = false;
         let repo = self.tabs[ix].repo.clone();
         self.sync_hosting(&repo, false, cx);
-        let (_, focus) = self.tabs[ix].center(cx);
-        window.focus(&focus, cx);
+        if self.terminal_open {
+            // La terminal de esta pestaña (se crea si aún no tiene).
+            self.ensure_terminal(window, cx);
+        } else {
+            let (_, focus) = self.tabs[ix].center(cx);
+            window.focus(&focus, cx);
+        }
         self.save_session(cx);
         cx.notify();
     }

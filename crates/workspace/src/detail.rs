@@ -17,7 +17,7 @@ use freekraken_repo_state::{
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::ContextMenuExt as _;
-use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement,
@@ -124,6 +124,22 @@ impl Workspace {
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
                             }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("ai-explain")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(if self.is_ai_busy() {
+                                IconName::LoaderCircle
+                            } else {
+                                IconName::Sparkles
+                            }))
+                            .label(t("ai.explain"))
+                            .disabled(self.is_ai_busy())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.explain_selected_commit(window, cx);
+                            })),
                     ),
             )
             .child(parents)
@@ -332,7 +348,7 @@ impl Workspace {
                         .context_menu(move |popup, _, cx| {
                             let entries = menu_view
                                 .read(cx)
-                                .commit_file_entries(commit, base, &menu_path);
+                                .commit_file_entries(commit, base, &menu_path, cx);
                             crate::ref_menu::fill_menu(&menu_view, entries, popup)
                         })
                 })),

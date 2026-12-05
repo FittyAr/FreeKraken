@@ -6,6 +6,7 @@ expression: "toml::to_string(&Settings::default()).unwrap()"
 restore_tabs = true
 auto_fetch_minutes = 5
 initial_graph_commits = 2000
+onboarded = false
 
 [appearance]
 theme = "dark"
@@ -34,6 +35,20 @@ sign_off = false
 
 [hosting]
 refresh_minutes = 5
+
+[tools]
+
+[terminal]
+font_size = 13.0
+scrollback = 10000
+
+[updates]
+check = true
+
+[ai]
+enabled = false
+provider = "anthropic"
+acknowledged = false
 
 [privacy]
 remote_avatars = false

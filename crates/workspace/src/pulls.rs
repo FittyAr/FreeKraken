@@ -20,7 +20,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, WeakEntity, Window, div, px,
 };
 
 use crate::Workspace;
@@ -456,8 +456,20 @@ impl Workspace {
             })
             .unwrap_or_else(|| branch.to_owned());
         let template = pull_template(state.path()).unwrap_or_default();
-        let form =
-            cx.new(|cx| PullForm::new(branch.to_owned(), &target, &title, &template, window, cx));
+        let workspace = cx.entity().downgrade();
+        let remote = hosting.remote.clone();
+        let form = cx.new(|cx| {
+            PullForm::new(
+                workspace,
+                remote,
+                branch.to_owned(),
+                &target,
+                &title,
+                &template,
+                window,
+                cx,
+            )
+        });
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let create = {
@@ -925,6 +937,8 @@ pub(crate) fn check_badge(status: CheckStatus, cx: &App) -> impl IntoElement {
 
 /// Formulario para crear un PR.
 pub(crate) struct PullForm {
+    workspace: WeakEntity<Workspace>,
+    remote: String,
     branch: String,
     title: Entity<InputState>,
     body: Entity<TextareaState>,
@@ -935,7 +949,10 @@ pub(crate) struct PullForm {
 }
 
 impl PullForm {
+    #[allow(clippy::too_many_arguments, reason = "valores iniciales de cada campo")]
     fn new(
+        workspace: WeakEntity<Workspace>,
+        remote: String,
         branch: String,
         target: &str,
         title: &str,
@@ -963,9 +980,41 @@ impl PullForm {
             reviewers: input("pulls.reviewers", "", window, cx),
             labels: input("pulls.labels", "", window, cx),
             body,
+            workspace,
+            remote,
             branch,
             draft: false,
         }
+    }
+
+    /// Rellena título y descripción con lo que generó la IA.
+    pub(crate) fn set_generated(
+        &mut self,
+        title: &str,
+        body: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, body) = (title.to_owned(), body.to_owned());
+        if !title.is_empty() {
+            self.title
+                .update(cx, |input, cx| input.set_value(title, window, cx));
+        }
+        self.body
+            .update(cx, |input, cx| input.set_value(body, window, cx));
+        cx.notify();
+    }
+
+    fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = crate::ai::AiAction::PullDescription {
+            form: cx.entity().downgrade(),
+            branch: self.branch.clone(),
+            target: self.target.read(cx).value().trim().to_owned(),
+            remote: self.remote.clone(),
+        };
+        let _ = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.run_ai(action, window, cx));
     }
 
     pub(crate) fn build(&self, cx: &App) -> NewPullRequest {
@@ -1001,7 +1050,28 @@ impl Render for PullForm {
             .child(Input::new(&self.title))
             .child(label("pulls.target"))
             .child(Input::new(&self.target))
-            .child(label("pulls.body"))
+            .child(
+                h_flex()
+                    .child(label("pulls.body"))
+                    .child(div().flex_1())
+                    .child({
+                        let busy = self
+                            .workspace
+                            .upgrade()
+                            .is_some_and(|w| w.read(cx).is_ai_busy());
+                        Button::new("pull-ai")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(if busy {
+                                IconName::LoaderCircle
+                            } else {
+                                IconName::Sparkles
+                            }))
+                            .label(t("ai.generate"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)))
+                    }),
+            )
             .child(Textarea::new(&self.body))
             .child(
                 h_flex()

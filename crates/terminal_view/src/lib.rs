@@ -1,0 +1,544 @@
+//! Terminal integrada: un shell sobre un PTY en la carpeta del repo, con la
+//! rejilla VT de `alacritty_terminal` pintada en GPUI.
+
+extern crate gpui_kit as gpui;
+
+mod colors;
+mod keys;
+
+pub use keys::{paste_bytes, to_bytes};
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::tty;
+use freekraken_i18n::{t, t_with};
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui::component::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    ScrollDelta, ScrollEvent, StrikethroughStyle, Styled as _, StyledText, Task, UnderlineStyle,
+    WeakEntity, Window, canvas, div, font, px,
+};
+
+/// Contexto de teclado de la terminal.
+pub const CONTEXT: &str = "Terminal";
+
+/// Lo que la terminal avisa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalEvent {
+    TitleChanged(String),
+    /// El shell terminó.
+    Exited,
+}
+
+/// Opciones para lanzar el shell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalOptions {
+    pub cwd: PathBuf,
+    /// Programa del shell; sin valor, el del sistema.
+    pub shell: Option<String>,
+    pub font_size: f32,
+    pub scrollback: usize,
+}
+
+/// Puente de los eventos del hilo del PTY al hilo de la interfaz.
+#[derive(Clone)]
+struct Listener(UnboundedSender<TermEvent>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: TermEvent) {
+        let _ = self.0.unbounded_send(event);
+    }
+}
+
+/// Tamaño de la rejilla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GridSize {
+    columns: usize,
+    lines: usize,
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+/// El shell en marcha.
+struct Session {
+    term: Arc<FairMutex<Term<Listener>>>,
+    sender: EventLoopSender,
+    _events: Task<()>,
+}
+
+/// Una terminal con su shell.
+pub struct TerminalView {
+    session: Option<Session>,
+    /// No se pudo lanzar el shell.
+    error: Option<String>,
+    size: GridSize,
+    font_size: f32,
+    title: String,
+    exited: bool,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Shell por defecto del sistema.
+fn default_shell() -> Option<tty::Shell> {
+    if cfg!(windows) {
+        let program = ["pwsh.exe", "powershell.exe"]
+            .into_iter()
+            .find(|p| which_exists(p))
+            .unwrap_or("cmd.exe");
+        return Some(tty::Shell::new(program.to_owned(), Vec::new()));
+    }
+    // En Unix, `None` usa `$SHELL` o el del usuario.
+    None
+}
+
+fn which_exists(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
+/// Una línea de la terminal: texto y estilos por rango de bytes.
+type Row = (String, Vec<(Range<usize>, HighlightStyle)>);
+
+impl TerminalView {
+    /// Lanza el shell. Si no se pudo crear el PTY, la vista lo muestra y
+    /// [`Self::error`] lo devuelve.
+    pub fn new(options: &TerminalOptions, cx: &mut Context<Self>) -> Self {
+        let size = GridSize {
+            columns: 100,
+            lines: 24,
+        };
+        let (session, error) = match Self::spawn(options, size, cx) {
+            Ok(session) => (Some(session), None),
+            Err(err) => (None, Some(err.to_string())),
+        };
+        Self {
+            exited: session.is_none(),
+            session,
+            error,
+            size,
+            font_size: options.font_size,
+            title: String::new(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn spawn(
+        options: &TerminalOptions,
+        size: GridSize,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<Session> {
+        let (events_tx, mut events_rx) = unbounded();
+        let listener = Listener(events_tx);
+        let config = Config {
+            scrolling_history: options.scrollback,
+            ..Config::default()
+        };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        let shell = match &options.shell {
+            Some(line) => {
+                let mut words = line.split_whitespace().map(str::to_owned);
+                words
+                    .next()
+                    .map(|program| tty::Shell::new(program, words.collect()))
+            }
+            None => default_shell(),
+        };
+        let pty_options = tty::Options {
+            shell,
+            working_directory: Some(options.cwd.clone()),
+            drain_on_exit: false,
+            env: HashMap::from([
+                ("TERM".to_owned(), "xterm-256color".to_owned()),
+                ("COLORTERM".to_owned(), "truecolor".to_owned()),
+                ("TERM_PROGRAM".to_owned(), "FreeKraken".to_owned()),
+            ]),
+            #[cfg(windows)]
+            escape_args: true,
+        };
+        let pty = tty::new(&pty_options, window_size(size, options.font_size), 0)?;
+        let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+        let sender = event_loop.channel();
+        event_loop.spawn();
+
+        let events = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            while let Some(event) = events_rx.next().await {
+                let alive = this.update(cx, |this, cx| this.on_term_event(event, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Session {
+            term,
+            sender,
+            _events: events,
+        })
+    }
+
+    /// Por qué no arrancó el shell.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.exited
+    }
+
+    /// Escribe bytes en el shell, como si se teclearan.
+    pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        if let Some(session) = &self.session {
+            let _ = session.sender.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    fn with_term<R>(&self, f: impl FnOnce(&mut Term<Listener>) -> R) -> Option<R> {
+        self.session.as_ref().map(|s| f(&mut s.term.lock()))
+    }
+
+    /// Pega texto (respetando el modo de pegado entre corchetes).
+    pub fn paste(&self, text: &str) {
+        let bracketed = self
+            .with_term(|t| t.mode().contains(TermMode::BRACKETED_PASTE))
+            .unwrap_or(false);
+        self.write(paste_bytes(text, bracketed));
+    }
+
+    fn on_term_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
+        match event {
+            TermEvent::Wakeup | TermEvent::MouseCursorDirty | TermEvent::CursorBlinkingChange => {
+                cx.notify();
+            }
+            TermEvent::Title(title) => {
+                self.title.clone_from(&title);
+                cx.emit(TerminalEvent::TitleChanged(title));
+            }
+            TermEvent::ResetTitle => {
+                self.title.clear();
+                cx.emit(TerminalEvent::TitleChanged(String::new()));
+            }
+            TermEvent::PtyWrite(text) => self.write(text.into_bytes()),
+            TermEvent::ClipboardStore(_, text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            TermEvent::ClipboardLoad(_, format) => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                self.write(format(&text).into_bytes());
+            }
+            TermEvent::ColorRequest(..) | TermEvent::Bell => {}
+            TermEvent::TextAreaSizeRequest(format) => {
+                let size = window_size(self.size, self.font_size);
+                self.write(format(size).into_bytes());
+            }
+            TermEvent::Exit | TermEvent::ChildExit(_) => {
+                self.exited = true;
+                cx.emit(TerminalEvent::Exited);
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_size(&mut self, size: GridSize, cx: &mut Context<Self>) {
+        if size == self.size || size.columns < 2 || size.lines < 1 {
+            return;
+        }
+        self.size = size;
+        if let Some(session) = &self.session {
+            session.term.lock().resize(size);
+            let _ = session
+                .sender
+                .send(Msg::Resize(window_size(size, self.font_size)));
+        }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let m = &keystroke.modifiers;
+        // Copiar y pegar con Ctrl+Mayús (⌘ en macOS).
+        let paste = (m.control && m.shift || m.platform) && keystroke.key == "v";
+        if paste {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.paste(&text);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if m.shift && matches!(keystroke.key.as_str(), "pageup" | "pagedown") {
+            let lines = i32::try_from(self.size.lines).unwrap_or(24);
+            let delta = if keystroke.key == "pageup" {
+                lines
+            } else {
+                -lines
+            };
+            self.with_term(|t| t.scroll_display(Scroll::Delta(delta)));
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let app_cursor = self
+            .with_term(|t| t.mode().contains(TermMode::APP_CURSOR))
+            .unwrap_or(false);
+        if let Some(bytes) = to_bytes(keystroke, app_cursor) {
+            // Al teclear se vuelve al final del historial.
+            self.with_term(|t| t.scroll_display(Scroll::Bottom));
+            self.write(bytes);
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let line_height = line_height(self.font_size);
+        let lines = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y.round(),
+            ScrollDelta::Pixels(delta) => (f32::from(delta.y) / line_height).round(),
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "unas pocas líneas por evento"
+        )]
+        let lines = lines as i32;
+        if lines != 0 {
+            self.with_term(|t| t.scroll_display(Scroll::Delta(lines)));
+            cx.notify();
+        }
+    }
+
+    /// Líneas visibles con su texto y estilos.
+    fn rows(&self, focused: bool, base: colors::Base) -> Vec<Row> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let term = session.term.lock();
+        let content = term.renderable_content();
+        let offset = i32::try_from(content.display_offset).unwrap_or(0);
+        let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && offset == 0;
+        let cursor = content.cursor.point;
+        let mut rows: Vec<Row> = vec![(String::new(), Vec::new()); self.size.lines];
+        for indexed in content.display_iter {
+            let cell = &indexed.cell;
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            let Ok(row) = usize::try_from(indexed.point.line.0 + offset) else {
+                continue;
+            };
+            let Some((text, styles)) = rows.get_mut(row) else {
+                continue;
+            };
+            let mut fg = colors::resolve(cell.fg, content.colors, base);
+            let mut bg = colors::resolve(cell.bg, content.colors, base);
+            if cell.flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if cell.flags.contains(Flags::DIM) {
+                fg = fg.opacity(0.7);
+            }
+            if cell.flags.contains(Flags::HIDDEN) {
+                fg = bg;
+            }
+            let is_cursor = show_cursor && indexed.point == cursor;
+            if is_cursor && focused {
+                std::mem::swap(&mut fg, &mut bg);
+                bg = base.cursor;
+            }
+            let style = HighlightStyle {
+                color: Some(fg),
+                background_color: (bg != base.background || is_cursor).then_some(bg),
+                font_weight: cell.flags.contains(Flags::BOLD).then_some(FontWeight::BOLD),
+                font_style: cell
+                    .flags
+                    .contains(Flags::ITALIC)
+                    .then_some(FontStyle::Italic),
+                underline: (cell.flags.intersects(Flags::ALL_UNDERLINES)
+                    || (is_cursor && !focused))
+                    .then(|| UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(fg),
+                        wavy: cell.flags.contains(Flags::UNDERCURL),
+                    }),
+                strikethrough: cell
+                    .flags
+                    .contains(Flags::STRIKEOUT)
+                    .then(|| StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(fg),
+                    }),
+                ..HighlightStyle::default()
+            };
+            let start = text.len();
+            text.push(if cell.c == '\0' || cell.c == '\t' {
+                ' '
+            } else {
+                cell.c
+            });
+            if let Some(extra) = cell.zerowidth() {
+                text.extend(extra.iter());
+            }
+            let end = text.len();
+            match styles.last_mut() {
+                Some((range, last)) if *last == style && range.end == start => range.end = end,
+                _ => styles.push((start..end, style)),
+            }
+        }
+        rows
+    }
+}
+
+fn line_height(font_size: f32) -> f32 {
+    (font_size * 1.35).round()
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "medidas de celda pequeñas y positivas"
+)]
+fn window_size(size: GridSize, font_size: f32) -> WindowSize {
+    WindowSize {
+        num_lines: u16::try_from(size.lines).unwrap_or(u16::MAX),
+        num_cols: u16::try_from(size.columns).unwrap_or(u16::MAX),
+        cell_width: (font_size * 0.6).round() as u16,
+        cell_height: line_height(font_size) as u16,
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let family = theme.mono_font_family.clone();
+        let font_size = px(self.font_size);
+        let font_id = window.text_system().resolve_font(&font(family.clone()));
+        let cell_width = window
+            .text_system()
+            .advance(font_id, font_size, 'm')
+            .map_or(self.font_size * 0.6, |s| f32::from(s.width));
+        let line_height = line_height(self.font_size);
+        let focused = self.focus.is_focused(window);
+        let base = colors::Base {
+            foreground: theme.foreground,
+            background: theme.background,
+            cursor: theme.primary,
+            dark: theme.is_dark(),
+        };
+        let rows = self.rows(focused, base);
+        let view = cx.entity().downgrade();
+        let padding = 6.0;
+        // Mide el espacio disponible y ajusta la rejilla a él.
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width) - padding * 2.0;
+                let height = f32::from(bounds.size.height) - padding * 2.0;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "cociente positivo y acotado"
+                )]
+                let size = GridSize {
+                    columns: (width / cell_width).floor().max(2.0) as usize,
+                    lines: (height / line_height).floor().max(1.0) as usize,
+                };
+                let _ = view.update(cx, |this, cx| this.set_size(size, cx));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let exited = self.exited;
+        let error = self.error.clone();
+        div()
+            .id("terminal")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                }),
+            )
+            .relative()
+            .size_full()
+            .p(px(padding))
+            .overflow_hidden()
+            .bg(theme.background)
+            .font_family(family)
+            .text_size(font_size)
+            .line_height(px(line_height))
+            .text_color(theme.foreground)
+            .child(measure)
+            .children(rows.into_iter().map(move |(text, styles)| {
+                div()
+                    .h(px(line_height))
+                    .whitespace_nowrap()
+                    .child(StyledText::new(text).with_highlights(styles))
+            }))
+            .when(exited, |this| {
+                let text = match &error {
+                    Some(err) => t_with("terminal.failed", &[("error", err)]),
+                    None => t("terminal.exited"),
+                };
+                this.child(div().text_color(theme.muted_foreground).child(text))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_size_matches_the_grid() {
+        let size = window_size(
+            GridSize {
+                columns: 80,
+                lines: 24,
+            },
+            13.0,
+        );
+        assert_eq!((size.num_cols, size.num_lines), (80, 24));
+        assert_eq!(size.cell_height, 18);
+    }
+}

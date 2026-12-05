@@ -796,3 +796,47 @@ fn launchpad_toggles_and_accounts_load_from_the_database(cx: &mut TestAppContext
         vec![("github".to_owned(), "ana".to_owned())]
     );
 }
+
+#[gpui::test]
+fn files_open_in_the_integrated_editor(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("editor");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.edit_file(std::path::Path::new("README.md"), window, cx);
+    });
+    h.cx.run_until_parked();
+    let editor = ws.read_with(h.cx, |w, _| w.active_editor()).unwrap();
+    assert!(editor.read_with(h.cx, |e, _| e.is_open()));
+    let opened = editor.read_with(h.cx, |e, _| e.path().map(std::path::Path::to_path_buf));
+    assert_eq!(opened, Some(canonical(&repo).join("README.md")));
+    assert!(!editor.read_with(h.cx, freekraken_editor_view::FileEditor::is_dirty));
+
+    h.cx.dispatch_action(freekraken_editor_view::CloseEditor);
+    h.cx.run_until_parked();
+    assert!(!editor.read_with(h.cx, |e, _| e.is_open()));
+}
+
+#[gpui::test]
+fn ai_actions_wait_for_consent(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("ia");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    // Sin aceptar el aviso no se envía nada ni se cambian las preferencias.
+    h.cx.dispatch_action(freekraken_workspace::actions::GenerateCommitMessage);
+    h.cx.run_until_parked();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_ai_busy()));
+    assert!(!saved_settings(&h.services).ai.enabled);
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::commit_message),
+        Some(String::new())
+    );
+}

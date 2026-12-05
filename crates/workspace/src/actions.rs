@@ -48,6 +48,17 @@ actions!(
         CreatePullRequest,
         PublishRepository,
         ForkRepository,
+        ToggleTerminal,
+        OpenInEditor,
+        OpenInTerminal,
+        RevealRepository,
+        RunMaintenance,
+        ChooseTheme,
+        ShowWelcome,
+        OpenTutorial,
+        GenerateCommitMessage,
+        ExplainCommit,
+        SetAiKey,
     ]
 );
 
@@ -83,6 +94,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
         KeyBinding::new(primary!("shift-p"), ToggleCommandPalette, ctx),
         KeyBinding::new(primary!("p"), QuickOpen, ctx),
+        KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
+        KeyBinding::new(
+            "ctrl-`",
+            ToggleTerminal,
+            Some(freekraken_terminal_view::CONTEXT),
+        ),
         KeyBinding::new(
             primary!("enter"),
             CommitChanges,
@@ -97,6 +114,7 @@ pub fn init(cx: &mut App) {
     ]);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);
+    freekraken_editor_view::init(cx);
     freekraken_history_view::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

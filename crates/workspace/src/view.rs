@@ -40,6 +40,10 @@ const ZOOM_STEP: f32 = 0.1;
 const ACTIVITY_LIMIT: i64 = 200;
 
 /// Vista raíz de la ventana principal.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "estado independiente de cada panel"
+)]
 pub struct Workspace {
     pub(crate) services: Services,
     pub(crate) settings: Settings,
@@ -71,6 +75,10 @@ pub struct Workspace {
     pub(crate) cloning: Option<crate::repo_tools::CloneJob>,
     /// Cuentas, PRs, issues y Launchpad.
     pub(crate) hosting: crate::hosting::HostingState,
+    /// Terminal integrada visible bajo el área central.
+    pub(crate) terminal_open: bool,
+    /// Hay una petición de IA en curso.
+    pub(crate) ai_busy: bool,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -125,6 +133,8 @@ impl Workspace {
             background_ops: HashSet::new(),
             cloning: None,
             hosting: crate::hosting::HostingState::default(),
+            terminal_open: false,
+            ai_busy: false,
             left_open: true,
             right_open: true,
             activity_open: false,
@@ -233,8 +243,15 @@ impl Workspace {
         if settings == self.settings {
             return;
         }
-        if settings.appearance.theme != self.settings.appearance.theme {
-            freekraken_ui::apply_theme(settings.appearance.theme, None, cx);
+        if settings.appearance.theme != self.settings.appearance.theme
+            || settings.appearance.custom_theme != self.settings.appearance.custom_theme
+        {
+            freekraken_ui::apply_appearance(
+                settings.appearance.theme,
+                settings.appearance.custom_theme.as_deref(),
+                None,
+                cx,
+            );
         }
         if settings.general.locale != self.settings.general.locale {
             freekraken_i18n::init(settings.general.locale.as_deref());
@@ -358,7 +375,10 @@ impl Workspace {
 
     fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
         let choice = freekraken_ui::toggle_theme(Some(window), cx);
-        self.update_settings(cx, |s| s.appearance.theme = choice);
+        self.update_settings(cx, |s| {
+            s.appearance.theme = choice;
+            s.appearance.custom_theme = None;
+        });
     }
 
     fn on_fullscreen(&mut self, _: &ToggleFullscreen, window: &mut Window, _: &mut Context<Self>) {
@@ -640,8 +660,10 @@ impl Workspace {
                     .small()
                     .icon(Icon::new(IconName::SquareTerminal))
                     .label(t("toolbar.terminal"))
-                    .disabled(true)
-                    .tooltip(t("toolbar.coming_soon")),
+                    .disabled(!has_repo)
+                    .selected(self.terminal_open)
+                    .tooltip(t("toolbar.terminal_tip"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -686,9 +708,20 @@ impl Workspace {
         match self.active_tab() {
             Some(tab) if !self.home.open => {
                 let (body, _) = tab.center(cx);
+                let terminal = tab.terminal.clone().filter(|_| self.terminal_open);
                 center
                     .children(self.render_in_progress(cx))
                     .child(div().flex_1().min_h_0().child(body))
+                    .when_some(terminal, |this, terminal| {
+                        this.child(
+                            div()
+                                .h(px(280.))
+                                .flex_shrink_0()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(terminal),
+                        )
+                    })
             }
             _ => center.child(div().flex_1().min_h_0().child(self.render_home(cx))),
         }
@@ -918,6 +951,33 @@ fn tab_menu(
                     cx.reveal_path(&reveal_path);
                 }),
             )
+            .item({
+                let (view, path) = (view.clone(), path.clone());
+                PopupMenuItem::new(t("tabs.menu.open_editor")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.open_in_editor(Some(path.clone()), window, cx);
+                    });
+                })
+            })
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.open_terminal")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.open_in_terminal(window, cx);
+                    });
+                })
+            })
+            .separator()
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.maintenance")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.run_maintenance(cx);
+                    });
+                })
+            })
     }
 }
 
@@ -1058,6 +1118,48 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::actions::ForkRepository, window, cx| {
                     this.fork_repository(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleTerminal, window, cx| {
+                    this.toggle_terminal(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenInEditor, window, cx| {
+                    this.open_in_editor(None, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenInTerminal, window, cx| {
+                    this.open_in_terminal(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::RevealRepository, _, cx| {
+                    if let Some(tab) = this.active_tab() {
+                        cx.reveal_path(tab.repo.read(cx).path());
+                    }
+                }),
+            )
+            .on_action(cx.listener(
+                |this, _: &crate::actions::GenerateCommitMessage, window, cx| {
+                    this.generate_commit_message(window, cx);
+                },
+            ))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ExplainCommit, window, cx| {
+                    this.explain_selected_commit(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SetAiKey, window, cx| {
+                    this.open_ai_key(None, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::RunMaintenance, _, cx| {
+                    this.run_maintenance(cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {

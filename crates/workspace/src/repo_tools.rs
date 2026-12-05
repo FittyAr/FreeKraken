@@ -232,10 +232,24 @@ impl Workspace {
 
     /// Diálogo para clonar un repo.
     pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_clone_dialog_with(None, window, cx);
+    }
+
+    /// Diálogo de clonado con la URL ya escrita (enlaces `freekraken://`).
+    pub fn open_clone_dialog_with(
+        &mut self,
+        url: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
         let form = cx.new(|cx| CloneForm::new(window, cx));
+        if let Some(url) = url {
+            let input = form.read(cx).url.clone();
+            input.update(cx, |input, cx| input.set_value(url, window, cx));
+        }
         let url_changed = cx.subscribe(&form.read(cx).url.clone(), {
             let form = form.clone();
             move |_, _, _: &gpui::component::input::InputEvent, cx| {
@@ -467,7 +481,11 @@ impl Workspace {
         commit: Oid,
         base: Option<Oid>,
         path: &Path,
+        cx: &gpui::App,
     ) -> Vec<Option<(String, MenuAction)>> {
+        let root = self
+            .active_tab()
+            .map(|tab| tab.repo.read(cx).path().to_path_buf());
         let restore = {
             let path = path.to_path_buf();
             Rc::new(
@@ -496,12 +514,30 @@ impl Workspace {
                 },
             ) as MenuAction
         };
-        vec![
+        let mut entries = vec![
             Some((t("menu.restore_file"), restore)),
             Some((t("menu.external_diff"), external)),
             None,
             Some((t("menu.copy_path"), copy)),
-        ]
+        ];
+        if let Some(root) = &root
+            && root.join(path).is_file()
+        {
+            let edit = {
+                let path = path.to_path_buf();
+                Rc::new(
+                    move |this: &mut Workspace,
+                          window: &mut Window,
+                          cx: &mut Context<Workspace>| {
+                        this.edit_file(&path, window, cx);
+                    },
+                ) as MenuAction
+            };
+            entries.push(None);
+            entries.push(Some((t("editor.edit_file"), edit)));
+            entries.extend(Workspace::open_with_entries(&root.join(path)));
+        }
+        entries
     }
 
     /// Abre la herramienta de diff externa.

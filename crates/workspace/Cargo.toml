@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+freekraken-ai.workspace = true
 anyhow.workspace = true
 freekraken-askpass.workspace = true
 freekraken-db.workspace = true
@@ -15,6 +16,9 @@ freekraken-fuzzy.workspace = true
 freekraken-diff-view.workspace = true
 freekraken-git-cli.workspace = true
 freekraken-hosting.workspace = true
+freekraken-launcher.workspace = true
+freekraken-editor-view.workspace = true
+freekraken-terminal-view.workspace = true
 directories.workspace = true
 freekraken-git.workspace = true
 freekraken-graph-view.workspace = true

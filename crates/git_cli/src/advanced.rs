@@ -494,6 +494,16 @@ impl GitCli {
         self.run_with_progress(&["lfs", "pull"], cancel, on_progress)
     }
 
+    /// Mantenimiento del repo (`git maintenance run`): gc, commit-graph y
+    /// lo que tenga configurado.
+    pub fn maintenance(
+        &self,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(&["maintenance", "run"], cancel, on_progress)
+    }
+
     // ── Remotos ────────────────────────────────────────────────────────────
 
     /// Añade el remoto `name` con `url`.

@@ -1,0 +1,13 @@
+//! Lo que sale de la app: abrir un repo en un editor o una terminal externa,
+//! mostrarlo en el gestor de archivos, los enlaces `freekraken://` y la
+//! instancia única (una segunda ejecución pasa sus argumentos a la primera).
+//!
+//! Sin GPUI: se prueba sin interfaz.
+
+mod apps;
+mod instance;
+mod link;
+
+pub use apps::{AppKind, ExternalApp, custom_app, detect, open_default, reveal};
+pub use instance::{Instance, acquire, socket_name};
+pub use link::{Request, parse_args, parse_link};

@@ -17,6 +17,10 @@ pub struct Settings {
     pub diff: DiffSettings,
     pub git: GitSettings,
     pub hosting: HostingSettings,
+    pub tools: Tools,
+    pub terminal: TerminalSettings,
+    pub updates: Updates,
+    pub ai: AiSettings,
     pub privacy: Privacy,
     pub logging: Logging,
 }
@@ -34,6 +38,8 @@ pub struct General {
     pub auto_fetch_minutes: u32,
     /// Commits que se cargan al abrir el grafo (mínimo 500).
     pub initial_graph_commits: u32,
+    /// Ya se mostró la bienvenida.
+    pub onboarded: bool,
 }
 
 impl Default for General {
@@ -43,6 +49,7 @@ impl Default for General {
             restore_tabs: true,
             auto_fetch_minutes: 5,
             initial_graph_commits: 2_000,
+            onboarded: false,
         }
     }
 }
@@ -58,6 +65,10 @@ pub struct Appearance {
     pub absolute_dates: bool,
     /// Zoom de la interfaz, de 0.8 a 3.0.
     pub zoom: f32,
+    /// Tema por nombre (los incluidos de alto contraste o uno propio de la
+    /// carpeta `themes`). Sin valor, el claro u oscuro de `theme`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_theme: Option<String>,
 }
 
 impl Default for Appearance {
@@ -68,6 +79,7 @@ impl Default for Appearance {
             density: Density::Normal,
             absolute_dates: false,
             zoom: 1.0,
+            custom_theme: None,
         }
     }
 }
@@ -239,6 +251,95 @@ impl Default for HostingSettings {
             gitlab_client_id: None,
         }
     }
+}
+
+/// Apps externas.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tools {
+    /// Editor externo: el id de uno detectado (`code`, `subl`…) o una línea
+    /// de comando con `{path}`. Sin valor, el primero que se encuentre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// Terminal externa: id detectado (`kitty`, `wt`…) o línea de comando.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+}
+
+/// Terminal integrada.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalSettings {
+    /// Shell que se lanza. Sin valor, `$SHELL` (o PowerShell en Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// Tamaño de letra en puntos.
+    pub font_size: f32,
+    /// Líneas que se guardan al desplazar hacia arriba.
+    pub scrollback: u32,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            shell: None,
+            font_size: 13.0,
+            scrollback: 10_000,
+        }
+    }
+}
+
+/// Actualizaciones automáticas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    /// Buscar versiones nuevas al arrancar (solo en instalaciones con
+    /// instalador; no envía datos de uso).
+    pub check: bool,
+    /// Dónde están los paquetes. Sin valor, las releases del proyecto.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            check: true,
+            url: None,
+        }
+    }
+}
+
+/// Proveedor del asistente de IA.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    /// API de mensajes de Anthropic.
+    #[default]
+    Anthropic,
+    /// Cualquier servidor con la API de chat compatible con `OpenAI`
+    /// (modelos locales incluidos).
+    OpenAiCompatible,
+}
+
+/// Asistente de IA con clave propia. Está apagado hasta que se activa; la
+/// clave se guarda en el llavero del sistema, nunca en este archivo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiSettings {
+    /// Activa las acciones de IA (mensaje de commit, explicar commit,
+    /// descripción de PR).
+    pub enabled: bool,
+    pub provider: AiProvider,
+    /// Modelo. Sin valor, el recomendado para el proveedor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// URL base de la API. Obligatoria con `open_ai_compatible`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// El usuario ya aceptó el aviso de que los cambios se envían al
+    /// proveedor.
+    pub acknowledged: bool,
 }
 
 /// Cómo integrar los cambios remotos al hacer pull.

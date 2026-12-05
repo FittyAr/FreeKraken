@@ -201,6 +201,19 @@ impl GitCli {
         (!value.is_empty()).then_some(value)
     }
 
+    /// Valor de la configuración global del usuario (`git config --global`).
+    pub fn global_config_get(&self, key: &str) -> Option<String> {
+        let out = self.run(&["config", "--global", "--get", key], None).ok()?;
+        let value = out.stdout.trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// Guarda una clave en la configuración global del usuario.
+    pub fn global_config_set(&self, key: &str, value: &str) -> Result<()> {
+        self.run(&["config", "--global", key, value], None)
+            .map(|_| ())
+    }
+
     /// Contenido de la plantilla de mensaje (`commit.template`), sin las
     /// líneas de comentario.
     pub fn commit_template(&self) -> Option<String> {

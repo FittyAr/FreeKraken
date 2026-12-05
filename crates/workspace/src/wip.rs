@@ -110,7 +110,7 @@ impl CommitBox {
         }
     }
 
-    fn set_message(&self, summary: &str, body: &str, window: &mut Window, cx: &mut App) {
+    pub(crate) fn set_message(&self, summary: &str, body: &str, window: &mut Window, cx: &mut App) {
         self.summary.update(cx, |state, cx| {
             state.set_value(summary.to_owned(), window, cx);
         });
@@ -565,7 +565,31 @@ impl Workspace {
             .pt_2()
             .border_t_1()
             .border_color(theme.border)
-            .child(section_title(&t("wip.commit_title"), cx))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(section_title(&t("wip.commit_title"), cx))
+                    .child(div().flex_1())
+                    .when(staged_count > 0, |this| {
+                        let busy = self.is_ai_busy();
+                        this.child(
+                            Button::new("wip-ai-message")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(if busy {
+                                    IconName::LoaderCircle
+                                } else {
+                                    IconName::Sparkles
+                                }))
+                                .label(t("ai.generate"))
+                                .tooltip(t("ai.generate_tip"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_commit_message(window, cx);
+                                })),
+                        )
+                    }),
+            )
             .child(Input::new(&commit.summary).small())
             .child(Textarea::new(&commit.body))
             .child(
@@ -815,6 +839,28 @@ fn wip_file_menu(
             move |this, window, cx| this.open_wip_diff(p.clone(), side, window, cx)
         }),
     ));
+    if status != FileStatus::Deleted {
+        menu = menu
+            .item(item(
+                t("editor.edit_file"),
+                Rc::new({
+                    let p = p.clone();
+                    move |this, window, cx| this.edit_file(&p, window, cx)
+                }),
+            ))
+            .item(item(
+                t("tools.open_in_editor"),
+                Rc::new({
+                    let p = p.clone();
+                    move |this, window, cx| {
+                        let absolute = this
+                            .active_tab()
+                            .map(|tab| tab.repo.read(cx).path().join(&p));
+                        this.open_in_editor(absolute, window, cx);
+                    }
+                }),
+            ));
+    }
     let (label, action) = match side {
         WipSide::Unstaged => (t("diff.stage_file"), WipAction::Stage),
         WipSide::Staged => (t("diff.unstage_file"), WipAction::Unstage),

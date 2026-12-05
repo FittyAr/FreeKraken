@@ -1,0 +1,21 @@
+[package]
+name = "freekraken-terminal-view"
+description = "Terminal integrada de FreeKraken: un shell por repo sobre un PTY."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+freekraken-i18n.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

@@ -152,6 +152,8 @@ pub enum Operation {
     },
     UpdateSubmodules,
     LfsPull,
+    /// `git maintenance run`.
+    Maintenance,
     AddRemote {
         name: String,
         url: String,
@@ -248,6 +250,7 @@ impl Operation {
             Operation::RemoveWorktree { .. } => t("ops.remove_worktree"),
             Operation::UpdateSubmodules => t("ops.update_submodules"),
             Operation::LfsPull => t("ops.lfs_pull"),
+            Operation::Maintenance => t("ops.maintenance"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
             Operation::FetchRefspec { remote, .. } => one("ops.fetch_ref", remote),
         }
@@ -297,6 +300,7 @@ impl Operation {
             Operation::RemoveWorktree { .. } => "remove_worktree",
             Operation::UpdateSubmodules => "update_submodules",
             Operation::LfsPull => "lfs_pull",
+            Operation::Maintenance => "maintenance",
             Operation::AddRemote { .. } => "add_remote",
             Operation::FetchRefspec { .. } => "fetch_ref",
         }
@@ -335,6 +339,7 @@ impl Operation {
                 | Operation::PushTag { .. }
                 | Operation::UpdateSubmodules
                 | Operation::LfsPull
+                | Operation::Maintenance
                 | Operation::FetchRefspec { .. }
         )
     }
@@ -438,6 +443,7 @@ impl Operation {
             Operation::RemoveWorktree { path, force } => git.worktree_remove(path, *force),
             Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
+            Operation::Maintenance => git.maintenance(cancel, on_progress),
             Operation::AddRemote { name, url } => git.remote_add(name, url),
             Operation::FetchRefspec { remote, refspec } => {
                 git.fetch_refspec(remote, refspec, cancel, on_progress)

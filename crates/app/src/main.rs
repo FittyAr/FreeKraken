@@ -18,6 +18,8 @@ use freekraken_workspace::{Services, Workspace};
 use gpui::component::TitleBar;
 use gpui::{AppContext as _, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
 
+mod updates;
+
 const DAY_MS: i64 = 86_400_000;
 
 /// Cliente Git de escritorio libre.
@@ -28,13 +30,38 @@ struct Cli {
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
 
+    /// Perfil: configuración, cuentas, repos recientes y sesión propios
+    /// (por ejemplo, `trabajo` y `personal`).
+    #[arg(long, value_name = "NOMBRE", value_parser = parse_profile)]
+    profile: Option<String>,
+
+    /// Abre otra ventana independiente aunque ya haya una abierta.
+    #[arg(long)]
+    new_instance: bool,
+
     /// Imprime el esquema JSON de `settings.toml` y termina.
     #[arg(long)]
     print_settings_schema: bool,
 
-    /// Repos a abrir en pestañas. Sin rutas se restaura la sesión anterior.
-    #[arg(value_name = "RUTA")]
-    paths: Vec<PathBuf>,
+    /// Repos a abrir en pestañas o enlaces `freekraken://`. Sin argumentos
+    /// se restaura la sesión anterior (o se trae al frente la ventana
+    /// abierta).
+    #[arg(value_name = "RUTA|ENLACE")]
+    paths: Vec<String>,
+}
+
+/// Nombre de perfil: letras, números, `-` y `_`.
+fn parse_profile(name: &str) -> Result<String, String> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(name.to_owned())
+    } else {
+        Err("usa letras, números, `-` o `_`".to_owned())
+    }
 }
 
 struct Bootstrap {
@@ -48,6 +75,8 @@ fn main() -> anyhow::Result<()> {
     if let Some(code) = freekraken_askpass::client_main() {
         std::process::exit(code);
     }
+    // Ganchos del instalador y actualización pendiente.
+    updates::handle_installer_hooks();
     let started = Instant::now();
     let cli = Cli::parse();
 
@@ -59,76 +88,156 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let boot = bootstrap(&cli)?;
+    let paths = app_paths(&cli)?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let requests = freekraken_launcher::parse_args(&cli.paths, &cwd);
+    // Instancia única: si ya hay una ventana para estos datos, se le pasan
+    // las peticiones y esta ejecución termina.
+    let (incoming_tx, mut incoming) = futures::channel::mpsc::unbounded();
+    let url_tx = incoming_tx.clone();
+    if !cli.new_instance {
+        let on_request = move |requests| {
+            let _ = incoming_tx.unbounded_send(requests);
+        };
+        match freekraken_launcher::acquire(&paths.data_dir, &requests, on_request) {
+            Ok(freekraken_launcher::Instance::Secondary) => return Ok(()),
+            Ok(freekraken_launcher::Instance::Primary) => {}
+            // Sin socket se sigue sin instancia única.
+            Err(err) => eprintln_warning(&err),
+        }
+    }
+
+    let boot = bootstrap(paths)?;
     let services = boot.services.clone();
     let settings = boot.settings.clone();
-    let initial_paths: Vec<PathBuf> = cli
-        .paths
+    updates::check_in_background(&settings.updates);
+    let restore = requests
         .iter()
-        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
-        .collect();
+        .all(|r| matches!(r, freekraken_launcher::Request::Focus));
 
-    gpui::application()
-        .with_assets(freekraken_ui::FreeKrakenAssets)
-        .run(move |cx| {
-            freekraken_ui::init(cx);
-            freekraken_workspace::init(cx);
-            freekraken_ui::apply_theme(settings.appearance.theme, None, cx);
+    let app = gpui::application().with_assets(freekraken_ui::FreeKrakenAssets);
+    forward_open_urls(&app, url_tx);
+    app.run(move |cx| {
+        freekraken_ui::init(cx);
+        freekraken_workspace::init(cx);
+        apply_startup_theme(&services, &settings, cx);
 
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(800.), px(500.))),
-                app_id: Some("dev.freekraken.FreeKraken".into()),
-                // La barra de título la dibuja la app (pestañas, menú).
-                window_decorations: Some(WindowDecorations::Client),
-                ..TitleBar::window_options()
-            };
-            let services = services.clone();
-            let settings = settings.clone();
-            let initial_paths = initial_paths.clone();
-            let opened = gpui::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = Workspace::new(services, settings, window, cx);
-                    if initial_paths.is_empty() {
-                        workspace.restore_session(window, cx);
-                    } else {
-                        workspace.open_paths(initial_paths, window, cx);
-                    }
-                    workspace
-                })
-            });
-            if let Err(err) = opened {
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(800.), px(500.))),
+            app_id: Some("dev.freekraken.FreeKraken".into()),
+            // La barra de título la dibuja la app (pestañas, menú).
+            window_decorations: Some(WindowDecorations::Client),
+            ..TitleBar::window_options()
+        };
+        let services = services.clone();
+        let settings = settings.clone();
+        let requests = requests.clone();
+        let opened = gpui::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                let mut workspace = Workspace::new(services, settings, window, cx);
+                if restore {
+                    workspace.restore_session(window, cx);
+                } else {
+                    workspace.handle_requests(requests, window, cx);
+                }
+                workspace
+            })
+        });
+        let (handle, workspace) = match opened {
+            Ok(opened) => opened,
+            Err(err) => {
                 tracing::error!(%err, "no se pudo abrir la ventana principal");
                 cx.quit();
                 return;
             }
-            cx.activate(true);
+        };
+        // Peticiones de otras ejecuciones (rutas, enlaces).
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while let Some(requests) = incoming.next().await {
+                let workspace = workspace.clone();
+                let _ = cx.update_window(handle, move |_, window, cx| {
+                    workspace.update(cx, |ws, cx| ws.handle_requests(requests, window, cx));
+                });
+            }
+        })
+        .detach();
+        cx.activate(true);
 
-            let startup_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            tracing::info!(
-                target: ACTIVITY_TARGET,
-                duration_ms = startup_ms,
-                "{}",
-                freekraken_i18n::t("activity.started")
-            );
-            boot.services.usage.record(&UsageEvent::AppStarted {
-                version: env!("CARGO_PKG_VERSION"),
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-                startup_ms,
-            });
+        let startup_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(
+            target: ACTIVITY_TARGET,
+            duration_ms = startup_ms,
+            "{}",
+            freekraken_i18n::t("activity.started")
+        );
+        boot.services.usage.record(&UsageEvent::AppStarted {
+            version: env!("CARGO_PKG_VERSION"),
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            startup_ms,
         });
+    });
 
     drop(boot.telemetry);
     Ok(())
 }
 
-fn bootstrap(cli: &Cli) -> anyhow::Result<Bootstrap> {
+/// En macOS los enlaces `freekraken://` llegan como eventos, no como
+/// argumentos: se reenvían a la cola de peticiones.
+fn forward_open_urls(
+    app: &gpui::Application,
+    tx: futures::channel::mpsc::UnboundedSender<Vec<freekraken_launcher::Request>>,
+) {
+    app.on_open_urls(move |urls| {
+        let requests: Vec<_> = urls
+            .iter()
+            .filter_map(|url| freekraken_launcher::parse_link(url))
+            .collect();
+        if !requests.is_empty() {
+            let _ = tx.unbounded_send(requests);
+        }
+    });
+}
+
+/// Tema guardado y vigilancia de la carpeta de temas propios: al (re)cargarla
+/// se vuelve a aplicar el elegido por si es uno de ellos.
+fn apply_startup_theme(services: &Services, settings: &Settings, cx: &mut gpui::App) {
+    let appearance = settings.appearance.clone();
+    freekraken_ui::apply_appearance(
+        appearance.theme,
+        appearance.custom_theme.as_deref(),
+        None,
+        cx,
+    );
+    freekraken_ui::watch_user_themes(services.paths.themes_dir(), cx, move |cx| {
+        if let Some(name) = appearance.custom_theme.as_deref() {
+            freekraken_ui::apply_named_theme(name, None, cx);
+        }
+    });
+}
+
+/// Directorios de la app según `--data-dir` y `--profile`.
+fn app_paths(cli: &Cli) -> anyhow::Result<AppPaths> {
     let paths = match &cli.data_dir {
         Some(dir) => AppPaths::under(dir),
         None => AppPaths::from_system().context("no se encontró el directorio de usuario")?,
     };
+    Ok(match &cli.profile {
+        Some(profile) => AppPaths::under(&paths.data_dir.join("profiles").join(profile)),
+        None => paths,
+    })
+}
+
+/// Aviso antes de que existan los logs.
+#[allow(clippy::print_stderr, reason = "aún no hay logs a los que escribir")]
+fn eprintln_warning(err: &std::io::Error) {
+    eprintln!("FreeKraken: sin instancia única ({err})");
+}
+
+fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
     paths
         .ensure()
         .context("no se pudieron crear los directorios de la aplicación")?;
@@ -193,6 +302,7 @@ fn bootstrap(cli: &Cli) -> anyhow::Result<Bootstrap> {
         git_trash: true,
         askpass,
         tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
+        ai_keys: std::sync::Arc::new(freekraken_ai::KeyringKeys),
     };
     Ok(Bootstrap {
         services,

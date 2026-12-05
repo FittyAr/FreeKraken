@@ -1,0 +1,26 @@
+[package]
+name = "freekraken-launcher"
+description = "Apps externas (editores, terminales), enlaces freekraken:// e instancia única."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+interprocess.workspace = true
+opener.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shell-words.workspace = true
+tracing.workspace = true
+url.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

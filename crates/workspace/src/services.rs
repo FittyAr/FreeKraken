@@ -26,6 +26,8 @@ pub struct Services {
     pub askpass: Option<AskpassRequests>,
     /// Tokens de las cuentas de hosting (llavero del sistema).
     pub tokens: Arc<dyn freekraken_hosting::TokenStore>,
+    /// Claves de API del asistente de IA (llavero del sistema).
+    pub ai_keys: Arc<dyn freekraken_ai::KeyStore>,
 }
 
 /// Cola de preguntas de askpass; la toma la primera ventana.
@@ -68,6 +70,7 @@ impl Services {
             git_trash: false,
             askpass: None,
             tokens: Arc::new(freekraken_hosting::MemoryStore::default()),
+            ai_keys: Arc::new(freekraken_ai::MemoryKeys::default()),
         })
     }
 }

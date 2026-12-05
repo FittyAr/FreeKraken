@@ -1,0 +1,20 @@
+[package]
+name = "freekraken-ai"
+description = "Asistente de IA con clave propia: mensajes de commit, explicaciones y descripciones de PR (sin GPUI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+keyring.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,120 @@
+name: Release
+
+# Se lanza al publicar una etiqueta de versión (v1.2.3). Compila en las tres
+# plataformas, empaqueta con Velopack (instaladores y paquetes de
+# actualización) y sube todo a la release de GitHub.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Paquete (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            channel: linux
+            exe: freekraken
+          - os: windows-2022
+            channel: win
+            exe: freekraken.exe
+          - os: macos-15
+            channel: osx
+            exe: freekraken
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+      - name: Instalar vpk
+        run: dotnet tool install -g vpk
+
+      - name: Versión
+        id: version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            version="$(cargo metadata --no-deps --format-version 1 \
+              | jq -r '.packages[] | select(.name == "freekraken") | .version')"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Compilar
+        run: cargo build --release --locked -p freekraken
+
+      - name: Preparar carpeta
+        shell: bash
+        run: |
+          mkdir -p dist/app
+          cp "target/release/${{ matrix.exe }}" dist/app/
+          cp LICENSE* dist/app/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get install -y --no-install-recommends librsvg2-bin
+            rsvg-convert -w 512 -h 512 packaging/icons/freekraken.svg -o dist/icon.png
+            cp packaging/linux/dev.freekraken.FreeKraken.desktop dist/app/
+          fi
+
+      - name: Empaquetar (Linux)
+        if: runner.os == 'Linux'
+        run: >
+          vpk pack --packId FreeKraken --packVersion ${{ steps.version.outputs.value }}
+          --packDir dist/app --mainExe freekraken --icon dist/icon.png
+          --categories Development --outputDir dist/releases
+
+      # La firma usa secretos opcionales: sin ellos el paquete sale sin firmar.
+      - name: Empaquetar (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          SIGN_PARAMS: ${{ secrets.WINDOWS_SIGN_PARAMS }}
+        run: |
+          args=(--packId FreeKraken --packVersion "${{ steps.version.outputs.value }}"
+            --packDir dist/app --mainExe freekraken.exe --outputDir dist/releases)
+          if [[ -n "$SIGN_PARAMS" ]]; then args+=(--signParams "$SIGN_PARAMS"); fi
+          vpk pack "${args[@]}"
+
+      - name: Empaquetar (macOS)
+        if: runner.os == 'macOS'
+        env:
+          SIGN_APP: ${{ secrets.MACOS_SIGN_APP_IDENTITY }}
+          SIGN_INSTALL: ${{ secrets.MACOS_SIGN_INSTALL_IDENTITY }}
+          NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
+        run: |
+          args=(--packId FreeKraken --packVersion "${{ steps.version.outputs.value }}"
+            --packDir dist/app --mainExe freekraken --outputDir dist/releases)
+          if [[ -n "$SIGN_APP" ]]; then
+            args+=(--signAppIdentity "$SIGN_APP" --signInstallIdentity "$SIGN_INSTALL"
+              --notaryProfile "$NOTARY_PROFILE")
+          fi
+          vpk pack "${args[@]}"
+
+      - name: Subir a la release
+        if: github.ref_type == 'tag'
+        run: >
+          vpk upload github --outputDir dist/releases
+          --repoUrl https://github.com/${{ github.repository }}
+          --token ${{ secrets.GITHUB_TOKEN }}
+          --tag ${{ github.ref_name }} --releaseName "FreeKraken ${{ github.ref_name }}"
+          --publish --merge
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freekraken-${{ matrix.channel }}
+          path: dist/releases

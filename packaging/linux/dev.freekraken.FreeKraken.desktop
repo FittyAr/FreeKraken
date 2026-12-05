@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=FreeKraken
+GenericName=Cliente Git
+GenericName[en]=Git client
+Comment=Cliente Git de escritorio libre
+Comment[en]=Free desktop Git client
+Exec=freekraken %U
+Icon=dev.freekraken.FreeKraken
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;repositorio;commit;rama;repository;branch;
+MimeType=x-scheme-handler/freekraken;inode/directory;
+StartupWMClass=dev.freekraken.FreeKraken

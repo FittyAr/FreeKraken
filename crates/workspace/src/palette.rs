@@ -275,6 +275,61 @@ impl Workspace {
                     IconName::GitFork,
                     Box::new(crate::actions::ForkRepository),
                 ),
+                action(
+                    "palette.terminal",
+                    IconName::SquareTerminal,
+                    Box::new(crate::actions::ToggleTerminal),
+                ),
+                action(
+                    "palette.open_editor",
+                    IconName::ExternalLink,
+                    Box::new(crate::actions::OpenInEditor),
+                ),
+                action(
+                    "palette.open_terminal",
+                    IconName::SquareTerminal,
+                    Box::new(crate::actions::OpenInTerminal),
+                ),
+                action(
+                    "palette.reveal",
+                    IconName::FolderOpen,
+                    Box::new(crate::actions::RevealRepository),
+                ),
+                action(
+                    "palette.maintenance",
+                    IconName::Package,
+                    Box::new(crate::actions::RunMaintenance),
+                ),
+                action(
+                    "palette.ai_commit",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::GenerateCommitMessage),
+                ),
+                action(
+                    "palette.ai_explain",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ExplainCommit),
+                ),
+                action(
+                    "palette.ai_key",
+                    IconName::KeyRound,
+                    Box::new(crate::actions::SetAiKey),
+                ),
+                action(
+                    "palette.choose_theme",
+                    IconName::Sun,
+                    Box::new(crate::actions::ChooseTheme),
+                ),
+                action(
+                    "palette.welcome",
+                    IconName::Star,
+                    Box::new(crate::actions::ShowWelcome),
+                ),
+                action(
+                    "palette.tutorial",
+                    IconName::FolderGit2,
+                    Box::new(crate::actions::OpenTutorial),
+                ),
                 action("palette.stash", IconName::Archive, Box::new(StashChanges)),
                 action("palette.pop", IconName::ArchiveRestore, Box::new(PopStash)),
                 action("palette.undo", IconName::Undo2, Box::new(Undo)),
