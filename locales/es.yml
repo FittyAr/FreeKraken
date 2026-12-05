@@ -3,6 +3,13 @@ app:
   name: "FreeKraken"
   tagline: "Cliente Git libre"
 tabs:
+  menu:
+    close: "Cerrar"
+    close_others: "Cerrar las demás"
+    close_right: "Cerrar las de la derecha"
+    copy_path: "Copiar ruta"
+    reveal: "Mostrar en el gestor de archivos"
+  home: "Inicio"
   launchpad: "Launchpad"
   new_tab: "Nueva pestaña"
   close: "Cerrar pestaña (Ctrl+W)"
@@ -36,6 +43,11 @@ left:
   empty: "Abre un repositorio para ver sus ramas"
   filter: "Filtrar (Ctrl+Alt+F)"
 right:
+  compare_hint: "Ctrl+clic (⌘+clic) en otro commit para compararlos"
+  compare_title: "Comparación de commits"
+  compare_close: "Cerrar la comparación"
+  compare_base: "Desde"
+  compare_target: "Hasta"
   title: "Commit"
   empty: "Selecciona un commit o los cambios en curso"
   loading: "Cargando commit…"
@@ -81,6 +93,8 @@ activity:
   repo_opened: "Repositorio abierto: %{name}"
   repo_loaded: "Historial cargado: %{name}"
 graph:
+  avatars: "Avatares de autores"
+  remote_avatars: "Descargar avatares (envía el hash del correo)"
   search: "Buscar mensaje, autor o SHA (Ctrl+F)"
   match_position: "%{n} de %{total}"
   match_count: "%{count} coincidencias"
@@ -144,3 +158,19 @@ history:
 blame:
   title: "Blame de %{path}"
   loading: "Calculando el blame…"
+
+home:
+  search: "Buscar repos por nombre o ruta"
+  results: "Resultados"
+  favorites: "Favoritos"
+  recent: "Recientes"
+  favorite: "Marcar como favorito"
+  unfavorite: "Quitar de favoritos"
+  rename: "Cambiar alias"
+  alias_placeholder: "Alias (vacío para usar el nombre de la carpeta)"
+  group: "Mover a un grupo"
+  group_placeholder: "Nombre del grupo"
+  new_group: "Nuevo grupo…"
+  no_group: "Sin grupo"
+  remove: "Quitar de la lista (no borra nada del disco)"
+  missing: "No encontrado"

@@ -10,6 +10,7 @@ diesel::table! {
         missing -> Bool,
         created_at_ms -> BigInt,
         last_opened_at_ms -> Nullable<BigInt>,
+        group_name -> Nullable<Text>,
     }
 }
 

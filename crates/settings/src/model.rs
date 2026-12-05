@@ -193,6 +193,9 @@ pub struct Privacy {
     /// DSN para reportes de errores (solo se usa con consentimiento).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crash_dsn: Option<String>,
+    /// Descargar avatares de autores (Gravatar o la cuenta de GitHub). Se
+    /// envía el hash SHA-256 del correo, nunca el correo en claro.
+    pub remote_avatars: bool,
     /// Días que se conserva el Activity Log.
     pub activity_log_retention_days: u32,
     /// Días que se conserva el registro de auditoría.
@@ -206,6 +209,7 @@ impl Default for Privacy {
             crash_reports: Consent::default(),
             otlp_endpoint: None,
             crash_dsn: None,
+            remote_avatars: false,
             activity_log_retention_days: 30,
             audit_log_retention_days: 180,
         }

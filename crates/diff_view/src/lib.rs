@@ -59,7 +59,11 @@ pub fn status_color(status: FileStatus, cx: &App) -> Hsla {
 /// Archivo que se muestra y los demás archivos del commit, para navegar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffTarget {
+    /// Commit del lado nuevo.
     pub commit: Oid,
+    /// Commit del lado viejo al comparar dos commits; `None` compara con el
+    /// primer padre de `commit`.
+    pub base: Option<Oid>,
     pub path: PathBuf,
     pub files: Arc<[PathBuf]>,
 }
@@ -310,6 +314,7 @@ impl DiffView {
         };
         let next = DiffTarget {
             commit: target.commit,
+            base: target.base,
             path: next.clone(),
             files: target.files.clone(),
         };
@@ -355,6 +360,21 @@ impl DiffView {
                 )
             })
             .child(div().min_w_0().truncate().child(path))
+            .when_some(
+                self.target.as_ref().and_then(|t| Some((t.base?, t.commit))),
+                |this, (base, commit)| {
+                    this.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(format!("{} → {}", base.short(7), commit.short(7))),
+                    )
+                },
+            )
             .when_some(diff.and_then(|d| d.old_path.as_ref()), |this, old| {
                 this.child(
                     div()
@@ -556,7 +576,10 @@ fn neighbor<'a>(files: &'a [PathBuf], current: &PathBuf, delta: isize) -> Option
 
 /// Calcula el diff y prepara lo que la vista necesita, fuera del hilo de la UI.
 fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError> {
-    let diff = reader.commit_file_diff(target.commit, &target.path, FULL_CONTEXT)?;
+    let diff = match target.base {
+        Some(base) => reader.compare_file_diff(base, target.commit, &target.path, FULL_CONTEXT)?,
+        None => reader.commit_file_diff(target.commit, &target.path, FULL_CONTEXT)?,
+    };
     if diff.binary || diff.too_large {
         let image = |path: &std::path::Path, blob: Option<Oid>| -> Option<Arc<Image>> {
             let format = preview::image_format(path)?;

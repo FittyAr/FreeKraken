@@ -37,6 +37,7 @@ fn reader(repo: &TestRepo) -> Arc<dyn RepoReader> {
 
 fn target(commit: &str, path: &str, files: &[&str]) -> DiffTarget {
     DiffTarget {
+        base: None,
         commit: oid(commit),
         path: PathBuf::from(path),
         files: files.iter().map(PathBuf::from).collect(),

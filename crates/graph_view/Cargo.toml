@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+freekraken-avatars.workspace = true
 freekraken-git.workspace = true
 freekraken-graph.workspace = true
 freekraken-i18n.workspace = true
@@ -16,11 +17,13 @@ freekraken-settings.workspace = true
 freekraken-ui.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 freekraken-test-support.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

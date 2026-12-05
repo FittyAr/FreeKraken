@@ -1,0 +1,175 @@
+//! Avatares de los autores para el grafo y los paneles.
+//!
+//! Una sola entidad por aplicación. Las imágenes salen de la caché en disco
+//! y, solo si el usuario lo permitió, de la red; mientras tanto se pintan las
+//! iniciales. Las descargas van de dos en dos para no ocupar el ejecutor.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use freekraken_avatars::{AvatarCache, AvatarFormat};
+use gpui::{AppContext as _, Context, Image, ImageFormat};
+
+const MAX_IN_FLIGHT: usize = 2;
+
+enum Slot {
+    Queued,
+    Loading,
+    Ready(Arc<Image>),
+    Missing,
+}
+
+/// Avatares cargados, por correo normalizado.
+pub struct AvatarStore {
+    cache: AvatarCache,
+    /// Mostrar avatares (si no, siempre iniciales).
+    enabled: bool,
+    /// Permitir descargas.
+    network: bool,
+    slots: HashMap<String, Slot>,
+    queue: VecDeque<String>,
+    in_flight: usize,
+}
+
+impl AvatarStore {
+    pub fn new(dir: PathBuf, enabled: bool, network: bool) -> Self {
+        Self {
+            cache: AvatarCache::new(dir),
+            enabled,
+            network,
+            slots: HashMap::new(),
+            queue: VecDeque::new(),
+            in_flight: 0,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn network(&self) -> bool {
+        self.network
+    }
+
+    /// Cambia las preferencias. Al activar la red se reintentan los correos
+    /// que no tenían avatar en caché.
+    pub fn configure(&mut self, enabled: bool, network: bool, cx: &mut Context<Self>) {
+        if (enabled, network) == (self.enabled, self.network) {
+            return;
+        }
+        if network && !self.network {
+            self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
+        }
+        self.enabled = enabled;
+        self.network = network;
+        cx.notify();
+    }
+
+    /// Imagen ya cargada de `email`.
+    pub fn image(&self, email: &str) -> Option<Arc<Image>> {
+        if !self.enabled {
+            return None;
+        }
+        match self.slots.get(&key(email))? {
+            Slot::Ready(image) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
+    /// Pide el avatar de `email` si todavía no se pidió.
+    pub fn request(&mut self, email: &str, cx: &mut Context<Self>) {
+        if !self.enabled || email.is_empty() {
+            return;
+        }
+        let key = key(email);
+        if self.slots.contains_key(&key) {
+            return;
+        }
+        self.slots.insert(key.clone(), Slot::Queued);
+        self.queue.push_back(key);
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while self.in_flight < MAX_IN_FLIGHT {
+            let Some(email) = self.queue.pop_front() else {
+                return;
+            };
+            self.in_flight += 1;
+            self.slots.insert(email.clone(), Slot::Loading);
+            let cache = self.cache.clone();
+            let network = self.network;
+            let lookup = email.clone();
+            let task = cx.background_spawn(async move { cache.get(&lookup, network) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.in_flight -= 1;
+                    let slot = match result {
+                        Ok(Some(avatar)) => Slot::Ready(Arc::new(Image::from_bytes(
+                            image_format(avatar.format),
+                            avatar.bytes,
+                        ))),
+                        Ok(None) => Slot::Missing,
+                        Err(err) => {
+                            tracing::debug!(%err, "no se pudo obtener un avatar");
+                            Slot::Missing
+                        }
+                    };
+                    let ready = matches!(slot, Slot::Ready(_));
+                    this.slots.insert(email, slot);
+                    if ready {
+                        cx.notify();
+                    }
+                    this.pump(cx);
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+fn key(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+fn image_format(format: AvatarFormat) -> ImageFormat {
+    match format {
+        AvatarFormat::Png => ImageFormat::Png,
+        AvatarFormat::Jpeg => ImageFormat::Jpeg,
+        AvatarFormat::Gif => ImageFormat::Gif,
+        AvatarFormat::Webp => ImageFormat::Webp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::AvatarStore;
+
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
+
+    #[gpui::test]
+    fn cached_avatars_load_and_respect_the_preference(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let email = "Ana@Example.com";
+        std::fs::write(dir.path().join(freekraken_avatars::email_hash(email)), PNG).unwrap();
+        let store = cx.new(|_| AvatarStore::new(dir.path().to_path_buf(), true, false));
+
+        store.update(cx, |s, cx| {
+            s.request(email, cx);
+            s.request("sin-avatar@example.com", cx);
+        });
+        cx.run_until_parked();
+        store.read_with(cx, |s, _| {
+            assert!(s.image(" ana@example.com").is_some());
+            assert!(s.image("sin-avatar@example.com").is_none());
+        });
+
+        // Con los avatares desactivados se usan las iniciales.
+        store.update(cx, |s, cx| s.configure(false, false, cx));
+        store.read_with(cx, |s, _| assert!(s.image(email).is_none()));
+    }
+}

@@ -10,7 +10,7 @@ use freekraken_git::{Oid, RepoReader};
 use freekraken_graph_view::{GraphView, GraphViewEvent};
 use freekraken_history_view::{BlameView, FileHistoryView, HistoryEvent};
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{DetailState, NodeId, RepoEvent, Repository};
+use freekraken_repo_state::{CompareState, DetailState, NodeId, RepoEvent, Repository};
 use freekraken_telemetry::{ACTIVITY_TARGET, RepoId, UsageEvent};
 use gpui::{
     AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable as _, PathPromptOptions,
@@ -64,6 +64,7 @@ impl RepoTab {
 struct Opened {
     reader: Arc<dyn RepoReader>,
     db_id: Option<i32>,
+    alias: Option<String>,
 }
 
 impl Workspace {
@@ -78,16 +79,19 @@ impl Workspace {
                     .background_spawn(async move {
                         let reader = Repository::open(&target)?;
                         let root = repo_root(reader.as_ref());
-                        let db_id = freekraken_db::repositories::touch(&db, &root)
+                        let known = freekraken_db::repositories::touch(&db, &root)
                             .map_err(|err| tracing::warn!(%err, "no se pudo registrar el repo"))
-                            .ok()
-                            .map(|r| r.id);
-                        Ok::<_, freekraken_git::GitError>(Opened { reader, db_id })
+                            .ok();
+                        Ok::<_, freekraken_git::GitError>(Opened {
+                            reader,
+                            db_id: known.as_ref().map(|r| r.id),
+                            alias: known.and_then(|r| r.alias),
+                        })
                     })
                     .await;
                 let alive = this.update_in(cx, |this, window, cx| match opened {
                     Ok(opened) => {
-                        this.add_tab(opened.reader, opened.db_id, None, true, window, cx);
+                        this.add_tab(opened.reader, opened.db_id, opened.alias, true, window, cx);
                     }
                     Err(err) => this.report_open_error(&path, &err, window, cx),
                 });
@@ -97,7 +101,7 @@ impl Workspace {
             }
             let _ = this.update(cx, |this, cx| {
                 this.save_session(cx);
-                this.reload_recent(cx);
+                this.reload_repos(cx);
             });
         })
         .detach();
@@ -158,8 +162,17 @@ impl Workspace {
         let repo = cx.new(|cx| Repository::new(reader, watch, cx));
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
         let graph_settings = self.settings.graph.clone();
-        let graph =
-            cx.new(|cx| GraphView::new(repo.clone(), row_height, graph_settings, window, cx));
+        let avatars = self.avatars.clone();
+        let graph = cx.new(|cx| {
+            GraphView::new(
+                repo.clone(),
+                row_height,
+                graph_settings,
+                avatars,
+                window,
+                cx,
+            )
+        });
         let diff_settings = self.settings.diff.clone();
         let reader = repo.read(cx).reader().clone();
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
@@ -186,6 +199,19 @@ impl Workspace {
                             .update(cx, |view, cx| view.set_settings(graph.clone(), cx));
                     }
                     this.update_settings(cx, |settings| settings.graph = graph);
+                }
+                GraphViewEvent::AvatarsChanged { enabled, network } => {
+                    let (enabled, network) = (*enabled, *network);
+                    this.avatars
+                        .update(cx, |store, cx| store.configure(enabled, network, cx));
+                    this.update_settings(cx, |settings| {
+                        settings.appearance.avatars = if enabled {
+                            freekraken_settings::AvatarStyle::Avatar
+                        } else {
+                            freekraken_settings::AvatarStyle::Initials
+                        };
+                        settings.privacy.remote_avatars = network;
+                    });
                 }
             }),
         ];
@@ -217,13 +243,13 @@ impl Workspace {
     ) {
         if event == RepoEvent::SelectionChanged {
             // Otro commit seleccionado: el diff abierto ya no corresponde.
-            let selected = repo.read(cx).selected();
+            let expected = diff_source(repo.read(cx));
             if let Some(tab) = self.tabs.iter().find(|t| t.repo == *repo) {
                 let stale = tab
                     .diff
                     .read(cx)
                     .target()
-                    .is_some_and(|target| selected != Some(NodeId::Commit(target.commit)));
+                    .is_some_and(|target| expected != Some((target.commit, target.base)));
                 if stale {
                     tab.diff.update(cx, DiffView::close);
                 }
@@ -351,16 +377,25 @@ impl Workspace {
         self.active_tab().map(|tab| tab.blame.clone())
     }
 
-    /// Abre el diff de `path` en el commit seleccionado de la pestaña activa.
+    /// Abre el diff de `path` en el commit seleccionado de la pestaña activa,
+    /// o en la comparación de dos commits si la hay.
     pub fn open_file_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else { return };
-        let DetailState::Ready(detail) = tab.repo.read(cx).detail().clone() else {
-            return;
-        };
-        let target = DiffTarget {
-            commit: detail.info.oid,
-            path,
-            files: detail.files.iter().map(|f| f.path.clone()).collect(),
+        let repo = tab.repo.read(cx);
+        let target = match (repo.comparison(), repo.detail()) {
+            (CompareState::Ready(comparison), _) => DiffTarget {
+                commit: comparison.target,
+                base: Some(comparison.base),
+                path,
+                files: comparison.files.iter().map(|f| f.path.clone()).collect(),
+            },
+            (CompareState::None, DetailState::Ready(detail)) => DiffTarget {
+                commit: detail.info.oid,
+                base: None,
+                path,
+                files: detail.files.iter().map(|f| f.path.clone()).collect(),
+            },
+            _ => return,
         };
         let diff = tab.diff.clone();
         diff.update(cx, |diff, cx| diff.open(target, window, cx));
@@ -376,18 +411,33 @@ impl Workspace {
         self.active.and_then(|ix| self.tabs.get(ix))
     }
 
+    /// Activa la pestaña `ix` (atajos, paleta y tests).
+    pub fn activate_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_tab(ix, window, cx);
+    }
+
+    /// Títulos de las pestañas, en orden.
+    pub fn tab_titles(&self, cx: &gpui::App) -> Vec<String> {
+        self.tabs.iter().map(|tab| tab.title(cx)).collect()
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     pub(crate) fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
         }
         self.active = Some(ix);
+        self.home.open = false;
         let (_, focus) = self.tabs[ix].center(cx);
         window.focus(&focus, cx);
         self.save_session(cx);
         cx.notify();
     }
 
-    pub(crate) fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
         }
@@ -404,9 +454,54 @@ impl Workspace {
         } else {
             window.focus(&self.focus_handle, cx);
             self.save_session(cx);
-            self.reload_recent(cx);
+            self.reload_repos(cx);
         }
         cx.notify();
+    }
+
+    /// Mueve la pestaña `from` a la posición `to` (arrastrar y soltar).
+    pub fn move_tab(
+        &mut self,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.active.map(|ix| self.tabs[ix].repo.entity_id());
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = active.and_then(|id| self.tabs.iter().position(|t| t.repo.entity_id() == id));
+        if let Some(active) = self.active
+            && !self.home.open
+        {
+            self.activate_tab(active, window, cx);
+        } else {
+            self.save_session(cx);
+        }
+        cx.notify();
+    }
+
+    /// Cierra todas las pestañas menos `keep`.
+    pub fn close_other_tabs(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        for ix in (keep + 1..self.tabs.len()).rev() {
+            self.close_tab(ix, window, cx);
+        }
+        for ix in (0..keep).rev() {
+            self.close_tab(ix, window, cx);
+        }
+    }
+
+    /// Cierra las pestañas a la derecha de `ix`.
+    pub fn close_tabs_to_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for close in (ix + 1..self.tabs.len()).rev() {
+            self.close_tab(close, window, cx);
+        }
     }
 
     /// Guarda las pestañas abiertas en segundo plano.
@@ -485,7 +580,7 @@ impl Workspace {
                 if let Some(ix) = active.or_else(|| (!this.tabs.is_empty()).then_some(0)) {
                     this.activate_tab(ix, window, cx);
                 }
-                this.reload_recent(cx);
+                this.reload_repos(cx);
             });
         })
         .detach();
@@ -551,6 +646,17 @@ impl Workspace {
 }
 
 /// Carpeta raíz del repo (la de trabajo o, en repos bare, la `.git`).
+/// Commit (y base) cuyo diff corresponde a la selección actual del repo.
+fn diff_source(repo: &Repository) -> Option<(Oid, Option<Oid>)> {
+    if let Some((base, target)) = repo.comparison().pair() {
+        return Some((target, Some(base)));
+    }
+    match repo.selected() {
+        Some(NodeId::Commit(oid)) => Some((oid, None)),
+        _ => None,
+    }
+}
+
 fn repo_root(reader: &dyn RepoReader) -> PathBuf {
     let info = reader.info();
     let root = info.workdir.unwrap_or(info.git_dir);

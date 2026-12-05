@@ -135,6 +135,18 @@ pub trait RepoReader: Send + Sync {
     /// [`FULL_CONTEXT`] los hunks traen el archivo completo.
     fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff>;
 
+    /// Archivos que cambian de `base` a `target` (dos commits cualesquiera).
+    fn compare(&self, base: Oid, target: Oid) -> Result<Vec<FileChange>>;
+
+    /// Diff de un archivo entre dos commits cualesquiera.
+    fn compare_file_diff(
+        &self,
+        base: Oid,
+        target: Oid,
+        path: &Path,
+        context: u32,
+    ) -> Result<FileDiff>;
+
     /// Contenido de un blob, hasta `max_bytes`. `None` si es más grande.
     fn blob(&self, id: Oid, max_bytes: u64) -> Result<Option<Vec<u8>>>;
 

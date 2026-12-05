@@ -6,8 +6,11 @@
 
 extern crate gpui_kit as gpui;
 
+mod avatars;
 pub mod format;
 pub mod search;
+
+pub use avatars::AvatarStore;
 
 use std::sync::Arc;
 
@@ -28,8 +31,8 @@ use gpui::{
     App, AppContext as _, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
     PathBuilder, Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, UniformListScrollHandle, Window, actions, canvas, div, fill,
-    outline, point, px, size, uniform_list,
+    Styled as _, StyledImage as _, Subscription, UniformListScrollHandle, Window, actions, canvas,
+    div, fill, outline, point, px, size, uniform_list,
 };
 
 /// Contexto de teclado del grafo.
@@ -92,6 +95,8 @@ pub fn init(cx: &mut App) {
 pub enum GraphViewEvent {
     /// El usuario cambió columnas u opciones desde la barra.
     SettingsChanged(GraphSettings),
+    /// Cambió el uso de avatares: mostrarlos y descargarlos de internet.
+    AvatarsChanged { enabled: bool, network: bool },
 }
 
 /// Vista del grafo de un repo.
@@ -109,7 +114,8 @@ pub struct GraphView {
     /// Email del autor filtrado.
     author: Option<String>,
     hovered_row: Option<usize>,
-    _subscriptions: [Subscription; 2],
+    avatars: Entity<AvatarStore>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<GraphViewEvent> for GraphView {}
@@ -119,6 +125,7 @@ impl GraphView {
         repo: Entity<Repository>,
         row_height: Pixels,
         settings: GraphSettings,
+        avatars: Entity<AvatarStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -150,6 +157,7 @@ impl GraphView {
                     InputEvent::Focus | InputEvent::Blur => {}
                 },
             ),
+            cx.observe(&avatars, |_, _, cx| cx.notify()),
         ];
         Self {
             repo,
@@ -162,6 +170,7 @@ impl GraphView {
             current_match: None,
             author: None,
             hovered_row: None,
+            avatars,
             _subscriptions: subscriptions,
         }
     }
@@ -280,6 +289,23 @@ impl GraphView {
             .map(GraphItem::node_id);
         if let Some(id) = id {
             self.repo.update(cx, |repo, cx| repo.select(id, cx));
+        }
+    }
+
+    /// Ctrl+clic (⌘+clic): compara la fila `ix` con el commit seleccionado.
+    pub fn compare_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let oid = self
+            .repo
+            .read(cx)
+            .snapshot()
+            .and_then(|s| s.items.get(ix))
+            .and_then(|item| match item {
+                GraphItem::Commit(c) => Some(c.oid),
+                _ => None,
+            });
+        match oid {
+            Some(oid) => self.repo.update(cx, |repo, cx| repo.compare_with(oid, cx)),
+            None => self.select_index(ix, cx),
         }
     }
 
@@ -460,12 +486,29 @@ impl GraphView {
             })
             .child({
                 let view = view.clone();
+                let (avatars, network) = {
+                    let store = self.avatars.read(cx);
+                    (store.enabled(), store.network())
+                };
                 Button::new("graph-columns")
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(IconName::Columns2))
                     .tooltip(t("graph.columns"))
                     .dropdown_menu(move |menu, _, _| {
+                        let avatar_toggle = |label: &str, checked: bool, next: (bool, bool)| {
+                            let view = view.clone();
+                            PopupMenuItem::new(t(label)).checked(checked).on_click(
+                                move |_, _, cx| {
+                                    view.update(cx, |_, cx| {
+                                        cx.emit(GraphViewEvent::AvatarsChanged {
+                                            enabled: next.0,
+                                            network: next.1,
+                                        });
+                                    });
+                                },
+                            )
+                        };
                         let toggle =
                             |label: &str, checked: bool, change: fn(&mut GraphSettings)| {
                                 let view = view.clone();
@@ -494,6 +537,13 @@ impl GraphView {
                             "graph.highlight_on_hover",
                             settings.highlight_on_hover,
                             |s| s.highlight_on_hover = !s.highlight_on_hover,
+                        ))
+                        .separator()
+                        .item(avatar_toggle("graph.avatars", avatars, (!avatars, network)))
+                        .item(avatar_toggle(
+                            "graph.remote_avatars",
+                            network,
+                            (avatars || !network, !network),
                         ))
                     })
             })
@@ -598,12 +648,15 @@ struct RowData {
     /// Rama dueña, para la etiqueta fantasma.
     ghost: Option<RefLabel>,
     selected: bool,
+    /// Segundo commit de una comparación.
+    compared: bool,
     dimmed: bool,
 }
 
 /// Lo común a todas las filas de un frame.
 struct RowContext {
     view: Entity<GraphView>,
+    avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
     graph_width: Pixels,
@@ -618,6 +671,7 @@ impl Render for GraphView {
         let state = repo.state().clone();
         let snapshot = repo.snapshot().cloned();
         let selected = repo.selected();
+        let partner = repo.compare_partner();
         let highlight = repo
             .highlight()
             .filter(|_| self.settings.highlight_on_hover)
@@ -656,6 +710,7 @@ impl Render for GraphView {
         let hovered = self.hovered_row;
         let ctx = Arc::new(RowContext {
             view: cx.entity(),
+            avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
             graph_width,
@@ -671,6 +726,12 @@ impl Render for GraphView {
                 range
                     .map(|ix| {
                         let item = list_snapshot.items[ix].clone();
+                        if let GraphItem::Commit(c) = &item
+                            && !c.is_merge()
+                        {
+                            ctx.avatars
+                                .update(cx, |store, cx| store.request(&c.author.email, cx));
+                        }
                         let labels = item
                             .oid()
                             .and_then(|oid| list_snapshot.labels.get(&oid).cloned())
@@ -689,6 +750,7 @@ impl Render for GraphView {
                             .flatten();
                         let data = RowData {
                             selected: is_selected,
+                            compared: partner.is_some() && item.oid() == partner,
                             ix,
                             row: list_snapshot.rows[ix].clone(),
                             item,
@@ -737,8 +799,13 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
             true,
         ),
     };
-    let initials = match &data.item {
-        GraphItem::Commit(c) if !c.is_merge() => Some(format::initials(&c.author.name)),
+    let avatar = match &data.item {
+        GraphItem::Commit(c) if !c.is_merge() => {
+            Some(match ctx.avatars.read(cx).image(&c.author.email) {
+                Some(image) => NodeAvatar::Image(image),
+                None => NodeAvatar::Initials(format::initials(&c.author.name)),
+            })
+        }
         _ => None,
     };
     let ix = data.ix;
@@ -752,8 +819,13 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .w_full()
         .text_sm()
         .cursor_pointer()
-        .when(data.selected, |this| this.bg(theme.list_active))
-        .when(!data.selected, |this| {
+        .when(data.selected || data.compared, |this| {
+            this.bg(theme.list_active)
+        })
+        .when(data.compared, |this| {
+            this.border_y_1().border_color(theme.primary)
+        })
+        .when(!data.selected && !data.compared, |this| {
             this.hover(|s| s.bg(theme.list_hover))
         })
         .when(data.dimmed, |this| this.opacity(DIMMED))
@@ -766,10 +838,15 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                 }
             });
         })
-        .on_click(move |_, window, cx| {
+        .on_click(move |event, window, cx| {
+            let compare = event.modifiers().secondary(cx);
             view.update(cx, |this, cx| {
                 window.focus(&this.focus_handle, cx);
-                this.select_index(ix, cx);
+                if compare {
+                    this.compare_index(ix, cx);
+                } else {
+                    this.select_index(ix, cx);
+                }
             });
         })
         .when(s.show_refs, |this| {
@@ -778,7 +855,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .child(render_graph_cell(
             &data.row,
             &data.item,
-            initials,
+            avatar,
             ctx.graph_width,
             ctx.row_height,
             ctx.dark,
@@ -905,10 +982,16 @@ fn lane_x(origin: Pixels, lane: u16) -> Pixels {
 }
 
 /// Celda del grafo: líneas pintadas en un canvas y el nodo encima.
+/// Lo que se pinta dentro del nodo de un commit.
+enum NodeAvatar {
+    Initials(String),
+    Image(Arc<gpui::Image>),
+}
+
 fn render_graph_cell(
     row: &Row,
     item: &GraphItem,
-    initials: Option<String>,
+    avatar: Option<NodeAvatar>,
     width: Pixels,
     height: Pixels,
     dark: bool,
@@ -941,25 +1024,33 @@ fn render_graph_cell(
             .absolute()
             .size_full(),
         )
-        .when_some(initials, |this, initials| {
-            this.child(
-                div()
-                    .absolute()
-                    .left(node_x - px(AVATAR / 2.0))
-                    .top(height / 2.0 - px(AVATAR / 2.0))
-                    .size(px(AVATAR))
-                    .rounded_full()
-                    .bg(node_color)
-                    .border_2()
-                    .border_color(node_color)
-                    .flex()
-                    .items_center()
-                    .justify_center()
+        .when_some(avatar, |this, avatar| {
+            let node = div()
+                .absolute()
+                .left(node_x - px(AVATAR / 2.0))
+                .top(height / 2.0 - px(AVATAR / 2.0))
+                .size(px(AVATAR))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(node_color)
+                .border_2()
+                .border_color(node_color)
+                .flex()
+                .items_center()
+                .justify_center();
+            this.child(match avatar {
+                NodeAvatar::Initials(initials) => node
                     .text_size(px(8.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(gpui::black())
                     .child(initials),
-            )
+                NodeAvatar::Image(image) => node.child(
+                    gpui::img(image)
+                        .size_full()
+                        .rounded_full()
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
+            })
         })
 }
 

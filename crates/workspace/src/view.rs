@@ -4,13 +4,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use freekraken_db::activity::{ActivityEntry, Scope};
-use freekraken_db::repositories::Repository;
+use freekraken_graph_view::AvatarStore;
 use freekraken_i18n::{t, t_with};
-use freekraken_settings::{Appearance, Settings, SettingsWatcher};
+use freekraken_settings::{Appearance, AvatarStyle, Settings, SettingsWatcher};
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{InputEvent, InputState};
+use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::notification::Notification;
 use gpui::component::status_bar::StatusBar;
 use gpui::component::{
@@ -19,21 +20,20 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EntityId, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::Services;
 use crate::actions::{
-    CONTEXT, FocusFilter, OpenRepository, ToggleActivityLog, ToggleFullscreen, ToggleLeftPanel,
-    ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
+    CONTEXT, FocusFilter, ToggleActivityLog, ToggleFullscreen, ToggleLeftPanel, ToggleRightPanel,
+    ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::tabs::RepoTab;
 
 const BASE_REM: f32 = 16.0;
 const ZOOM_STEP: f32 = 0.1;
-const RECENT_LIMIT: i64 = 8;
 const ACTIVITY_LIMIT: i64 = 200;
 
 /// Vista raíz de la ventana principal.
@@ -43,7 +43,7 @@ pub struct Workspace {
     left_open: bool,
     right_open: bool,
     activity_open: bool,
-    recent: Vec<Repository>,
+    pub(crate) home: crate::home::HomeState,
     activity: Vec<ActivityEntry>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tabs: Vec<RepoTab>,
@@ -53,6 +53,8 @@ pub struct Workspace {
     pub(crate) filter: Entity<InputState>,
     /// Repos cuya primera carga ya se anotó en el Activity Log.
     pub(crate) logged_loads: HashSet<EntityId>,
+    /// Avatares compartidos por todas las pestañas.
+    pub(crate) avatars: Entity<AvatarStore>,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,13 +91,22 @@ impl Workspace {
                 }
             }),
         ];
+        let home = crate::home::HomeState::new(window, cx);
+        let avatars = cx.new(|_| {
+            AvatarStore::new(
+                services.paths.avatars_dir(),
+                settings.appearance.avatars == AvatarStyle::Avatar,
+                settings.privacy.remote_avatars,
+            )
+        });
         let mut this = Self {
             services,
             settings,
+            avatars,
             left_open: true,
             right_open: true,
             activity_open: false,
-            recent: Vec::new(),
+            home,
             activity: Vec::new(),
             focus_handle,
             tabs: Vec::new(),
@@ -106,7 +117,7 @@ impl Workspace {
             _settings_watcher: watcher,
             _subscriptions: subscriptions,
         };
-        this.reload_recent(cx);
+        this.reload_repos(cx);
         this
     }
 
@@ -198,6 +209,13 @@ impl Workspace {
                     .update(cx, |graph, cx| graph.set_row_height(height, cx));
             }
         }
+        self.avatars.update(cx, |store, cx| {
+            store.configure(
+                settings.appearance.avatars == AvatarStyle::Avatar,
+                settings.privacy.remote_avatars,
+                cx,
+            );
+        });
         if settings.graph != self.settings.graph {
             for tab in &self.tabs {
                 let graph = settings.graph.clone();
@@ -237,21 +255,6 @@ impl Workspace {
             })
             .detach();
         cx.notify();
-    }
-
-    pub(crate) fn reload_recent(&mut self, cx: &mut Context<Self>) {
-        let db = self.services.db.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { freekraken_db::repositories::recent(&db, RECENT_LIMIT) });
-        cx.spawn(async move |this, cx| {
-            let recent = task.await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.recent = recent;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn reload_activity(&mut self, cx: &mut Context<Self>) {
@@ -343,14 +346,20 @@ impl Workspace {
 
     // ── Render ───────────────────────────────────────────────────────────
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "render declarativo de la barra de pestañas"
+    )]
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_icon = if cx.theme().is_dark() {
             IconName::Sun
         } else {
             IconName::Moon
         };
+        let view = cx.entity();
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
-            let active = self.active == Some(ix);
+            let tab_path = tab.repo.read(cx).path().to_path_buf();
+            let active = self.active == Some(ix) && !self.home.open;
             let title = tab.title(cx);
             let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
             h_flex()
@@ -376,6 +385,22 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_tab(ix, window, cx);
                 }))
+                .on_drag(
+                    DraggedTab {
+                        ix,
+                        title: title.clone().into(),
+                    },
+                    |tab, _, _, cx| cx.new(|_| tab.clone()),
+                )
+                .drag_over::<DraggedTab>(|style, _, _, cx| {
+                    style
+                        .bg(cx.theme().list_hover)
+                        .border_b_2()
+                        .border_color(cx.theme().primary)
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    this.move_tab(dragged.ix, ix, window, cx);
+                }))
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)),
@@ -393,6 +418,7 @@ impl Workspace {
                             this.close_tab(ix, window, cx);
                         })),
                 )
+                .context_menu(tab_menu(view.clone(), ix, tab_path.clone()))
         });
         TitleBar::new().child(
             h_flex()
@@ -417,14 +443,29 @@ impl Workspace {
                                 .tooltip(t("toolbar.coming_soon")),
                         )
                         .children(tabs)
+                        .when(self.home.open && !self.tabs.is_empty(), |this| {
+                            this.child(
+                                h_flex()
+                                    .id("home-tab")
+                                    .h(px(28.))
+                                    .px_3()
+                                    .gap_1()
+                                    .rounded_t(px(6.))
+                                    .text_sm()
+                                    .bg(cx.theme().background)
+                                    .text_color(cx.theme().foreground)
+                                    .child(Icon::new(IconName::House).xsmall())
+                                    .child(t("tabs.home")),
+                            )
+                        })
                         .child(
                             Button::new("tab-new")
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Plus))
-                                .tooltip(t("tabs.open"))
+                                .tooltip(t("tabs.new_tab"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.on_open_repository(&OpenRepository, window, cx);
+                                    this.show_home(window, cx);
                                 })),
                         ),
                 )
@@ -502,103 +543,13 @@ impl Workspace {
             .size_full()
             .bg(cx.theme().background)
             .when(pending_consent, |this| this.child(self.render_consent(cx)));
-        if let Some(tab) = self.active_tab() {
-            let (body, _) = tab.center(cx);
-            return center.child(div().flex_1().min_h_0().child(body));
+        match self.active_tab() {
+            Some(tab) if !self.home.open => {
+                let (body, _) = tab.center(cx);
+                center.child(div().flex_1().min_h_0().child(body))
+            }
+            _ => center.child(div().flex_1().min_h_0().child(self.render_home(cx))),
         }
-        center.child(
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(
-                    Icon::new(IconName::FolderGit2)
-                        .size(px(48.))
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .child(div().text_xl().child(t("empty.title")))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t("empty.subtitle")),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .pt_2()
-                        .child(
-                            Button::new("empty-open")
-                                .primary()
-                                .icon(Icon::new(IconName::FolderOpen))
-                                .label(t("empty.open"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.on_open_repository(&OpenRepository, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("empty-clone")
-                                .outline()
-                                .label(t("empty.clone"))
-                                .disabled(true),
-                        )
-                        .child(
-                            Button::new("empty-create")
-                                .outline()
-                                .label(t("empty.create"))
-                                .disabled(true),
-                        ),
-                )
-                .child(self.render_recent(cx)),
-        )
-    }
-
-    fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .pt_6()
-            .w(px(360.))
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t("empty.recent").to_uppercase()),
-            )
-            .when(self.recent.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t("empty.no_recent")),
-                )
-            })
-            .children(self.recent.iter().enumerate().map(|(ix, repo)| {
-                let path = PathBuf::from(&repo.path);
-                h_flex()
-                    .id(("recent", ix))
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .text_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().list_hover))
-                    .when(repo.missing, |this| this.opacity(0.5))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_paths(vec![path.clone()], window, cx);
-                    }))
-                    .child(Icon::new(IconName::FolderGit2))
-                    .child(div().flex_shrink_0().child(repo.display_name().to_owned()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(repo.path.clone()),
-                    )
-            }))
     }
 
     fn render_consent(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -762,6 +713,67 @@ impl Workspace {
 
 /// Muestra un error como notificación si la ventana tiene la raíz de
 /// gpui-kit (en los tests sin raíz solo queda en el log).
+/// Pestaña que se arrastra para reordenarla.
+#[derive(Clone)]
+struct DraggedTab {
+    ix: usize,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(28.))
+            .px_3()
+            .gap_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .text_sm()
+            .child(Icon::new(IconName::FolderGit2).xsmall())
+            .child(self.title.clone())
+    }
+}
+
+/// Menú contextual de una pestaña.
+fn tab_menu(
+    view: Entity<Workspace>,
+    ix: usize,
+    path: PathBuf,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    move |menu, _, _| {
+        let item =
+            |key: &str, action: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
+                let view = view.clone();
+                PopupMenuItem::new(t(key)).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| action(this, ix, window, cx));
+                })
+            };
+        let copy_path = path.clone();
+        let reveal_path = path.clone();
+        menu.item(item("tabs.menu.close", Workspace::close_tab))
+            .item(item("tabs.menu.close_others", Workspace::close_other_tabs))
+            .item(item(
+                "tabs.menu.close_right",
+                Workspace::close_tabs_to_right,
+            ))
+            .separator()
+            .item(
+                PopupMenuItem::new(t("tabs.menu.copy_path")).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        copy_path.display().to_string(),
+                    ));
+                }),
+            )
+            .item(
+                PopupMenuItem::new(t("tabs.menu.reveal")).on_click(move |_, _, cx| {
+                    cx.reveal_path(&reveal_path);
+                }),
+            )
+    }
+}
+
 pub(crate) fn notify_error(window: &mut Window, message: String, cx: &mut App) {
     if window.root::<gpui::base::Root>().flatten().is_some() {
         window.push_notification(Notification::error(message), cx);

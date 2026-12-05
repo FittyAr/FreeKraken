@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use freekraken_git::{CommitDetail, GitError, Oid, RepoReader};
+use freekraken_git::{CommitDetail, FileChange, GitError, Oid, RepoReader};
 use freekraken_git_gix::GixRepo;
 use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
@@ -28,6 +28,36 @@ pub enum DetailState {
     Loading(Oid),
     Ready(Arc<CommitDetail>),
     Failed(SharedString),
+}
+
+/// Comparación entre dos commits (GRAPH-17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    /// El commit más antiguo de los dos.
+    pub base: Oid,
+    /// El más nuevo.
+    pub target: Oid,
+    pub files: Vec<FileChange>,
+}
+
+/// Estado de la comparación en curso.
+#[derive(Debug, Clone)]
+pub enum CompareState {
+    None,
+    Loading { base: Oid, target: Oid },
+    Ready(Arc<Comparison>),
+    Failed(SharedString),
+}
+
+impl CompareState {
+    /// Commits comparados, si hay comparación.
+    pub fn pair(&self) -> Option<(Oid, Oid)> {
+        match self {
+            CompareState::Loading { base, target } => Some((*base, *target)),
+            CompareState::Ready(c) => Some((c.base, c.target)),
+            CompareState::None | CompareState::Failed(_) => None,
+        }
+    }
 }
 
 /// Eventos para las vistas que observan el repo.
@@ -55,6 +85,9 @@ pub struct Repository {
     selected: Option<NodeId>,
     detail: DetailState,
     detail_task: Option<Task<()>>,
+    compare: CompareState,
+    compare_partner: Option<Oid>,
+    compare_task: Option<Task<()>>,
     last_load_ms: Option<u64>,
     /// Rama cuyos commits se resaltan (nombre de la etiqueta).
     highlight: Option<String>,
@@ -96,6 +129,9 @@ impl Repository {
             selected: None,
             detail: DetailState::None,
             detail_task: None,
+            compare: CompareState::None,
+            compare_partner: None,
+            compare_task: None,
             last_load_ms: None,
             highlight: None,
             _watcher: watcher,
@@ -163,6 +199,72 @@ impl Repository {
     }
 
     /// Duración de la última carga completa.
+    pub fn comparison(&self) -> &CompareState {
+        &self.compare
+    }
+
+    /// Segundo commit marcado para comparar con el seleccionado.
+    pub fn compare_partner(&self) -> Option<Oid> {
+        self.compare_partner
+    }
+
+    /// Compara el commit seleccionado con `other`. El más antiguo de los dos
+    /// (el que queda más abajo en el grafo) hace de base.
+    pub fn compare_with(&mut self, other: Oid, cx: &mut Context<Self>) {
+        let Some(NodeId::Commit(selected)) = self.selected else {
+            self.select(NodeId::Commit(other), cx);
+            return;
+        };
+        if selected == other {
+            self.clear_compare(cx);
+            return;
+        }
+        let row = |oid: Oid| {
+            self.snapshot
+                .as_ref()
+                .and_then(|s| s.items.iter().position(|i| i.oid() == Some(oid)))
+        };
+        let (base, target) = if row(other) >= row(selected) {
+            (other, selected)
+        } else {
+            (selected, other)
+        };
+        self.compare_partner = Some(other);
+        self.compare = CompareState::Loading { base, target };
+        let reader = self.reader.clone();
+        let task = cx.background_spawn(async move { reader.compare(base, target) });
+        self.compare_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.compare.pair() != Some((base, target)) {
+                    return;
+                }
+                this.compare = match result {
+                    Ok(files) => CompareState::Ready(Arc::new(Comparison {
+                        base,
+                        target,
+                        files,
+                    })),
+                    Err(err) => CompareState::Failed(err.to_string().into()),
+                };
+                cx.emit(RepoEvent::DetailChanged);
+                cx.notify();
+            });
+        }));
+        cx.emit(RepoEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    /// Vuelve al detalle de un solo commit.
+    pub fn clear_compare(&mut self, cx: &mut Context<Self>) {
+        if self.compare_partner.take().is_some() {
+            self.compare = CompareState::None;
+            self.compare_task = None;
+            cx.emit(RepoEvent::SelectionChanged);
+            cx.notify();
+        }
+    }
+
     pub fn last_load_ms(&self) -> Option<u64> {
         self.last_load_ms
     }
@@ -287,7 +389,15 @@ impl Repository {
 
     /// Selecciona una fila y carga el detalle si es un commit.
     pub fn select(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        if self.selected == Some(node) && self.compare_partner.is_none() {
+            return;
+        }
+        self.compare_partner = None;
+        self.compare = CompareState::None;
+        self.compare_task = None;
         if self.selected == Some(node) {
+            cx.emit(RepoEvent::SelectionChanged);
+            cx.notify();
             return;
         }
         self.selected = Some(node);

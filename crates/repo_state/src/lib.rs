@@ -12,6 +12,6 @@ mod snapshot;
 mod watch;
 
 pub use filter::{RefFilter, RefKey};
-pub use repository::{DetailState, LoadState, RepoEvent, Repository};
+pub use repository::{CompareState, Comparison, DetailState, LoadState, RepoEvent, Repository};
 pub use snapshot::{GraphItem, NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
 pub use watch::{Change, RepoWatcher, classify};

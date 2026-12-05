@@ -335,6 +335,48 @@ fn full_context_diff_is_the_whole_file() {
 }
 
 #[test]
+fn compare_two_commits_like_git_diff() {
+    let repo = TestRepo::new();
+    let base = repo.commit("a.txt", "uno\n", "Base");
+    repo.commit("b.txt", "nuevo\n", "Añade b");
+    let target = repo.commit("a.txt", "uno\ndos\n", "Cambia a");
+    let gix = open(&repo);
+    let files = gix.compare(oid(&base), oid(&target)).unwrap();
+    let summary: Vec<_> = files
+        .iter()
+        .map(|f| {
+            (
+                f.path.display().to_string(),
+                f.status,
+                f.additions,
+                f.deletions,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("a.txt".to_owned(), FileStatus::Modified, 1, 0),
+            ("b.txt".to_owned(), FileStatus::Added, 1, 0),
+        ]
+    );
+    let expected = repo.git(&["diff", "--name-status", &base, &target]);
+    assert_eq!(expected.trim(), "M\ta.txt\nA\tb.txt");
+
+    let diff = gix
+        .compare_file_diff(oid(&base), oid(&target), Path::new("a.txt"), 3)
+        .unwrap();
+    assert!(
+        diff.to_patch().contains(" uno\n+dos\n"),
+        "{}",
+        diff.to_patch()
+    );
+    // Al revés, el archivo añadido aparece como borrado.
+    let back = gix.compare(oid(&target), oid(&base)).unwrap();
+    assert_eq!(back[1].status, FileStatus::Deleted);
+}
+
+#[test]
 fn huge_files_are_flagged_instead_of_diffed() {
     let repo = TestRepo::new();
     let line = "x".repeat(1023) + "\n";

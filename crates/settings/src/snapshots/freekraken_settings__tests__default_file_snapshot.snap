@@ -1,6 +1,5 @@
 ---
 source: crates/settings/src/lib.rs
-assertion_line: 248
 expression: "toml::to_string(&Settings::default()).unwrap()"
 ---
 [general]
@@ -29,6 +28,7 @@ wrap = false
 context_lines = 3
 
 [privacy]
+remote_avatars = false
 activity_log_retention_days = 30
 audit_log_retention_days = 180
 

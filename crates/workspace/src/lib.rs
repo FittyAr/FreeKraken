@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 
 pub mod actions;
 mod detail;
+mod home;
 mod services;
 mod sidebar;
 mod tabs;

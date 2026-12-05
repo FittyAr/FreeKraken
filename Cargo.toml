@@ -12,8 +12,10 @@ publish = false
 
 [workspace.dependencies]
 # Crates internos
+freekraken-avatars = { path = "crates/avatars" }
 freekraken-db = { path = "crates/db" }
 freekraken-diff-view = { path = "crates/diff_view" }
+freekraken-fuzzy = { path = "crates/fuzzy" }
 freekraken-git = { path = "crates/git" }
 freekraken-git-gix = { path = "crates/git_gix" }
 freekraken-graph = { path = "crates/graph" }
@@ -68,6 +70,8 @@ jiff = { version = "1", features = ["serde"] }
 rust-i18n = "4"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
+ureq = "3"
+nucleo-matcher = "0.3"
 sys-locale = "0.3"
 futures = "0.3"
 serde_norway = "0.9"
@@ -103,6 +107,8 @@ unwrap_used = "warn"
 # Las dependencias se compilan optimizadas para que la UI sea fluida en debug.
 [profile.dev.package."*"]
 opt-level = 2
+# Sin depuración completa en dependencias: `target/` crece mucho menos.
+debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"

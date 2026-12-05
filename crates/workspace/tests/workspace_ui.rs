@@ -112,7 +112,7 @@ fn theme_toggle_is_persisted(cx: &mut TestAppContext) {
 
 // ── Repos y pestañas ─────────────────────────────────────────────────────
 
-use freekraken_repo_state::{DetailState, GraphItem, NodeId};
+use freekraken_repo_state::{CompareState, DetailState, GraphItem, NodeId};
 use freekraken_test_support::TestRepo;
 use freekraken_workspace::actions::{CloseTab, NextTab};
 
@@ -251,6 +251,57 @@ fn commit_files_open_a_diff_that_esc_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn two_commits_can_be_compared(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("comparar");
+    let base: freekraken_git::Oid = repo.head().parse().unwrap();
+    repo.commit("nuevo.txt", "a\n", "Añade nuevo");
+    repo.commit("README.md", "# comparar\nmás\n", "Cambia README");
+    let head: freekraken_git::Oid = repo.head().parse().unwrap();
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    // Se selecciona el más antiguo y se compara con el más nuevo: el orden
+    // se decide por la posición en el grafo.
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.update(h.cx, |r, cx| {
+        r.select(NodeId::Commit(base), cx);
+        r.compare_with(head, cx);
+    });
+    h.cx.run_until_parked();
+    active.read_with(h.cx, |r, _| {
+        let CompareState::Ready(c) = r.comparison() else {
+            panic!("comparación sin cargar");
+        };
+        assert_eq!((c.base, c.target), (base, head));
+        let paths: Vec<_> = c
+            .files
+            .iter()
+            .map(|f| f.path.display().to_string())
+            .collect();
+        assert_eq!(paths, ["README.md", "nuevo.txt"]);
+    });
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_file_diff("README.md".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let diff = ws.read_with(h.cx, |w, _| w.active_diff()).unwrap();
+    diff.read_with(h.cx, |d, _| {
+        let target = d.target().unwrap();
+        assert_eq!((target.base, target.commit), (Some(base), head));
+        assert!(d.file_diff().is_some());
+    });
+
+    // Cerrar la comparación cierra también su diff.
+    active.update(h.cx, freekraken_repo_state::Repository::clear_compare);
+    h.cx.run_until_parked();
+    assert!(diff.read_with(h.cx, |d, _| !d.is_open()));
+}
+
+#[gpui::test]
 fn history_and_blame_stack_over_the_graph(cx: &mut TestAppContext) {
     let h = open(cx);
     let repo = sample_repo("historia");
@@ -325,6 +376,72 @@ fn graph_search_filters_and_columns(cx: &mut TestAppContext) {
     graph.update(h.cx, |g, cx| g.change_settings(|s| s.show_sha = false, cx));
     h.cx.run_until_parked();
     assert!(!saved_settings(&h.services).graph.show_sha);
+}
+
+#[gpui::test]
+fn home_page_manages_known_repos(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    assert!(ws.read_with(h.cx, |w, _| w.is_home_open()));
+
+    let repo = sample_repo("gestor");
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| !w.is_home_open()));
+
+    // «+» vuelve a la página de inicio sin cerrar la pestaña.
+    ws.update_in(h.cx, Workspace::show_home);
+    h.cx.run_until_parked();
+    let id = ws.read_with(h.cx, |w, _| {
+        assert!(w.is_home_open());
+        assert_eq!(w.tab_count(), 1);
+        w.known_repos()[0].id
+    });
+
+    // Alias, favorito y grupo se guardan y el alias llega a la pestaña.
+    let db = h.services.db.clone();
+    freekraken_db::repositories::set_alias(&db, id, Some("Mi gestor")).unwrap();
+    freekraken_db::repositories::set_group(&db, id, Some("Trabajo")).unwrap();
+    ws.update(h.cx, Workspace::reload_known_repos);
+    h.cx.run_until_parked();
+    ws.read_with(h.cx, |w, cx| {
+        let known = &w.known_repos()[0];
+        assert_eq!(known.display_name(), "Mi gestor");
+        assert_eq!(known.group_name.as_deref(), Some("Trabajo"));
+        assert_eq!(w.tab_titles(cx), ["Mi gestor"]);
+    });
+
+    // Activar la pestaña cierra la página de inicio.
+    ws.update_in(h.cx, |w, window, cx| w.activate_tab_at(0, window, cx));
+    assert!(ws.read_with(h.cx, |w, _| !w.is_home_open()));
+}
+
+#[gpui::test]
+fn tabs_reorder_and_close_from_the_menu(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repos = [sample_repo("uno"), sample_repo("dos"), sample_repo("tres")];
+    let ws = h.workspace.clone();
+    let paths = repos.iter().map(|r| r.path().to_path_buf()).collect();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(paths, window, cx));
+    h.cx.run_until_parked();
+    let titles = |h: &mut Harness<'_>| ws.read_with(h.cx, Workspace::tab_titles);
+    let mut h = h;
+    let names = titles(&mut h);
+    assert_eq!(names.len(), 3);
+    // La activa (la última abierta) sigue activa después de moverla.
+    ws.update_in(h.cx, |w, window, cx| w.move_tab(2, 0, window, cx));
+    assert_eq!(
+        titles(&mut h),
+        [names[2].clone(), names[0].clone(), names[1].clone()]
+    );
+    assert_eq!(ws.read_with(h.cx, |w, _| w.active_index()), Some(0));
+
+    ws.update_in(h.cx, |w, window, cx| w.close_tabs_to_right(1, window, cx));
+    assert_eq!(titles(&mut h), [names[2].clone(), names[0].clone()]);
+    ws.update_in(h.cx, |w, window, cx| w.close_other_tabs(1, window, cx));
+    assert_eq!(titles(&mut h), [names[0].clone()]);
+    assert_eq!(ws.read_with(h.cx, |w, _| w.active_index()), Some(0));
 }
 
 #[gpui::test]

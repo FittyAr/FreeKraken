@@ -3,6 +3,13 @@ app:
   name: "FreeKraken"
   tagline: "Free Git client"
 tabs:
+  menu:
+    close: "Close"
+    close_others: "Close others"
+    close_right: "Close tabs to the right"
+    copy_path: "Copy path"
+    reveal: "Show in file manager"
+  home: "Home"
   launchpad: "Launchpad"
   new_tab: "New tab"
   close: "Close tab (Ctrl+W)"
@@ -36,6 +43,11 @@ left:
   empty: "Open a repository to see its branches"
   filter: "Filter (Ctrl+Alt+F)"
 right:
+  compare_hint: "Ctrl+click (⌘+click) another commit to compare them"
+  compare_title: "Commit comparison"
+  compare_close: "Close the comparison"
+  compare_base: "From"
+  compare_target: "To"
   title: "Commit"
   empty: "Select a commit or the work in progress"
   loading: "Loading commit…"
@@ -81,6 +93,8 @@ activity:
   repo_opened: "Repository opened: %{name}"
   repo_loaded: "History loaded: %{name}"
 graph:
+  avatars: "Author avatars"
+  remote_avatars: "Download avatars (sends the email hash)"
   search: "Search message, author or SHA (Ctrl+F)"
   match_position: "%{n} of %{total}"
   match_count: "%{count} matches"
@@ -144,3 +158,19 @@ history:
 blame:
   title: "Blame of %{path}"
   loading: "Computing blame…"
+
+home:
+  search: "Search repos by name or path"
+  results: "Results"
+  favorites: "Favorites"
+  recent: "Recent"
+  favorite: "Mark as favorite"
+  unfavorite: "Remove from favorites"
+  rename: "Change alias"
+  alias_placeholder: "Alias (empty to use the folder name)"
+  group: "Move to a group"
+  group_placeholder: "Group name"
+  new_group: "New group…"
+  no_group: "No group"
+  remove: "Remove from the list (deletes nothing on disk)"
+  missing: "Not found"

@@ -162,6 +162,7 @@ impl FileHistoryView {
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         let target = DiffTarget {
             commit: revision.commit.oid,
+            base: None,
             files: Arc::from([revision.path.clone()]),
             path: revision.path,
         };

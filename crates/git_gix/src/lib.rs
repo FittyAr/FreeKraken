@@ -271,36 +271,27 @@ impl RepoReader for GixRepo {
 
     fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff> {
         let repo = self.local();
-        let commit = repo
-            .find_commit(to_gix(oid)?)
-            .map_err(|_| GitError::ObjectNotFound(oid.to_string()))?;
+        let commit = find_commit(&repo, oid)?;
         let changes = tree_changes(&repo, &commit)?;
-        let change = changes
-            .iter()
-            .find(|c| path_of(c.location()) == path)
-            .ok_or_else(|| GitError::ObjectNotFound(path.display().to_string()))?;
-        let (status, old_path, old_id, new_id) = describe_change(change);
-        let old = load_side(&repo, old_id)?;
-        let new = load_side(&repo, new_id)?;
-        let too_large = old.too_large() || new.too_large();
-        let binary = !too_large && (old.is_binary() || new.is_binary());
-        let hunks = if binary || too_large {
-            Vec::new()
-        } else {
-            build_hunks(&old.text(), &new.text(), context)
-        };
-        Ok(FileDiff {
-            path: path.to_path_buf(),
-            old_path,
-            status,
-            binary,
-            too_large,
-            old_size: old.size(),
-            new_size: new.size(),
-            old_blob: old_id.filter(|id| !id.is_null()).map(to_oid),
-            new_blob: new_id.filter(|id| !id.is_null()).map(to_oid),
-            hunks,
-        })
+        file_diff(&repo, &changes, path, context)
+    }
+
+    fn compare(&self, base: Oid, target: Oid) -> Result<Vec<FileChange>> {
+        let repo = self.local();
+        let changes = compare_changes(&repo, base, target)?;
+        summarize_changes(&repo, &changes)
+    }
+
+    fn compare_file_diff(
+        &self,
+        base: Oid,
+        target: Oid,
+        path: &Path,
+        context: u32,
+    ) -> Result<FileDiff> {
+        let repo = self.local();
+        let changes = compare_changes(&repo, base, target)?;
+        file_diff(&repo, &changes, path, context)
     }
 
     fn blob(&self, id: Oid, max_bytes: u64) -> Result<Option<Vec<u8>>> {
@@ -454,6 +445,12 @@ fn read_submodules(repo: &gix::Repository) -> Vec<Submodule> {
         .collect()
 }
 
+fn find_commit(repo: &gix::Repository, oid: Oid) -> Result<gix::Commit<'_>> {
+    repo.find_commit(to_gix(oid)?)
+        .map_err(|_| GitError::ObjectNotFound(oid.to_string()))
+}
+
+/// Cambios de un commit respecto a su primer padre (o al árbol vacío).
 fn tree_changes(
     repo: &gix::Repository,
     commit: &gix::Commit<'_>,
@@ -470,11 +467,63 @@ fn tree_changes(
         ),
         None => None,
     };
-    let mut changes = repo
-        .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
-        .map_err(be)?;
+    diff_trees(repo, old_tree.as_ref(), &new_tree)
+}
+
+/// Cambios entre los árboles de dos commits cualesquiera.
+fn compare_changes(
+    repo: &gix::Repository,
+    base: Oid,
+    target: Oid,
+) -> Result<Vec<gix::object::tree::diff::ChangeDetached>> {
+    let old_tree = find_commit(repo, base)?.tree().map_err(be)?;
+    let new_tree = find_commit(repo, target)?.tree().map_err(be)?;
+    diff_trees(repo, Some(&old_tree), &new_tree)
+}
+
+fn diff_trees(
+    repo: &gix::Repository,
+    old: Option<&gix::Tree<'_>>,
+    new: &gix::Tree<'_>,
+) -> Result<Vec<gix::object::tree::diff::ChangeDetached>> {
+    let mut changes = repo.diff_tree_to_tree(old, Some(new), None).map_err(be)?;
     changes.retain(|c| !c.entry_mode().is_tree());
     Ok(changes)
+}
+
+/// Diff completo de `path` dentro de una lista de cambios.
+fn file_diff(
+    repo: &gix::Repository,
+    changes: &[gix::object::tree::diff::ChangeDetached],
+    path: &Path,
+    context: u32,
+) -> Result<FileDiff> {
+    let change = changes
+        .iter()
+        .find(|c| path_of(c.location()) == path)
+        .ok_or_else(|| GitError::ObjectNotFound(path.display().to_string()))?;
+    let (status, old_path, old_id, new_id) = describe_change(change);
+    let old = load_side(repo, old_id)?;
+    let new = load_side(repo, new_id)?;
+    let too_large = old.too_large() || new.too_large();
+    let binary = !too_large && (old.is_binary() || new.is_binary());
+    let hunks = if binary || too_large {
+        Vec::new()
+    } else {
+        build_hunks(&old.text(), &new.text(), context)
+    };
+    Ok(FileDiff {
+        path: path.to_path_buf(),
+        old_path,
+        status,
+        binary,
+        too_large,
+        old_size: old.size(),
+        new_size: new.size(),
+        old_blob: old_id.filter(|id| !id.is_null()).map(to_oid),
+        new_blob: new_id.filter(|id| !id.is_null()).map(to_oid),
+        hunks,
+    })
 }
 
 /// Estado, ruta anterior y blobs antes y después de un cambio.
@@ -583,9 +632,16 @@ fn is_binary(data: &[u8]) -> bool {
 }
 
 fn changed_files(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<FileChange>> {
-    let changes = tree_changes(repo, commit)?;
+    summarize_changes(repo, &tree_changes(repo, commit)?)
+}
+
+/// Lista de archivos con líneas añadidas y borradas.
+fn summarize_changes(
+    repo: &gix::Repository,
+    changes: &[gix::object::tree::diff::ChangeDetached],
+) -> Result<Vec<FileChange>> {
     let mut files = Vec::with_capacity(changes.len());
-    for change in &changes {
+    for change in changes {
         let (status, old_path, old_id, new_id) = describe_change(change);
         let old = load_side(repo, old_id)?;
         let new = load_side(repo, new_id)?;
