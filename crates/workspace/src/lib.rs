@@ -9,6 +9,7 @@ extern crate gpui_kit as gpui;
 pub mod actions;
 mod detail;
 mod home;
+mod palette;
 mod services;
 mod sidebar;
 mod tabs;
@@ -16,5 +17,6 @@ mod tree;
 mod view;
 
 pub use actions::{CONTEXT, init};
+pub use palette::PaletteMode;
 pub use services::Services;
 pub use view::Workspace;

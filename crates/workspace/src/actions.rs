@@ -23,6 +23,8 @@ actions!(
         PreviousTab,
         Refresh,
         FocusFilter,
+        ToggleCommandPalette,
+        QuickOpen,
     ]
 );
 
@@ -56,6 +58,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f5", Refresh, ctx),
         KeyBinding::new(primary!("r"), Refresh, ctx),
         KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
+        KeyBinding::new(primary!("shift-p"), ToggleCommandPalette, ctx),
+        KeyBinding::new(primary!("p"), QuickOpen, ctx),
     ]);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);

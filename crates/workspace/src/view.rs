@@ -27,9 +27,10 @@ use gpui::{
 
 use crate::Services;
 use crate::actions::{
-    CONTEXT, FocusFilter, ToggleActivityLog, ToggleFullscreen, ToggleLeftPanel, ToggleRightPanel,
-    ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
+    CONTEXT, FocusFilter, QuickOpen, ToggleActivityLog, ToggleCommandPalette, ToggleFullscreen,
+    ToggleLeftPanel, ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
+use crate::palette::PaletteMode;
 use crate::tabs::RepoTab;
 
 const BASE_REM: f32 = 16.0;
@@ -44,6 +45,7 @@ pub struct Workspace {
     right_open: bool,
     activity_open: bool,
     pub(crate) home: crate::home::HomeState,
+    pub(crate) palette: Option<crate::palette::Palette>,
     activity: Vec<ActivityEntry>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tabs: Vec<RepoTab>,
@@ -107,6 +109,7 @@ impl Workspace {
             right_open: true,
             activity_open: false,
             home,
+            palette: None,
             activity: Vec::new(),
             focus_handle,
             tabs: Vec::new(),
@@ -831,6 +834,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
             .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.toggle_palette(PaletteMode::Commands, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                this.toggle_palette(PaletteMode::QuickOpen, window, cx);
+            }))
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -838,7 +848,8 @@ impl Render for Workspace {
             .child(self.render_toolbar(cx))
             .child(div().flex_1().min_h_0().child(panels))
             .children(activity)
-            .child(self.render_status_bar(cx));
+            .child(self.render_status_bar(cx))
+            .children(self.render_palette(cx));
         window_border().child(content)
     }
 }

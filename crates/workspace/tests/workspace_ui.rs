@@ -445,6 +445,69 @@ fn tabs_reorder_and_close_from_the_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("paleta");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    // Ctrl+Shift+P abre la paleta; la búsqueda difusa ordena los resultados.
+    h.cx.simulate_keystrokes("ctrl-shift-p");
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| w.is_palette_open()));
+    let toggle_left = freekraken_i18n::t("palette.toggle_left");
+    let all = ws.read_with(h.cx, |w, _| w.palette_labels());
+    assert!(all.contains(&toggle_left));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_palette_query(&toggle_left, window, cx);
+    });
+    h.cx.run_until_parked();
+    let labels = ws.read_with(h.cx, |w, _| w.palette_labels());
+    assert_eq!(labels[0], toggle_left);
+
+    // Confirmar ejecuta la acción y cierra la paleta.
+    let before = ws.read_with(h.cx, |w, _| w.is_left_open());
+    ws.update_in(h.cx, |w, window, cx| w.confirm_palette(0, window, cx));
+    h.cx.run_until_parked();
+    ws.read_with(h.cx, |w, _| {
+        assert!(!w.is_palette_open());
+        assert_eq!(w.is_left_open(), !before);
+    });
+
+    // Ctrl+P solo ofrece destinos: elegir una rama selecciona su commit.
+    h.cx.simulate_keystrokes("ctrl-p");
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_palette_query("feature/x", window, cx);
+    });
+    h.cx.run_until_parked();
+    let labels = ws.read_with(h.cx, |w, _| w.palette_labels());
+    assert_eq!(labels[0], "feature/x");
+    assert!(!labels.contains(&toggle_left));
+    ws.update_in(h.cx, |w, window, cx| w.confirm_palette(0, window, cx));
+    h.cx.run_until_parked();
+    let tip: freekraken_git::Oid = repo
+        .git(&["rev-parse", "feature/x"])
+        .trim()
+        .parse()
+        .unwrap();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    assert_eq!(
+        active.read_with(h.cx, |r, _| r.selected()),
+        Some(NodeId::Commit(tip))
+    );
+
+    // Esc cierra sin ejecutar nada.
+    h.cx.simulate_keystrokes("ctrl-shift-p");
+    h.cx.run_until_parked();
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| !w.is_palette_open()));
+}
+
+#[gpui::test]
 fn tabs_close_cycle_and_restore(cx: &mut TestAppContext) {
     let h = open(cx);
     let a = sample_repo("a");

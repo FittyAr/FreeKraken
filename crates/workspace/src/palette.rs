@@ -1,0 +1,405 @@
+//! Paleta de comandos y selector rápido (CMD-01, CMD-02).
+//!
+//! Ctrl+Shift+P (⌘⇧P) lista acciones, pestañas, repos conocidos y ramas del
+//! repo activo. Ctrl+P (⌘P) muestra solo pestañas, repos y ramas. El orden
+//! lo decide la búsqueda difusa de `freekraken_fuzzy`; el componente de
+//! gpui-kit pinta la lista y gestiona el teclado.
+
+#![allow(
+    clippy::too_many_lines,
+    reason = "listas de entradas y render declarativos"
+)]
+
+use std::path::PathBuf;
+
+use freekraken_fuzzy::Fuzzy;
+use freekraken_git::Oid;
+use freekraken_i18n::{t, t_with};
+use freekraken_repo_state::NodeId;
+use freekraken_ui::IconName;
+use gpui::component::command::{Command, CommandItem, CommandState};
+use gpui::component::{ActiveTheme as _, Icon, h_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Action, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, Styled as _, Window, div, px,
+};
+
+use crate::Workspace;
+use crate::actions::{
+    CloseTab, FocusFilter, NextTab, OpenRepository, PreviousTab, Refresh, ToggleActivityLog,
+    ToggleFullscreen, ToggleLeftPanel, ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
+};
+
+const WIDTH: f32 = 560.0;
+
+/// Qué muestra la paleta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    /// Todo: acciones, pestañas, repos y ramas.
+    Commands,
+    /// Solo destinos: pestañas, repos y ramas.
+    QuickOpen,
+}
+
+/// Lo que hace una entrada al confirmarla.
+enum Target {
+    Action(Box<dyn Action>),
+    Home,
+    Tab(usize),
+    Repo(PathBuf),
+    Commit(Oid),
+}
+
+struct Entry {
+    label: String,
+    /// Texto secundario (ruta, tipo de ref).
+    detail: Option<String>,
+    icon: IconName,
+    target: Target,
+}
+
+/// Estado de la paleta abierta.
+pub(crate) struct Palette {
+    mode: PaletteMode,
+    state: Entity<CommandState>,
+    entries: Vec<Entry>,
+    /// Índices de `entries` que coinciden, en orden de relevancia.
+    filtered: Vec<usize>,
+}
+
+impl Workspace {
+    pub fn toggle_palette(
+        &mut self,
+        mode: PaletteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette.as_ref().is_some_and(|p| p.mode == mode) {
+            self.close_palette(window, cx);
+            return;
+        }
+        let entries = self.palette_entries(mode, cx);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        self.palette = Some(Palette {
+            mode,
+            state,
+            filtered: (0..entries.len()).collect(),
+            entries,
+        });
+        cx.notify();
+    }
+
+    pub fn is_palette_open(&self) -> bool {
+        self.palette.is_some()
+    }
+
+    /// Etiquetas visibles en la paleta, en orden (para tests).
+    pub fn palette_labels(&self) -> Vec<String> {
+        self.palette.as_ref().map_or_else(Vec::new, |p| {
+            p.filtered
+                .iter()
+                .map(|&i| p.entries[i].label.clone())
+                .collect()
+        })
+    }
+
+    /// Escribe en el buscador de la paleta (para tests).
+    pub fn set_palette_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = &self.palette {
+            let query = query.to_owned();
+            palette
+                .state
+                .update(cx, |state, cx| state.set_query(query, window, cx));
+        }
+    }
+
+    /// Ejecuta la entrada visible `row` (para tests y el teclado).
+    pub fn confirm_palette(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.take() else {
+            return;
+        };
+        let Some(entry) = palette
+            .filtered
+            .get(row)
+            .and_then(|&ix| palette.entries.into_iter().nth(ix))
+        else {
+            cx.notify();
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        match entry.target {
+            Target::Action(action) => window.dispatch_action(action, cx),
+            Target::Home => self.show_home(window, cx),
+            Target::Tab(ix) => self.activate_tab(ix, window, cx),
+            Target::Repo(path) => self.open_paths(vec![path], window, cx),
+            Target::Commit(oid) => {
+                if let Some(tab) = self.active_tab() {
+                    let (graph, repo) = (tab.graph.clone(), tab.repo.clone());
+                    repo.update(cx, |repo, cx| repo.select(NodeId::Commit(oid), cx));
+                    self.home.open = false;
+                    let focus = graph.focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn filter_palette(&mut self, query: &str, cx: &mut Context<Self>) {
+        let Some(palette) = &mut self.palette else {
+            return;
+        };
+        let keys: Vec<String> = palette
+            .entries
+            .iter()
+            .map(|e| match &e.detail {
+                Some(detail) => format!("{} {detail}", e.label),
+                None => e.label.clone(),
+            })
+            .collect();
+        palette.filtered = Fuzzy::new()
+            .rank(query, keys.iter().map(String::as_str))
+            .into_iter()
+            .map(|m| m.index)
+            .collect();
+        cx.notify();
+    }
+
+    fn palette_entries(&self, mode: PaletteMode, cx: &gpui::App) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        if mode == PaletteMode::Commands {
+            let action = |key: &str, icon: IconName, action: Box<dyn Action>| Entry {
+                label: t(key),
+                detail: None,
+                icon,
+                target: Target::Action(action),
+            };
+            entries.extend([
+                action(
+                    "palette.open_repo",
+                    IconName::FolderOpen,
+                    Box::new(OpenRepository),
+                ),
+                Entry {
+                    label: t("palette.home"),
+                    detail: None,
+                    icon: IconName::House,
+                    target: Target::Home,
+                },
+                action("palette.refresh", IconName::RefreshCw, Box::new(Refresh)),
+                action("palette.close_tab", IconName::X, Box::new(CloseTab)),
+                action(
+                    "palette.next_tab",
+                    IconName::ChevronRight,
+                    Box::new(NextTab),
+                ),
+                action(
+                    "palette.previous_tab",
+                    IconName::ArrowLeft,
+                    Box::new(PreviousTab),
+                ),
+                action(
+                    "palette.toggle_left",
+                    IconName::PanelLeft,
+                    Box::new(ToggleLeftPanel),
+                ),
+                action(
+                    "palette.toggle_right",
+                    IconName::PanelRight,
+                    Box::new(ToggleRightPanel),
+                ),
+                action(
+                    "palette.toggle_activity",
+                    IconName::Activity,
+                    Box::new(ToggleActivityLog),
+                ),
+                action(
+                    "palette.filter_refs",
+                    IconName::Search,
+                    Box::new(FocusFilter),
+                ),
+                action(
+                    "palette.toggle_theme",
+                    IconName::Moon,
+                    Box::new(ToggleTheme),
+                ),
+                action(
+                    "palette.fullscreen",
+                    IconName::Layers,
+                    Box::new(ToggleFullscreen),
+                ),
+                action("palette.zoom_in", IconName::Plus, Box::new(ZoomIn)),
+                action("palette.zoom_out", IconName::ChevronDown, Box::new(ZoomOut)),
+                action("palette.zoom_reset", IconName::Rows2, Box::new(ZoomReset)),
+            ]);
+        }
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            entries.push(Entry {
+                label: tab.title(cx),
+                detail: Some(t("palette.kind_tab")),
+                icon: IconName::FolderGit2,
+                target: Target::Tab(ix),
+            });
+        }
+        let open: Vec<PathBuf> = self.open_repo_paths(cx);
+        for repo in &self.home.repos {
+            let path = PathBuf::from(&repo.path);
+            if open.contains(&path) || repo.missing {
+                continue;
+            }
+            entries.push(Entry {
+                label: repo.display_name().to_owned(),
+                detail: Some(repo.path.clone()),
+                icon: IconName::FolderOpen,
+                target: Target::Repo(path),
+            });
+        }
+        if let Some(snapshot) = self
+            .active_tab()
+            .and_then(|t| t.repo.read(cx).snapshot().cloned())
+        {
+            let refs = &snapshot.refs;
+            for branch in &refs.branches {
+                entries.push(Entry {
+                    label: branch.name.clone(),
+                    detail: Some(t("palette.kind_branch")),
+                    icon: IconName::GitBranch,
+                    target: Target::Commit(branch.target),
+                });
+            }
+            for branch in &refs.remote_branches {
+                entries.push(Entry {
+                    label: branch.short_name(),
+                    detail: Some(t("palette.kind_remote")),
+                    icon: IconName::Cloud,
+                    target: Target::Commit(branch.target),
+                });
+            }
+            for tag in &refs.tags {
+                entries.push(Entry {
+                    label: tag.name.clone(),
+                    detail: Some(t("palette.kind_tag")),
+                    icon: IconName::Tag,
+                    target: Target::Commit(tag.target),
+                });
+            }
+        }
+        entries
+    }
+
+    pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let palette = self.palette.as_ref()?;
+        let view = cx.entity();
+        let theme = cx.theme().clone();
+        let items = palette.filtered.iter().map(|&ix| {
+            let entry = &palette.entries[ix];
+            let item = CommandItem::new()
+                .label(entry.label.clone())
+                .icon(Icon::new(entry.icon));
+            match (&entry.target, &entry.detail) {
+                // Las acciones las ejecuta `confirm_palette`, no el componente.
+                (Target::Action(_), _) | (_, None) => item,
+                (_, Some(detail)) => {
+                    let label: SharedString = entry.label.clone().into();
+                    let detail: SharedString = detail.clone().into();
+                    let icon = entry.icon;
+                    item.child(move |_, cx| {
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
+                            .child(div().flex_shrink_0().child(label.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(detail.clone()),
+                            )
+                    })
+                }
+            }
+        });
+        let placeholder = match palette.mode {
+            PaletteMode::Commands => t("palette.placeholder"),
+            PaletteMode::QuickOpen => t("palette.quick_placeholder"),
+        };
+        let (query_view, confirm_view, cancel_view, outside_view) =
+            (view.clone(), view.clone(), view.clone(), view);
+        let count = palette.filtered.len();
+        Some(
+            div()
+                .id("palette-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .pt(px(72.))
+                .bg(gpui::black().opacity(0.2))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    outside_view.update(cx, |this, cx| this.close_palette(window, cx));
+                })
+                .child(
+                    div()
+                        .id("palette")
+                        .w(px(WIDTH))
+                        .max_h(px(440.))
+                        .rounded(theme.radius_lg)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Command::new(&palette.state)
+                                .filterable(false)
+                                .placeholder(placeholder)
+                                .max_h(px(400.))
+                                .items(items)
+                                .empty(|_, _, _| div().p_3().text_sm().child(t("palette.empty")))
+                                .on_query(move |query, _, cx| {
+                                    let query = query.to_owned();
+                                    query_view
+                                        .update(cx, |this, cx| this.filter_palette(&query, cx));
+                                })
+                                .on_confirm(move |index, window, cx| {
+                                    confirm_view.update(cx, |this, cx| {
+                                        this.confirm_palette(index.row, window, cx);
+                                    });
+                                })
+                                .on_cancel(move |window, cx| {
+                                    cancel_view
+                                        .update(cx, |this, cx| this.close_palette(window, cx));
+                                }),
+                        )
+                        .when(count > 0, |this| {
+                            this.child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t_with(
+                                        "palette.count",
+                                        &[("count", &count.to_string())],
+                                    )),
+                            )
+                        }),
+                ),
+        )
+    }
+}
