@@ -227,6 +227,14 @@ impl Workspace {
     ) {
         let Some(tab) = self.active_tab() else { return };
         let working = working(tab.repo.read(cx));
+        // Un archivo en conflicto se abre en la herramienta de conflictos.
+        let conflicted = side_files(&working, side)
+            .iter()
+            .any(|f| f.path == path && f.status == freekraken_git::FileStatus::Conflicted);
+        if conflicted {
+            self.open_conflict(path, window, cx);
+            return;
+        }
         let files: Arc<[PathBuf]> = side_files(&working, side)
             .iter()
             .map(|f| f.path.clone())
@@ -398,6 +406,15 @@ impl Workspace {
                 {
                     tab.commit.reset(window, cx);
                 }
+            }
+            Err(err) if outcome.stopped => {
+                // Conflictos: no es un fallo; el aviso de arriba guía al usuario.
+                tracing::warn!(
+                    target: ACTIVITY_TARGET,
+                    "{}",
+                    t_with("ops.stopped", &[("name", &outcome.label)])
+                );
+                tracing::debug!(%err, "operación detenida por conflictos");
             }
             Err(err) => {
                 let title = t_with("ops.failed", &[("name", &outcome.label)]);
@@ -816,6 +833,42 @@ fn wip_file_menu(
                 move |this, window, cx| {
                     this.wip_action(vec![p.clone()], WipAction::Discard, window, cx);
                 }
+            }),
+        ));
+    }
+    if status == FileStatus::Conflicted {
+        for (key, side) in [
+            (
+                "conflict.take_ours",
+                freekraken_repo_state::ConflictSide::Ours,
+            ),
+            (
+                "conflict.take_theirs",
+                freekraken_repo_state::ConflictSide::Theirs,
+            ),
+        ] {
+            menu = menu.item(item(
+                t(key),
+                Rc::new({
+                    let p = p.clone();
+                    move |this, _, cx| {
+                        this.run_operation(
+                            Operation::Resolve {
+                                paths: vec![p.clone()],
+                                side: Some(side),
+                            },
+                            cx,
+                        );
+                    }
+                }),
+            ));
+        }
+    } else {
+        menu = menu.item(item(
+            t("menu.external_diff"),
+            Rc::new({
+                let p = p.clone();
+                move |this, window, cx| this.launch_difftool(&p, None, None, window, cx)
             }),
         ));
     }

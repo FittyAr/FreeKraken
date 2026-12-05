@@ -541,3 +541,211 @@ fn commit_template_skips_comments() {
     let git = cli(&repo);
     assert_eq!(git.commit_template().as_deref(), Some("Resumen\n\nCuerpo"));
 }
+
+/// Dos ramas que tocan la misma línea de `a.txt`.
+fn diverged(repo: &TestRepo) {
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "nuestro\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "suyo\n", "Tema");
+    repo.commit("b.txt", "b\n", "Tema 2");
+    repo.checkout("main");
+}
+
+#[test]
+fn predicts_and_resolves_merge_conflicts() {
+    use crate::{ConflictSide, MergeMode, Sequence};
+    let repo = TestRepo::new();
+    diverged(&repo);
+    let git = cli(&repo);
+    assert_eq!(
+        git.predict_conflicts("main", "tema").unwrap(),
+        [PathBuf::from("a.txt")]
+    );
+    assert!(git.predict_conflicts("main", "main").unwrap().is_empty());
+
+    let err = git.merge("tema", MergeMode::Default, None).unwrap_err();
+    assert!(matches!(err, GitError::Command { .. }));
+    let text = git
+        .conflict_text(Path::new("a.txt"), ["nuestro", "base", "suyo"])
+        .unwrap();
+    assert_eq!(
+        text,
+        "<<<<<<< nuestro\nnuestro\n||||||| base\nbase\n=======\nsuyo\n>>>>>>> suyo\n"
+    );
+    let versions = git.conflict_versions(Path::new("a.txt"));
+    assert_eq!(versions.base.as_deref(), Some("base\n"));
+    assert_eq!(versions.ours.as_deref(), Some("nuestro\n"));
+    assert_eq!(versions.theirs.as_deref(), Some("suyo\n"));
+
+    git.resolve_with(&[PathBuf::from("a.txt")], ConflictSide::Theirs)
+        .unwrap();
+    git.sequence_continue(Sequence::Merge).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "suyo\n"
+    );
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+}
+
+#[test]
+fn merge_abort_and_squash() {
+    use crate::{MergeMode, Sequence};
+    let repo = TestRepo::new();
+    diverged(&repo);
+    let git = cli(&repo);
+    let head = repo.head();
+    git.merge("tema", MergeMode::NoFastForward, None)
+        .unwrap_err();
+    git.sequence_abort(Sequence::Merge).unwrap();
+    assert_eq!(repo.head(), head);
+    assert!(git.sequence_skip(Sequence::Merge).is_err());
+
+    // Squash de una rama sin conflictos: deja los cambios en el índice.
+    repo.branch("limpia");
+    repo.checkout("limpia");
+    repo.commit("c.txt", "c\n", "C");
+    repo.checkout("main");
+    git.merge("limpia", MergeMode::Squash, None).unwrap();
+    assert_eq!(repo.head(), head);
+    let (staged, _) = status_of(&repo);
+    assert_eq!(staged, [("c.txt".to_owned(), 'A')]);
+}
+
+#[test]
+fn rebase_cherry_pick_and_revert() {
+    use crate::Sequence;
+    let repo = TestRepo::new();
+    diverged(&repo);
+    let git = cli(&repo);
+    let tema2 = repo
+        .git(&["rev-parse", "tema"])
+        .trim()
+        .parse::<freekraken_git::Oid>()
+        .unwrap();
+
+    git.cherry_pick(&[tema2]).unwrap();
+    assert!(repo.path().join("b.txt").exists());
+    git.revert(
+        repo.head().trim().parse::<freekraken_git::Oid>().unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(!repo.path().join("b.txt").exists());
+
+    // Rebase con conflicto: se salta el commit en conflicto; «Tema 2» ya
+    // está arriba (cherry-pick) y git lo omite.
+    git.rebase("main", Some("tema")).unwrap_err();
+    let state = freekraken_git::InProgress::detect(&git.git_dir().unwrap()).unwrap();
+    assert_eq!(state.kind, freekraken_git::InProgressKind::Rebase);
+    assert_eq!(state.branch.as_deref(), Some("tema"));
+    assert_eq!(state.step, Some((1, 1)));
+    git.sequence_skip(Sequence::Rebase).unwrap();
+    assert_eq!(
+        repo.git(&["log", "--format=%s", "-3"]),
+        "Revert \"Tema 2\"\nTema 2\nMain"
+    );
+}
+
+#[test]
+fn interactive_rebase_follows_the_todo() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let one = repo.commit("b.txt", "b\n", "Uno");
+    let two = repo.commit("c.txt", "c\n", "Dos");
+    let three = repo.commit("d.txt", "d\n", "Tres");
+    let git = cli(&repo);
+    let step = |action, commit: &str, message: Option<&str>| crate::RebaseStep {
+        action,
+        commit: commit.parse().unwrap(),
+        message: message.map(str::to_owned),
+    };
+    let steps = [
+        step(
+            crate::RebaseAction::Reword,
+            &three,
+            Some("Tres nuevo\n\nCuerpo"),
+        ),
+        step(crate::RebaseAction::Pick, &one, None),
+        step(crate::RebaseAction::Fixup, &two, None),
+    ];
+    git.rebase_interactive("HEAD~3", &steps).unwrap();
+    assert_eq!(
+        repo.git(&["log", "--format=%s", "-3"]),
+        "Uno\nTres nuevo\nBase"
+    );
+    assert_eq!(repo.git(&["log", "--format=%b", "-1", "HEAD~1"]), "Cuerpo");
+    assert!(repo.path().join("c.txt").exists());
+    assert!(
+        !git.git_dir()
+            .unwrap()
+            .join("freekraken-rebase-todo")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_patches_and_signatures() {
+    let repo = TestRepo::new();
+    let base = repo.commit("a.txt", "a\n", "Base");
+    let second = repo.commit("a.txt", "a2\n", "Cambio");
+    let git = cli(&repo);
+    let base = base.trim().parse::<freekraken_git::Oid>().unwrap();
+    let second = second.trim().parse::<freekraken_git::Oid>().unwrap();
+
+    git.restore_file(base, Path::new("a.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a\n"
+    );
+    repo.git(&["checkout", "HEAD", "--", "a.txt"]);
+
+    let patch = git.create_patch(second).unwrap();
+    assert!(patch.contains("Subject: [PATCH] Cambio"));
+    repo.git(&["reset", "--hard", "HEAD~1"]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cambio.patch");
+    std::fs::write(&file, &patch).unwrap();
+    git.apply_patch_file(&file, true).unwrap();
+    assert_eq!(repo.git(&["log", "--format=%s", "-1"]), "Cambio");
+
+    let signature = git.signature(second).unwrap();
+    assert!(!signature.is_signed());
+    assert!(!signature.is_good());
+}
+
+#[test]
+fn clone_init_and_worktrees() {
+    let source = TestRepo::new();
+    source.commit("a.txt", "a\n", "Base");
+    source.commit("b.txt", "b\n", "Dos");
+    let base = cli(&source);
+    let dir = tempfile::tempdir().unwrap();
+
+    let dest = dir.path().join("clon");
+    crate::clone(
+        &crate::CloneOptions {
+            url: source.path().display().to_string(),
+            dest: dest.clone(),
+            depth: Some(1),
+            ..crate::CloneOptions::default()
+        },
+        &base,
+        &AtomicBool::new(false),
+        &mut no_progress,
+    )
+    .unwrap();
+    assert!(dest.join("b.txt").exists());
+
+    let empty = dir.path().join("nuevo");
+    crate::init(&empty, Some("principal"), &base).unwrap();
+    assert!(empty.join(".git").is_dir());
+
+    let tree = dir.path().join("arbol");
+    base.worktree_add(&tree, "trabajo", true).unwrap();
+    assert!(tree.join("a.txt").exists());
+    assert_eq!(source.git(&["branch", "--list", "trabajo"]), "+ trabajo");
+    base.worktree_remove(&tree, false).unwrap();
+    assert!(!tree.exists());
+}

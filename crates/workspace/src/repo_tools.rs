@@ -1,0 +1,587 @@
+//! Clonar e iniciar repos, parches, worktrees, submódulos, herramientas
+//! externas y arrastrar una rama sobre otra.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use freekraken_git::Oid;
+use freekraken_git_cli::{CloneOptions, GitCli, Progress};
+use freekraken_i18n::{t, t_with};
+use freekraken_repo_state::{MergeMode, Operation};
+use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::checkbox::Checkbox;
+use gpui::component::input::{Input, InputState};
+use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, Styled as _, Task, Window, div, px,
+};
+
+use crate::Workspace;
+use crate::ref_menu::MenuAction;
+
+/// Clonado en curso.
+pub(crate) struct CloneJob {
+    label: String,
+    progress: Option<Progress>,
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+/// Rama que se arrastra en el panel izquierdo.
+#[derive(Debug, Clone)]
+pub(crate) struct DraggedRef(pub String);
+
+impl Render for DraggedRef {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .child(Icon::new(IconName::GitBranch).xsmall())
+            .child(self.0.clone())
+    }
+}
+
+/// Formulario de clonado.
+pub(crate) struct CloneForm {
+    url: Entity<InputState>,
+    parent: Entity<InputState>,
+    shallow: bool,
+    blobless: bool,
+    submodules: bool,
+}
+
+/// Carpeta que `git clone` crearía para `url`.
+pub(crate) fn repo_name_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let last = trimmed.rsplit(['/', ':', '\\']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn home_dir() -> PathBuf {
+    directories::UserDirs::new().map_or_else(|| PathBuf::from("."), |d| d.home_dir().to_path_buf())
+}
+
+impl CloneForm {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder(t("clone.url_placeholder")));
+        let parent = cx.new(|cx| InputState::new(window, cx).placeholder(t("clone.parent")));
+        parent.update(cx, |input, cx| {
+            input.set_value(home_dir().display().to_string(), window, cx);
+        });
+        Self {
+            url,
+            parent,
+            shallow: false,
+            blobless: false,
+            submodules: true,
+        }
+    }
+
+    fn options(&self, cx: &gpui::App) -> Option<CloneOptions> {
+        let url = self.url.read(cx).value().trim().to_owned();
+        let name = repo_name_from_url(&url)?;
+        let parent = PathBuf::from(self.parent.read(cx).value().trim());
+        Some(CloneOptions {
+            url,
+            dest: parent.join(name),
+            branch: None,
+            depth: self.shallow.then_some(1),
+            blobless: self.blobless,
+            recurse_submodules: self.submodules,
+        })
+    }
+}
+
+impl Render for CloneForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dest = self
+            .options(cx)
+            .map(|o| t_with("clone.dest", &[("path", &o.dest.display().to_string())]));
+        let _ = window;
+        v_flex()
+            .gap_2()
+            .child(Input::new(&self.url))
+            .child(Input::new(&self.parent))
+            .when_some(dest, |this, dest| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(dest),
+                )
+            })
+            .child(
+                Checkbox::new("clone-shallow")
+                    .label(t("clone.shallow"))
+                    .checked(self.shallow)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.shallow = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("clone-blobless")
+                    .label(t("clone.blobless"))
+                    .checked(self.blobless)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.blobless = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("clone-submodules")
+                    .label(t("clone.submodules"))
+                    .checked(self.submodules)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.submodules = *checked;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+impl Workspace {
+    /// `git` con el entorno de la app (askpass) en `dir`.
+    fn base_git(&self, dir: &Path) -> GitCli {
+        self.services
+            .git_env
+            .iter()
+            .fold(GitCli::new(dir), |git, (key, value)| {
+                git.with_env(key.clone(), value.clone())
+            })
+    }
+
+    /// Diálogo para clonar un repo.
+    pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let form = cx.new(|cx| CloneForm::new(window, cx));
+        let url_changed = cx.subscribe(&form.read(cx).url.clone(), {
+            let form = form.clone();
+            move |_, _, _: &gpui::component::input::InputEvent, cx| {
+                form.update(cx, |_, cx| cx.notify());
+            }
+        });
+        self.prompt_subscriptions = vec![url_changed];
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let start = {
+                let this = this.clone();
+                let form = form.clone();
+                Button::new("clone-start")
+                    .primary()
+                    .label(t("clone.start"))
+                    .on_click(move |_, window, cx| {
+                        let Some(options) = form.read(cx).options(cx) else {
+                            return;
+                        };
+                        let _ = this.update(cx, |this, cx| this.start_clone(options, window, cx));
+                        window.close_dialog(cx);
+                    })
+            };
+            dialog
+                .title(t("clone.title"))
+                .w(px(560.))
+                .child(form.clone())
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("clone-cancel")
+                                .label(t("wip.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(start),
+                )
+        });
+    }
+
+    /// Clona en segundo plano y abre el repo al terminar.
+    pub fn start_clone(
+        &mut self,
+        options: CloneOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloning.is_some() {
+            return;
+        }
+        let base = self.base_git(&home_dir());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
+        let dest = options.dest.clone();
+        let label = repo_name_from_url(&options.url).unwrap_or_default();
+        tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("clone.started", &[("name", &label)]));
+        let task = cx.background_spawn({
+            let cancel = cancel.clone();
+            async move {
+                freekraken_git_cli::clone(&options, &base, &cancel, &mut |p| {
+                    let _ = tx.unbounded_send(p);
+                })
+            }
+        });
+        let job_task = cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(progress) = rx.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(job) = &mut this.cloning {
+                        job.progress = Some(progress);
+                        cx.notify();
+                    }
+                });
+            }
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.cloning = None;
+                match result {
+                    Ok(_) => {
+                        this.home.open = false;
+                        this.open_paths(vec![dest], window, cx);
+                    }
+                    Err(err) => {
+                        let title = t("clone.failed");
+                        tracing::error!(target: ACTIVITY_TARGET, "{title}: {err}");
+                        crate::view::notify_error(window, format!("{title}\n{err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.cloning = Some(CloneJob {
+            label,
+            progress: None,
+            cancel,
+            _task: job_task,
+        });
+        cx.notify();
+    }
+
+    /// Indicador del clonado en la barra de estado.
+    pub(crate) fn render_clone_status(&self, _: &mut Context<Self>) -> Option<AnyElement> {
+        let job = self.cloning.as_ref()?;
+        let mut text = t_with("clone.running", &[("name", &job.label)]);
+        if let Some(progress) = &job.progress {
+            text.push_str(" · ");
+            text.push_str(&progress.stage);
+            if let Some(percent) = progress.percent {
+                let _ = write!(text, " {percent} %");
+            }
+        }
+        let cancel = job.cancel.clone();
+        Some(
+            h_flex()
+                .gap_2()
+                .child(Icon::new(IconName::LoaderCircle).xsmall())
+                .child(div().child(text))
+                .child(
+                    Button::new("cancel-clone")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .tooltip(t("ops.cancel"))
+                        .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Elige una carpeta, crea un repo vacío en ella y lo abre.
+    pub fn init_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("init.prompt").into()),
+        });
+        let base = self.base_git(&home_dir());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let target = path.clone();
+            let result = cx
+                .background_spawn(async move { freekraken_git_cli::init(&target, None, &base) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    this.home.open = false;
+                    this.open_paths(vec![path], window, cx);
+                }
+                Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── Parches ────────────────────────────────────────────────────────────
+
+    /// Guarda `oid` como archivo de parche.
+    pub fn save_patch(&mut self, oid: Oid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.read(cx);
+        let git = repo.git().clone();
+        let dir = repo.path().to_path_buf();
+        let chosen = cx.prompt_for_new_path(&dir, Some(&format!("{}.patch", oid.short(7))));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(file))) = chosen.await else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    let patch = git.create_patch(oid)?;
+                    std::fs::write(&file, patch)?;
+                    Ok::<_, freekraken_git::GitError>(file)
+                })
+                .await;
+            let _ = this.update_in(cx, |_, window, cx| match result {
+                Ok(file) => tracing::info!(
+                    target: ACTIVITY_TARGET,
+                    "{}",
+                    t_with("patch.saved", &[("path", &file.display().to_string())])
+                ),
+                Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Elige un archivo de parche y lo aplica como commits (`git am`).
+    pub fn apply_patch_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab().is_none() {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t("patch.apply").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            if let Some(file) = paths.into_iter().next() {
+                let _ = this.update(cx, |this, cx| {
+                    this.run_operation(Operation::ApplyPatchFile { file, am: true }, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ── Archivos de un commit ──────────────────────────────────────────────
+
+    /// Entradas del menú de un archivo en el detalle de un commit.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista, como el resto de menús"
+    )]
+    pub(crate) fn commit_file_entries(
+        &self,
+        commit: Oid,
+        base: Option<Oid>,
+        path: &Path,
+    ) -> Vec<Option<(String, MenuAction)>> {
+        let restore = {
+            let path = path.to_path_buf();
+            Rc::new(
+                move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    let op = Operation::RestoreFile {
+                        commit,
+                        path: path.clone(),
+                    };
+                    this.run_confirmed(op, t("menu.restore_title"), window, cx);
+                },
+            ) as MenuAction
+        };
+        let external = {
+            let path = path.to_path_buf();
+            Rc::new(
+                move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    this.launch_difftool(&path, Some(commit), base, window, cx);
+                },
+            ) as MenuAction
+        };
+        let copy = {
+            let text = path.display().to_string();
+            Rc::new(
+                move |_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                },
+            ) as MenuAction
+        };
+        vec![
+            Some((t("menu.restore_file"), restore)),
+            Some((t("menu.external_diff"), external)),
+            None,
+            Some((t("menu.copy_path"), copy)),
+        ]
+    }
+
+    /// Abre la herramienta de diff externa.
+    pub(crate) fn launch_difftool(
+        &mut self,
+        path: &Path,
+        commit: Option<Oid>,
+        base: Option<Oid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let git = tab.repo.read(cx).git().clone();
+        let tool = self.settings.git.diff_tool.clone();
+        if let Err(err) = git.launch_difftool(path, commit, base, tool.as_deref()) {
+            crate::view::notify_error(window, err.to_string(), cx);
+        }
+    }
+
+    // ── Worktrees y submódulos ─────────────────────────────────────────────
+
+    /// Pide la carpeta y crea un worktree para `branch`.
+    pub(crate) fn prompt_worktree(
+        &mut self,
+        branch: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let root = tab.repo.read(cx).path().to_path_buf();
+        let suggested = root.with_file_name(format!(
+            "{}-{}",
+            root.file_name()
+                .map_or_default(|n| n.to_string_lossy().into_owned()),
+            branch.replace('/', "-")
+        ));
+        self.prompt_text(
+            t_with("menu.worktree_title", &[("name", &branch)]),
+            t("menu.worktree_path"),
+            suggested.display().to_string(),
+            Rc::new(move |this, path, _, cx| {
+                let path = path.trim();
+                if !path.is_empty() {
+                    this.run_operation(
+                        Operation::AddWorktree {
+                            path: PathBuf::from(path),
+                            branch: branch.clone(),
+                            new_branch: false,
+                        },
+                        cx,
+                    );
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Una rama soltada sobre otra: fusionar o hacer rebase.
+    #[allow(clippy::unused_self, reason = "manejador de la vista")]
+    pub(crate) fn on_ref_dropped(
+        &mut self,
+        source: String,
+        target: String,
+        target_is_current: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if source == target || window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let names = [("name", source.clone()), ("current", target.clone())];
+        let names: Vec<(&str, &str)> = names.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let merge_label = t_with("menu.merge_into", &names);
+        let rebase_label = t_with("menu.rebase_onto", &names);
+        window.open_dialog(cx, move |dialog, _, _| {
+            let merge = {
+                let (this, source) = (this.clone(), source.clone());
+                Button::new("drop-merge")
+                    .primary()
+                    .label(merge_label.clone())
+                    .on_click(move |_, window, cx| {
+                        let source = source.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            this.merge_into_current(source, MergeMode::Default, window, cx);
+                        });
+                        window.close_dialog(cx);
+                    })
+            };
+            let rebase = {
+                let (this, source, target) = (this.clone(), source.clone(), target.clone());
+                Button::new("drop-rebase")
+                    .label(rebase_label.clone())
+                    .on_click(move |_, window, cx| {
+                        let op = Operation::Rebase {
+                            onto: source.clone(),
+                            branch: (!target_is_current).then(|| target.clone()),
+                        };
+                        let _ = this.update(cx, |this, cx| this.run_operation(op, cx));
+                        window.close_dialog(cx);
+                    })
+            };
+            dialog
+                .title(t("menu.drop_title"))
+                .w(px(520.))
+                .child(div().text_sm().child(if target_is_current {
+                    t("menu.drop_body")
+                } else {
+                    t("menu.drop_body_other")
+                }))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("drop-cancel")
+                                .label(t("wip.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(rebase)
+                        .when(target_is_current, |this| this.child(merge)),
+                )
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repo_name_from_url;
+
+    #[test]
+    fn repo_names_from_urls() {
+        assert_eq!(
+            repo_name_from_url("https://example.com/org/proyecto.git").as_deref(),
+            Some("proyecto")
+        );
+        assert_eq!(
+            repo_name_from_url("git@example.com:org/otro.git/").as_deref(),
+            Some("otro")
+        );
+        assert_eq!(
+            repo_name_from_url("/srv/repos/local").as_deref(),
+            Some("local")
+        );
+        assert_eq!(repo_name_from_url("  "), None);
+    }
+}

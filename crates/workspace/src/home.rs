@@ -17,7 +17,7 @@ use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -299,16 +299,20 @@ impl Workspace {
                             .child(
                                 Button::new("home-clone")
                                     .outline()
+                                    .icon(Icon::new(IconName::Download))
                                     .label(t("empty.clone"))
-                                    .disabled(true)
-                                    .tooltip(t("toolbar.coming_soon")),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_clone_dialog(window, cx);
+                                    })),
                             )
                             .child(
                                 Button::new("home-create")
                                     .outline()
+                                    .icon(Icon::new(IconName::FolderPlus))
                                     .label(t("empty.create"))
-                                    .disabled(true)
-                                    .tooltip(t("toolbar.coming_soon")),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.init_repository(window, cx);
+                                    })),
                             ),
                     )
                     .when(!empty, |this| {

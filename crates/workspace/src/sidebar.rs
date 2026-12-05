@@ -16,12 +16,13 @@ use gpui::component::menu::ContextMenuExt as _;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
 use crate::Workspace;
 use crate::ref_menu::{RefMenu, ref_menu};
+use crate::repo_tools::DraggedRef;
 use crate::tree::{TreeRow, flatten};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -206,6 +207,11 @@ impl Workspace {
                 .iter()
                 .map(|w| Leaf {
                     current: snapshot.info.workdir.as_deref() == Some(w.path.as_path()),
+                    menu: Some(RefMenu::Worktree {
+                        path: w.path.clone(),
+                        main: w.is_main,
+                        current: snapshot.info.workdir.as_deref() == Some(w.path.as_path()),
+                    }),
                     ..Leaf::plain(
                         IconName::FolderGit2,
                         w.path.file_name().map_or_else(
@@ -263,8 +269,9 @@ impl Workspace {
                 .refs
                 .submodules
                 .iter()
-                .map(|s| {
-                    Leaf::plain(
+                .map(|s| Leaf {
+                    menu: Some(RefMenu::Submodule(s.path.clone())),
+                    ..Leaf::plain(
                         IconName::Package,
                         s.name.clone(),
                         Some(s.path.display().to_string()),
@@ -366,6 +373,16 @@ impl Workspace {
         let label = leaf.label.clone();
         let menu = leaf.menu.clone();
         let click_menu = leaf.menu.clone();
+        // Arrastrar una rama sobre una local: fusionar o hacer rebase.
+        let drag_source = match &leaf.menu {
+            Some(RefMenu::Local { name, .. }) => Some(name.clone()),
+            Some(RefMenu::Remote { remote, name }) => Some(format!("{remote}/{name}")),
+            _ => None,
+        };
+        let drop_target = match &leaf.menu {
+            Some(RefMenu::Local { name, current, .. }) => Some((name.clone(), *current)),
+            _ => None,
+        };
         let view = cx.entity();
         let theme = cx.theme();
         let row = h_flex()
@@ -415,6 +432,17 @@ impl Workspace {
                 )
             })
             .children(buttons)
+            .when_some(drag_source, |row, source| {
+                row.on_drag(DraggedRef(source), |dragged, _, _, cx| {
+                    cx.new(|_| dragged.clone())
+                })
+            })
+            .when_some(drop_target, |row, (target, current)| {
+                row.drag_over::<DraggedRef>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedRef, window, cx| {
+                        this.on_ref_dropped(dragged.0.clone(), target.clone(), current, window, cx);
+                    }))
+            })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     if event.click_count() >= 2 {

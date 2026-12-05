@@ -2495,6 +2495,7 @@ name = "freekraken-git"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -2659,11 +2660,13 @@ name = "freekraken-workspace"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "directories",
  "freekraken-askpass",
  "freekraken-db",
  "freekraken-diff-view",
  "freekraken-fuzzy",
  "freekraken-git",
+ "freekraken-git-cli",
  "freekraken-graph-view",
  "freekraken-history-view",
  "freekraken-i18n",

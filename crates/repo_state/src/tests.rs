@@ -167,3 +167,58 @@ fn failures_are_reported_and_do_not_block_the_queue(cx: &mut TestAppContext) {
         assert_eq!(r.last_outcome().unwrap().kind, "create_tag");
     });
 }
+
+#[gpui::test]
+fn merge_conflicts_stop_and_continue(cx: &mut TestAppContext) {
+    use crate::{ConflictSide, InProgressKind, MergeMode, Sequence};
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "nuestro\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "suyo\n", "Tema");
+    repo.checkout("main");
+    let before = repo.head();
+    let entity = open(cx, &repo);
+
+    entity.update(cx, |r, cx| {
+        r.run(
+            Operation::Merge {
+                target: "tema".into(),
+                mode: MergeMode::Default,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        let outcome = r.last_outcome().unwrap();
+        assert!(outcome.result.is_err());
+        assert!(outcome.stopped);
+        let state = r.snapshot().unwrap().in_progress.clone().unwrap();
+        assert_eq!(state.kind, InProgressKind::Merge);
+    });
+
+    entity.update(cx, |r, cx| {
+        r.run(
+            Operation::Resolve {
+                paths: vec!["a.txt".into()],
+                side: Some(ConflictSide::Ours),
+            },
+            cx,
+        );
+        r.run(Operation::Continue(Sequence::Merge), cx);
+    });
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert!(r.last_outcome().unwrap().result.is_ok());
+        assert_eq!(r.snapshot().unwrap().in_progress, None);
+        assert!(r.undo_label().is_some());
+    });
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+
+    // Deshacer devuelve main a antes del merge.
+    entity.update(cx, Repository::undo);
+    cx.run_until_parked();
+    assert_eq!(repo.head(), before);
+}

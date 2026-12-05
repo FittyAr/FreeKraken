@@ -93,6 +93,8 @@ pub struct Repository {
     status_task: Option<Task<()>>,
     selected: Option<NodeId>,
     detail: DetailState,
+    /// Firma del último commit cuyo detalle se cargó.
+    signature: Option<(Oid, freekraken_git_cli::SignatureStatus)>,
     detail_task: Option<Task<()>>,
     compare: CompareState,
     compare_partner: Option<Oid>,
@@ -148,6 +150,7 @@ impl Repository {
             status_task: None,
             selected: None,
             detail: DetailState::None,
+            signature: None,
             detail_task: None,
             compare: CompareState::None,
             compare_partner: None,
@@ -221,6 +224,14 @@ impl Repository {
 
     pub fn selected(&self) -> Option<NodeId> {
         self.selected
+    }
+
+    /// Estado de la firma de `oid`, si ya se verificó.
+    pub fn signature(&self, oid: Oid) -> Option<&freekraken_git_cli::SignatureStatus> {
+        self.signature
+            .as_ref()
+            .filter(|(of, _)| *of == oid)
+            .map(|(_, signature)| signature)
     }
 
     pub fn detail(&self) -> &DetailState {
@@ -564,7 +575,15 @@ impl Repository {
                 }
             }
         }
+        let stopped = !ok
+            && matches!(job, Job::Run(op) if op.journaled() || matches!(op, Operation::Continue(_) | Operation::Skip(_)))
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|s| freekraken_git::InProgress::detect(&s.info.git_dir))
+                .is_some();
         self.last_outcome = Some(OpOutcome {
+            stopped,
             label,
             op: match job {
                 Job::Run(op) => Some(op.clone()),
@@ -614,19 +633,36 @@ impl Repository {
         };
         self.detail = DetailState::Loading(oid);
         let reader = self.reader.clone();
+        let git = self.git.clone();
         let task = cx.background_spawn(async move { reader.commit_detail(oid) });
         self.detail_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
+            let wanted = this
+                .update(cx, |this, cx| {
+                    if this.selected != Some(NodeId::Commit(oid)) {
+                        return false;
+                    }
+                    this.detail = match result {
+                        Ok(detail) => DetailState::Ready(Arc::new(detail)),
+                        Err(err) => DetailState::Failed(err.to_string().into()),
+                    };
+                    cx.emit(RepoEvent::DetailChanged);
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !wanted {
+                return;
+            }
+            // La firma va aparte: verificarla puede llamar a gpg o ssh.
+            let signature = cx
+                .background_spawn(async move { git.signature(oid).ok() })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                if this.selected != Some(NodeId::Commit(oid)) {
-                    return;
+                if let Some(signature) = signature {
+                    this.signature = Some((oid, signature));
+                    cx.notify();
                 }
-                this.detail = match result {
-                    Ok(detail) => DetailState::Ready(Arc::new(detail)),
-                    Err(err) => DetailState::Failed(err.to_string().into()),
-                };
-                cx.emit(RepoEvent::DetailChanged);
-                cx.notify();
             });
         }));
         cx.notify();

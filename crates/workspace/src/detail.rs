@@ -12,10 +12,11 @@ use freekraken_git::{CommitDetail, FileChange, Oid, Signature};
 use freekraken_graph_view::format::full_date;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{
-    CompareState, Comparison, DetailState, GraphItem, NodeId, RepoSnapshot,
+    CompareState, Comparison, DetailState, GraphItem, NodeId, RepoSnapshot, SignatureStatus,
 };
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::menu::ContextMenuExt as _;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -40,6 +41,10 @@ impl Workspace {
         let selected = repo.selected();
         let snapshot = repo.snapshot().cloned();
         let detail = repo.detail().clone();
+        let signature = match &detail {
+            DetailState::Ready(d) => repo.signature(d.info.oid).cloned(),
+            _ => None,
+        };
         match repo.comparison().clone() {
             CompareState::None => {}
             CompareState::Ready(comparison) => {
@@ -54,7 +59,7 @@ impl Workspace {
         match (selected, detail) {
             (Some(NodeId::Wip), _) => panel.child(self.render_wip_panel(cx)),
             (Some(NodeId::Commit(_)), DetailState::Ready(detail)) => {
-                panel.child(self.render_commit(&detail, cx))
+                panel.child(self.render_commit(&detail, signature.as_ref(), cx))
             }
             (Some(NodeId::Commit(_)), DetailState::Loading(_)) => {
                 panel.child(placeholder(t("right.loading"), cx))
@@ -66,7 +71,12 @@ impl Workspace {
         }
     }
 
-    fn render_commit(&self, detail: &CommitDetail, cx: &mut Context<Self>) -> AnyElement {
+    fn render_commit(
+        &self,
+        detail: &CommitDetail,
+        signature: Option<&SignatureStatus>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let info = &detail.info;
         let theme = cx.theme().clone();
         let parents = self.render_parents(&info.parents, cx).into_any_element();
@@ -114,6 +124,9 @@ impl Workspace {
                     ),
             )
             .child(parents)
+            .when_some(signature.filter(|s| s.is_signed()), |this, signature| {
+                this.child(signature_badge(signature, cx))
+            })
             .child(signature_row(&t("right.author"), &info.author, cx))
             .when(!same_committer, |this| {
                 this.child(signature_row(&t("right.committer"), &info.committer, cx))
@@ -220,6 +233,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let view = cx.entity();
         let additions: u32 = files.iter().map(|f| f.additions).sum();
         let deletions: u32 = files.iter().map(|f| f.deletions).sum();
         // Archivo cuyo diff está abierto, para resaltarlo en la lista.
@@ -259,6 +273,8 @@ impl Workspace {
                     let path = file.path.display().to_string();
                     let is_open = open_path.as_ref() == Some(&file.path);
                     let file_path = file.path.clone();
+                    let menu_path = file.path.clone();
+                    let menu_view = view.clone();
                     let tooltip: SharedString = match &file.old_path {
                         Some(old) => format!("{} → {path}", old.display()).into(),
                         None => path.clone().into(),
@@ -310,6 +326,12 @@ impl Workspace {
                                     .child(format!("−{}", file.deletions)),
                             )
                         })
+                        .context_menu(move |popup, _, cx| {
+                            let entries = menu_view
+                                .read(cx)
+                                .commit_file_entries(commit, base, &menu_path);
+                            crate::ref_menu::fill_menu(&menu_view, entries, popup)
+                        })
                 })),
             )
     }
@@ -343,6 +365,40 @@ fn label(text: &str, cx: &App) -> impl IntoElement {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(text.to_uppercase())
+}
+
+/// Estado de la firma GPG/SSH del commit.
+fn signature_badge(signature: &SignatureStatus, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (icon, color, key) = match signature.code {
+        'G' => (IconName::ShieldCheck, theme.success, "right.signature_good"),
+        'U' => (
+            IconName::ShieldCheck,
+            theme.warning,
+            "right.signature_untrusted",
+        ),
+        'X' | 'Y' => (
+            IconName::ShieldAlert,
+            theme.warning,
+            "right.signature_expired",
+        ),
+        'E' => (
+            IconName::ShieldAlert,
+            theme.muted_foreground,
+            "right.signature_unknown",
+        ),
+        _ => (IconName::ShieldAlert, theme.danger, "right.signature_bad"),
+    };
+    h_flex()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .child(Icon::new(icon).xsmall())
+        .child(if signature.signer.is_empty() {
+            t(key)
+        } else {
+            format!("{} · {}", t(key), signature.signer)
+        })
 }
 
 fn signature_row(title: &str, sig: &Signature, cx: &App) -> impl IntoElement {

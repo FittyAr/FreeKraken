@@ -34,6 +34,14 @@ actions!(
         StashChanges,
         PopStash,
         NewBranch,
+        CloneRepository,
+        InitRepository,
+        ContinueOperation,
+        AbortOperation,
+        SkipCommit,
+        ApplyPatchFile,
+        UpdateSubmodules,
+        LfsPull,
     ]
 );
 

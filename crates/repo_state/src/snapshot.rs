@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use freekraken_git::{
-    CommitInfo, LogQuery, Oid, RefLabel, RefsSnapshot, RepoInfo, RepoReader, Result, Stash,
-    StatusSummary, WorkingStatus,
+    CommitInfo, InProgress, LogQuery, Oid, RefLabel, RefsSnapshot, RepoInfo, RepoReader, Result,
+    Stash, StatusSummary, WorkingStatus,
 };
 use freekraken_graph::{GraphLayout, Node, Row};
 
@@ -65,6 +65,8 @@ pub struct RepoSnapshot {
     pub owner_labels: Vec<RefLabel>,
     /// Hay más commits que los cargados.
     pub has_more: bool,
+    /// Merge, rebase o similar a medias.
+    pub in_progress: Option<InProgress>,
 }
 
 impl RepoSnapshot {
@@ -100,6 +102,7 @@ impl RepoSnapshot {
             owners,
             owner_labels,
             has_more: self.has_more,
+            in_progress: InProgress::detect(&self.info.git_dir),
         }
     }
 
@@ -168,6 +171,7 @@ pub fn build_snapshot(
     let labels = visible.labels();
     let (owners, owner_labels) = compute_owners(&items, &labels);
 
+    let in_progress = InProgress::detect(&info.git_dir);
     Ok(RepoSnapshot {
         info,
         refs,
@@ -179,6 +183,7 @@ pub fn build_snapshot(
         owners,
         owner_labels,
         has_more,
+        in_progress,
     })
 }
 

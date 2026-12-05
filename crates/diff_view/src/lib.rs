@@ -8,7 +8,10 @@
 
 extern crate gpui_kit as gpui;
 
+mod conflict;
 mod preview;
+
+pub use conflict::{ConflictChoice, ConflictEvent, ConflictView};
 
 use std::path::PathBuf;
 use std::rc::Rc;

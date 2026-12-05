@@ -8,6 +8,7 @@ mod diff;
 mod error;
 mod history;
 mod oid;
+mod progress_state;
 mod refs;
 mod worktree;
 
@@ -15,6 +16,7 @@ pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileS
 pub use error::GitError;
 pub use history::{Blame, BlameHunk, FileRevision};
 pub use oid::{Oid, ParseOidError};
+pub use progress_state::{InProgress, InProgressKind};
 pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
     Worktree,

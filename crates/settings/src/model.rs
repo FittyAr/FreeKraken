@@ -192,6 +192,14 @@ pub struct GitSettings {
     pub confirm_discard: bool,
     /// Añadir `Signed-off-by` a los commits.
     pub sign_off: bool,
+    /// Herramienta de merge externa (`git mergetool --tool`); sin valor,
+    /// la de `merge.tool` de git.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_tool: Option<String>,
+    /// Herramienta de diff externa (`git difftool --tool`); sin valor, la
+    /// de `diff.tool` de git.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_tool: Option<String>,
 }
 
 impl Default for GitSettings {
@@ -200,6 +208,8 @@ impl Default for GitSettings {
             pull: PullStrategy::FastForwardOrMerge,
             confirm_discard: true,
             sign_off: false,
+            merge_tool: None,
+            diff_tool: None,
         }
     }
 }

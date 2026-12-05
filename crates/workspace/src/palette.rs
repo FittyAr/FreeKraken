@@ -205,6 +205,46 @@ impl Workspace {
                     IconName::GitBranch,
                     Box::new(NewBranch),
                 ),
+                action(
+                    "palette.clone",
+                    IconName::Download,
+                    Box::new(crate::actions::CloneRepository),
+                ),
+                action(
+                    "palette.init",
+                    IconName::FolderPlus,
+                    Box::new(crate::actions::InitRepository),
+                ),
+                action(
+                    "palette.continue",
+                    IconName::Play,
+                    Box::new(crate::actions::ContinueOperation),
+                ),
+                action(
+                    "palette.abort",
+                    IconName::Ban,
+                    Box::new(crate::actions::AbortOperation),
+                ),
+                action(
+                    "palette.skip",
+                    IconName::SkipForward,
+                    Box::new(crate::actions::SkipCommit),
+                ),
+                action(
+                    "palette.apply_patch",
+                    IconName::FileText,
+                    Box::new(crate::actions::ApplyPatchFile),
+                ),
+                action(
+                    "palette.update_submodules",
+                    IconName::Package,
+                    Box::new(crate::actions::UpdateSubmodules),
+                ),
+                action(
+                    "palette.lfs_pull",
+                    IconName::ArrowDownToLine,
+                    Box::new(crate::actions::LfsPull),
+                ),
                 action("palette.stash", IconName::Archive, Box::new(StashChanges)),
                 action("palette.pop", IconName::ArchiveRestore, Box::new(PopStash)),
                 action("palette.undo", IconName::Undo2, Box::new(Undo)),

@@ -5,11 +5,16 @@
 //! exactamente como lo haría `git` en la terminal. Cada invocación corre sin
 //! terminal ni editor y con las rutas literales.
 
+mod advanced;
 mod journal;
 mod ops;
 mod progress;
 mod runner;
 
+pub use advanced::{
+    CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
+    SignatureStatus, clone, init, rebase_todo,
+};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
 pub use progress::{Progress, ProgressParser};

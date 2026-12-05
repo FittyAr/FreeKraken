@@ -4,6 +4,10 @@ locale = "en"
 # Los comentarios y textos del proyecto están en español; estas palabras son
 # correctas aunque se parezcan a errores comunes en inglés.
 [default.extend-words]
+termine = "termine"
+versiones = "versiones"
+Versiones = "Versiones"
+interactivo = "interactivo"
 alternar = "alternar"
 argumentos = "argumentos"
 autor = "autor"

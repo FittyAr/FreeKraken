@@ -11,7 +11,10 @@ mod detail;
 mod git_actions;
 mod home;
 mod palette;
+mod rebase;
 mod ref_menu;
+mod repo_tools;
+mod sequence;
 mod services;
 mod sidebar;
 mod tabs;
@@ -21,5 +24,6 @@ mod wip;
 
 pub use actions::{CONTEXT, init};
 pub use palette::PaletteMode;
+pub use sequence::SequenceStep;
 pub use services::{AskpassRequests, Services};
 pub use view::Workspace;

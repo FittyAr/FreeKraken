@@ -71,6 +71,15 @@ impl GitCli {
         &self.workdir
     }
 
+    /// El mismo ejecutor (entorno incluido) en otro directorio.
+    #[must_use]
+    pub fn at(&self, workdir: PathBuf) -> Self {
+        Self {
+            workdir,
+            ..self.clone()
+        }
+    }
+
     fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(&self.workdir)
@@ -108,6 +117,23 @@ impl GitCli {
         })
     }
 
+    /// Lanza `git args…` sin esperar (herramientas gráficas externas). Un
+    /// hilo recoge el proceso al terminar.
+    pub fn launch<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<()> {
+        let mut cmd = self.command(args);
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => {
+                GitError::GitNotFound(self.program.display().to_string())
+            }
+            _ => GitError::Io(err),
+        })?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
     /// Ejecuta `git args…`, opcionalmente con `stdin`, y espera.
     pub fn run<S: AsRef<OsStr>>(&self, args: &[S], stdin: Option<&[u8]>) -> Result<CmdOutput> {
         let name = subcommand(args);
@@ -120,6 +146,22 @@ impl GitCli {
         }
         let output = child.wait_with_output()?;
         finish(&name, output.status, &output.stdout, &output.stderr)
+    }
+
+    /// Como [`Self::run`], pero un código de salida distinto de cero no es
+    /// un error: se devuelve junto a la salida (`merge-tree`, `diff --quiet`).
+    pub fn run_code<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<(Option<i32>, CmdOutput)> {
+        let name = subcommand(args);
+        tracing::debug!(command = %name, "git");
+        let child = self.spawn(args, false)?;
+        let output = child.wait_with_output()?;
+        Ok((
+            output.status.code(),
+            CmdOutput {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+        ))
     }
 
     /// Como [`Self::run`] pero informa del progreso (`--progress`) y se puede

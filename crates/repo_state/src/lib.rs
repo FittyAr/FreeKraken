@@ -13,8 +13,12 @@ mod snapshot;
 mod watch;
 
 pub use filter::{RefFilter, RefKey};
-pub use freekraken_git_cli::{CommitOptions, LocalChanges, Progress, PullMode, PushOptions};
-pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp};
+pub use freekraken_git::{InProgress, InProgressKind};
+pub use freekraken_git_cli::{
+    CommitOptions, ConflictSide, ConflictVersions, LocalChanges, MergeMode, Progress, PullMode,
+    PushOptions, RebaseAction, RebaseStep, ResetMode, Sequence, SignatureStatus,
+};
+pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp, sequence_of};
 pub use repository::{CompareState, Comparison, DetailState, LoadState, RepoEvent, Repository};
 pub use snapshot::{GraphItem, NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
 pub use watch::{Change, RepoWatcher, classify};

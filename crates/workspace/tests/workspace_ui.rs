@@ -701,3 +701,78 @@ fn branches_are_created_and_checked_out(cx: &mut TestAppContext) {
         assert!(refs.branches.iter().any(|b| b.name == "tema/nuevo"));
     });
 }
+
+#[gpui::test]
+fn merge_conflicts_are_resolved_in_the_conflict_tool(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "nuestro\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "suyo\n", "Tema");
+    repo.checkout("main");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    // Sin raíz de diálogos, el merge se lanza sin preguntar.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.merge_into_current(
+            "tema".into(),
+            freekraken_repo_state::MergeMode::Default,
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.read_with(h.cx, |r, _| {
+        let snapshot = r.snapshot().unwrap();
+        assert!(snapshot.in_progress.is_some());
+        assert_eq!(snapshot.status.conflicted, 1);
+        assert!(r.last_outcome().unwrap().stopped);
+    });
+
+    // La herramienta muestra las tres partes y guarda la resolución.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("a.txt".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+    tool.update(h.cx, |tool, cx| {
+        assert!(tool.is_open());
+        assert_eq!(tool.counts(cx), (0, 1));
+        tool.resolve_all(gpui::component::diff::DiffConflictResolution::Both, cx);
+        assert_eq!(tool.resolved_text(cx).as_deref(), Some("nuestro\nsuyo\n"));
+    });
+    let content = tool
+        .read_with(h.cx, freekraken_diff_view::ConflictView::resolved_text)
+        .unwrap();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::Save {
+                path: "a.txt".into(),
+                content,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    // Ya no hay conflictos: la herramienta se cierra y se puede continuar.
+    assert!(!tool.read_with(h.cx, |tool, _| tool.is_open()));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    active.read_with(h.cx, |r, _| {
+        assert_eq!(r.snapshot().unwrap().in_progress, None);
+    });
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "nuestro\nsuyo\n"
+    );
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+}

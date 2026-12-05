@@ -1,0 +1,557 @@
+//! Operaciones avanzadas: merge, rebase (también interactivo), cherry-pick,
+//! revert, conflictos, parches, worktrees, submódulos, clonar e iniciar.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use freekraken_git::{GitError, Oid, Result};
+
+use crate::progress::Progress;
+use crate::runner::{CmdOutput, GitCli};
+
+/// Operación de varios pasos que puede quedar a medias por conflictos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sequence {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    /// `git am` aplicando parches.
+    ApplyMailbox,
+}
+
+impl Sequence {
+    fn command(self) -> &'static str {
+        match self {
+            Sequence::Merge => "merge",
+            Sequence::Rebase => "rebase",
+            Sequence::CherryPick => "cherry-pick",
+            Sequence::Revert => "revert",
+            Sequence::ApplyMailbox => "am",
+        }
+    }
+}
+
+/// Qué hacer con un commit en el rebase interactivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RebaseAction {
+    Pick,
+    /// Cambiar el mensaje.
+    Reword,
+    /// Unir al anterior juntando los mensajes.
+    Squash,
+    /// Unir al anterior descartando su mensaje.
+    Fixup,
+    Drop,
+}
+
+/// Un paso del rebase interactivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseStep {
+    pub action: RebaseAction,
+    pub commit: Oid,
+    /// Mensaje nuevo para `Reword`.
+    pub message: Option<String>,
+}
+
+/// Lista de tareas de `git rebase -i` para `steps`. Los mensajes de
+/// `Reword` se escriben en archivos de `dir` y se aplican con `exec`, sin
+/// abrir un editor.
+pub fn rebase_todo(steps: &[RebaseStep], dir: &Path) -> std::io::Result<String> {
+    let mut todo = String::new();
+    for (ix, step) in steps.iter().enumerate() {
+        let verb = match step.action {
+            RebaseAction::Pick | RebaseAction::Reword => "pick",
+            RebaseAction::Squash => "squash",
+            RebaseAction::Fixup => "fixup",
+            RebaseAction::Drop => "drop",
+        };
+        let _ = writeln!(todo, "{verb} {}", step.commit);
+        if let (RebaseAction::Reword, Some(message)) = (step.action, &step.message) {
+            let file = dir.join(format!("freekraken-reword-{ix}"));
+            std::fs::write(&file, message)?;
+            let _ = writeln!(
+                todo,
+                "exec git commit --amend --only --no-verify --allow-empty -q -F {}",
+                sh_quote(&file)
+            );
+        }
+    }
+    Ok(todo)
+}
+
+/// Cómo fusionar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MergeMode {
+    /// Avance rápido si se puede; si no, commit de merge.
+    #[default]
+    Default,
+    /// Siempre commit de merge.
+    NoFastForward,
+    /// Solo avance rápido.
+    FastForwardOnly,
+    /// Junta los cambios en el índice sin commit (squash).
+    Squash,
+}
+
+/// Lado de un conflicto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSide {
+    /// La rama actual («nuestra»).
+    Ours,
+    /// La que llega («suya»).
+    Theirs,
+}
+
+/// Versiones de un archivo en conflicto (etapas 1, 2 y 3 del índice).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConflictVersions {
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+}
+
+/// Opciones de `git clone`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloneOptions {
+    pub url: String,
+    pub dest: PathBuf,
+    pub branch: Option<String>,
+    /// Historial limitado a los últimos `depth` commits.
+    pub depth: Option<u32>,
+    /// Sin blobs hasta que hagan falta (`--filter=blob:none`).
+    pub blobless: bool,
+    pub recurse_submodules: bool,
+}
+
+/// Estado de la firma de un commit (`%G?`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureStatus {
+    /// `G` válida, `U` válida sin confianza, `B` mala, `X`/`Y` caducada,
+    /// `R` revocada, `E` no verificable, `N` sin firma.
+    pub code: char,
+    pub signer: String,
+}
+
+impl SignatureStatus {
+    pub fn is_signed(&self) -> bool {
+        self.code != 'N'
+    }
+
+    pub fn is_good(&self) -> bool {
+        matches!(self.code, 'G' | 'U')
+    }
+}
+
+/// Comillas simples para `sh` (`GIT_SEQUENCE_EDITOR` lo ejecuta un shell).
+fn sh_quote(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+impl GitCli {
+    /// Directorio `.git` del repo.
+    pub fn git_dir(&self) -> Result<PathBuf> {
+        let out = self.run(&["rev-parse", "--absolute-git-dir"], None)?;
+        Ok(PathBuf::from(out.stdout.trim()))
+    }
+
+    // ── Merge, rebase, cherry-pick, revert ─────────────────────────────────
+
+    pub fn merge(&self, target: &str, mode: MergeMode, message: Option<&str>) -> Result<CmdOutput> {
+        let mut args = vec!["merge", "--no-edit"];
+        match mode {
+            MergeMode::Default => {}
+            MergeMode::NoFastForward => args.push("--no-ff"),
+            MergeMode::FastForwardOnly => args.push("--ff-only"),
+            MergeMode::Squash => args.push("--squash"),
+        }
+        if let Some(message) = message {
+            args.extend(["-m", message]);
+        }
+        args.extend(["--end-of-options", target]);
+        self.run(&args, None)
+    }
+
+    /// Rebase de `branch` (la actual si es `None`) sobre `onto`. Con
+    /// rama, git cambia a ella primero.
+    pub fn rebase(&self, onto: &str, branch: Option<&str>) -> Result<CmdOutput> {
+        let mut args = vec!["rebase", "--end-of-options", onto];
+        if let Some(branch) = branch {
+            self.check_branch_name(branch)?;
+            args.push(branch);
+        }
+        self.run(&args, None)
+    }
+
+    /// Rebase interactivo desde `base` siguiendo `steps` (del más antiguo al
+    /// más nuevo).
+    pub fn rebase_interactive(&self, base: &str, steps: &[RebaseStep]) -> Result<CmdOutput> {
+        let dir = self.git_dir()?;
+        let todo = rebase_todo(steps, &dir)?;
+        let file = dir.join("freekraken-rebase-todo");
+        std::fs::write(&file, todo)?;
+        let editor = format!("cp {}", sh_quote(&file));
+        let result = self
+            .clone()
+            .with_env("GIT_SEQUENCE_EDITOR", editor)
+            .run(&["rebase", "-i", "--end-of-options", base], None);
+        let _ = std::fs::remove_file(&file);
+        result
+    }
+
+    pub fn cherry_pick(&self, commits: &[Oid]) -> Result<CmdOutput> {
+        let mut args: Vec<String> = vec!["cherry-pick".into()];
+        args.extend(commits.iter().map(ToString::to_string));
+        self.run(&args, None)
+    }
+
+    /// Revierte `commit`. En un merge, `mainline` dice qué padre se toma
+    /// como base (1 por defecto).
+    pub fn revert(&self, commit: Oid, mainline: Option<u32>) -> Result<CmdOutput> {
+        let mut args: Vec<String> = vec!["revert".into(), "--no-edit".into()];
+        if let Some(parent) = mainline {
+            args.push("-m".into());
+            args.push(parent.to_string());
+        }
+        args.push(commit.to_string());
+        self.run(&args, None)
+    }
+
+    pub fn sequence_continue(&self, sequence: Sequence) -> Result<CmdOutput> {
+        self.run(&[sequence.command(), "--continue"], None)
+    }
+
+    pub fn sequence_abort(&self, sequence: Sequence) -> Result<CmdOutput> {
+        self.run(&[sequence.command(), "--abort"], None)
+    }
+
+    /// Salta el commit actual (no existe en merge).
+    pub fn sequence_skip(&self, sequence: Sequence) -> Result<CmdOutput> {
+        if sequence == Sequence::Merge {
+            return Err(GitError::Backend("merge no admite --skip".into()));
+        }
+        self.run(&[sequence.command(), "--skip"], None)
+    }
+
+    // ── Conflictos ─────────────────────────────────────────────────────────
+
+    /// Archivos que darían conflicto al fusionar `theirs` en `ours`, sin
+    /// tocar el árbol de trabajo (`git merge-tree`).
+    pub fn predict_conflicts(&self, ours: &str, theirs: &str) -> Result<Vec<PathBuf>> {
+        let (code, out) = self.run_code(&[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "--end-of-options",
+            ours,
+            theirs,
+        ])?;
+        match code {
+            Some(0) => Ok(Vec::new()),
+            Some(1) => Ok(out
+                .stdout
+                .lines()
+                .skip(1)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect()),
+            _ => Err(GitError::Command {
+                command: "merge-tree".into(),
+                code,
+                stderr: out.stderr.trim().to_owned(),
+            }),
+        }
+    }
+
+    /// Resuelve conflictos tomando entero un lado y los marca resueltos. Si
+    /// ese lado borró el archivo, el archivo se borra.
+    pub fn resolve_with(&self, paths: &[PathBuf], side: ConflictSide) -> Result<CmdOutput> {
+        let (flag, stage) = match side {
+            ConflictSide::Ours => ("--ours", 2),
+            ConflictSide::Theirs => ("--theirs", 3),
+        };
+        let (keep, gone): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            paths.iter().partition(|path| self.has_stage(path, stage));
+        if !keep.is_empty() {
+            let mut args: Vec<std::ffi::OsString> =
+                vec!["checkout".into(), flag.into(), "--".into()];
+            args.extend(keep.iter().map(|p| p.as_os_str().to_owned()));
+            self.run(&args, None)?;
+            let keep: Vec<PathBuf> = keep.into_iter().cloned().collect();
+            self.mark_resolved(&keep)?;
+        }
+        if !gone.is_empty() {
+            let mut args: Vec<std::ffi::OsString> = vec![
+                "rm".into(),
+                "-q".into(),
+                "--ignore-unmatch".into(),
+                "--".into(),
+            ];
+            args.extend(gone.iter().map(|p| p.as_os_str().to_owned()));
+            self.run(&args, None)?;
+        }
+        Ok(CmdOutput::default())
+    }
+
+    fn has_stage(&self, path: &Path, stage: u8) -> bool {
+        let spec = format!(":{stage}:{}", path.to_string_lossy().replace('\\', "/"));
+        self.run(&["cat-file", "-e", &spec], None).is_ok()
+    }
+
+    /// El archivo en conflicto con las tres partes (estilo diff3), generado
+    /// desde las etapas del índice. Si el archivo ya no tiene marcas (se
+    /// editó a mano) o falta una etapa, se devuelve tal cual está en disco.
+    pub fn conflict_text(&self, path: &Path, labels: [&str; 3]) -> Result<String> {
+        let on_disk = std::fs::read_to_string(self.workdir().join(path)).unwrap_or_default();
+        if !on_disk.contains("<<<<<<<") {
+            return Ok(on_disk);
+        }
+        let versions = self.conflict_versions(path);
+        let (Some(ours), Some(theirs)) = (&versions.ours, &versions.theirs) else {
+            return Ok(on_disk);
+        };
+        let dir = self.git_dir()?;
+        let files = [
+            (dir.join("freekraken-merge-ours"), ours.as_str()),
+            (
+                dir.join("freekraken-merge-base"),
+                versions.base.as_deref().unwrap_or(""),
+            ),
+            (dir.join("freekraken-merge-theirs"), theirs.as_str()),
+        ];
+        for (file, text) in &files {
+            std::fs::write(file, text)?;
+        }
+        let [ours_label, base_label, theirs_label] = labels;
+        let result = self.run_code(&[
+            std::ffi::OsStr::new("merge-file"),
+            "-p".as_ref(),
+            "--diff3".as_ref(),
+            "-L".as_ref(),
+            ours_label.as_ref(),
+            "-L".as_ref(),
+            base_label.as_ref(),
+            "-L".as_ref(),
+            theirs_label.as_ref(),
+            files[0].0.as_os_str(),
+            files[1].0.as_os_str(),
+            files[2].0.as_os_str(),
+        ]);
+        for (file, _) in &files {
+            let _ = std::fs::remove_file(file);
+        }
+        match result? {
+            // El código es el número de conflictos (negativo si falla).
+            (Some(code), out) if (0..128).contains(&code) => Ok(out.stdout),
+            _ => Ok(on_disk),
+        }
+    }
+
+    /// Abre la herramienta de merge configurada (`merge.tool`) para `path`,
+    /// sin esperar a que termine.
+    pub fn launch_mergetool(&self, path: &Path, tool: Option<&str>) -> Result<()> {
+        let mut args: Vec<std::ffi::OsString> = vec!["mergetool".into(), "--no-prompt".into()];
+        if let Some(tool) = tool {
+            args.push(format!("--tool={tool}").into());
+        }
+        args.push("--".into());
+        args.push(path.as_os_str().to_owned());
+        self.launch(&args)
+    }
+
+    /// Abre la herramienta de diff configurada (`diff.tool`) para `path`
+    /// entre `base` (o el padre) y `commit`; sin commit, el WIP.
+    pub fn launch_difftool(
+        &self,
+        path: &Path,
+        commit: Option<Oid>,
+        base: Option<Oid>,
+        tool: Option<&str>,
+    ) -> Result<()> {
+        let mut args: Vec<std::ffi::OsString> = vec!["difftool".into(), "--no-prompt".into()];
+        if let Some(tool) = tool {
+            args.push(format!("--tool={tool}").into());
+        }
+        match (base, commit) {
+            (Some(base), Some(commit)) => {
+                args.push(base.to_string().into());
+                args.push(commit.to_string().into());
+            }
+            (None, Some(commit)) => {
+                args.push(format!("{commit}^!").into());
+            }
+            _ => {}
+        }
+        args.push("--".into());
+        args.push(path.as_os_str().to_owned());
+        self.launch(&args)
+    }
+
+    /// Marca resueltos los archivos (con su contenido actual).
+    pub fn mark_resolved(&self, paths: &[PathBuf]) -> Result<CmdOutput> {
+        self.stage(paths)
+    }
+
+    /// Escribe el resultado de un conflicto y lo marca resuelto.
+    pub fn write_resolution(&self, path: &Path, content: &str) -> Result<CmdOutput> {
+        std::fs::write(self.workdir().join(path), content)?;
+        self.mark_resolved(&[path.to_path_buf()])
+    }
+
+    /// Las tres versiones de un archivo en conflicto.
+    pub fn conflict_versions(&self, path: &Path) -> ConflictVersions {
+        let stage = |n: u8| {
+            let spec = format!(":{n}:{}", path.to_string_lossy().replace('\\', "/"));
+            self.run(&["show", &spec], None).ok().map(|o| o.stdout)
+        };
+        ConflictVersions {
+            base: stage(1),
+            ours: stage(2),
+            theirs: stage(3),
+        }
+    }
+
+    // ── Archivos, parches ──────────────────────────────────────────────────
+
+    /// Devuelve `path` a como estaba en `commit` (árbol e índice).
+    pub fn restore_file(&self, commit: Oid, path: &Path) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> =
+            vec!["checkout".into(), commit.to_string().into(), "--".into()];
+        args.push(path.as_os_str().to_owned());
+        self.run(&args, None)
+    }
+
+    /// Parche de `commit` en formato `format-patch`.
+    pub fn create_patch(&self, commit: Oid) -> Result<String> {
+        let out = self.run(
+            &["format-patch", "-1", "--stdout", &commit.to_string()],
+            None,
+        )?;
+        Ok(out.stdout)
+    }
+
+    /// Aplica un archivo de parche: con `am`, como commits; si no, solo
+    /// los cambios en el árbol de trabajo.
+    pub fn apply_patch_file(&self, file: &Path, am: bool) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> = if am {
+            vec!["am".into(), "--3way".into()]
+        } else {
+            vec!["apply".into(), "--3way".into()]
+        };
+        args.push(file.as_os_str().to_owned());
+        self.run(&args, None)
+    }
+
+    // ── Worktrees y submódulos ─────────────────────────────────────────────
+
+    /// Crea un worktree en `path`. Con `new_branch`, crea la rama `branch`
+    /// desde HEAD.
+    pub fn worktree_add(&self, path: &Path, branch: &str, new_branch: bool) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> = vec!["worktree".into(), "add".into()];
+        if new_branch {
+            self.check_branch_name(branch)?;
+            args.push("-b".into());
+            args.push(branch.into());
+            args.push(path.as_os_str().to_owned());
+        } else {
+            args.push(path.as_os_str().to_owned());
+            args.push(branch.into());
+        }
+        self.run(&args, None)
+    }
+
+    pub fn worktree_remove(&self, path: &Path, force: bool) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> = vec!["worktree".into(), "remove".into()];
+        if force {
+            args.push("--force".into());
+        }
+        args.push(path.as_os_str().to_owned());
+        self.run(&args, None)
+    }
+
+    pub fn submodule_update(
+        &self,
+        init: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let mut args = vec!["submodule", "update", "--recursive", "--progress"];
+        if init {
+            args.push("--init");
+        }
+        self.run_with_progress(&args, cancel, on_progress)
+    }
+
+    /// Descarga el contenido LFS de la rama actual (`git lfs pull`).
+    pub fn lfs_pull(
+        &self,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(&["lfs", "pull"], cancel, on_progress)
+    }
+
+    // ── Firma ──────────────────────────────────────────────────────────────
+
+    /// Estado de la firma de `commit` según `git log --format=%G?`.
+    pub fn signature(&self, commit: Oid) -> Result<SignatureStatus> {
+        let out = self.run(
+            &["log", "-1", "--format=%G?%x00%GS", &commit.to_string()],
+            None,
+        )?;
+        let text = out.stdout.trim_end();
+        let (code, signer) = text.split_once('\0').unwrap_or((text, ""));
+        Ok(SignatureStatus {
+            code: code.chars().next().unwrap_or('N'),
+            signer: signer.to_owned(),
+        })
+    }
+}
+
+/// Clona un repositorio en `options.dest` (no necesita un repo previo).
+pub fn clone(
+    options: &CloneOptions,
+    base: &GitCli,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<CmdOutput> {
+    let parent = options
+        .dest
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    std::fs::create_dir_all(&parent)?;
+    let git = base.at(parent);
+    let mut args: Vec<std::ffi::OsString> = vec!["clone".into(), "--progress".into()];
+    if let Some(branch) = &options.branch {
+        args.push("--branch".into());
+        args.push(branch.into());
+    }
+    if let Some(depth) = options.depth {
+        args.push("--depth".into());
+        args.push(depth.to_string().into());
+    }
+    if options.blobless {
+        args.push("--filter=blob:none".into());
+    }
+    if options.recurse_submodules {
+        args.push("--recurse-submodules".into());
+    }
+    args.push("--end-of-options".into());
+    args.push(options.url.clone().into());
+    args.push(options.dest.as_os_str().to_owned());
+    git.run_with_progress(&args, cancel, on_progress)
+}
+
+/// Crea un repositorio vacío en `path`.
+pub fn init(path: &Path, initial_branch: Option<&str>, base: &GitCli) -> Result<CmdOutput> {
+    std::fs::create_dir_all(path)?;
+    let git = base.at(path.to_path_buf());
+    let mut args = vec!["init", "-q"];
+    if let Some(branch) = initial_branch {
+        args.extend(["-b", branch]);
+    }
+    git.run(&args, None)
+}

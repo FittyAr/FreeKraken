@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use freekraken_db::session::{self, TabToSave};
-use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent};
+use freekraken_diff_view::{ConflictView, DiffTarget, DiffView, DiffViewEvent};
 use freekraken_git::{Oid, RepoReader};
 use freekraken_graph_view::{GraphView, GraphViewEvent};
 use freekraken_history_view::{BlameView, FileHistoryView, HistoryEvent};
@@ -35,11 +35,13 @@ pub(crate) struct RepoTab {
     pub history: Entity<FileHistoryView>,
     /// Blame de un archivo; se apila sobre todo lo demás.
     pub blame: Entity<BlameView>,
+    /// Herramienta de conflictos; se apila sobre el diff.
+    pub conflict: Entity<ConflictView>,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
     /// Mensaje y opciones del próximo commit.
     pub commit: crate::wip::CommitBox,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl RepoTab {
@@ -50,6 +52,8 @@ impl RepoTab {
             (self.blame.clone().into(), self.blame.focus_handle(cx))
         } else if self.history.read(cx).is_open() {
             (self.history.clone().into(), self.history.focus_handle(cx))
+        } else if self.conflict.read(cx).is_open() {
+            (self.conflict.clone().into(), self.conflict.focus_handle(cx))
         } else if self.diff.read(cx).is_open() {
             (self.diff.clone().into(), self.diff.focus_handle(cx))
         } else {
@@ -199,7 +203,11 @@ impl Workspace {
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
         let blame = cx.new(|cx| BlameView::new(reader, cx));
-        let subscriptions = [
+        let conflict = cx.new(ConflictView::new);
+        let mut subscriptions = vec![
+            cx.subscribe_in(&conflict, window, |this, _, event, window, cx| {
+                this.on_conflict_event(event, window, cx);
+            }),
             cx.subscribe_in(&repo, window, |this, repo, event, window, cx| {
                 this.on_repo_event(repo, *event, window, cx);
             }),
@@ -242,17 +250,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let subscriptions = {
-            let [repo_sub, diff_sub, history_sub, blame_sub, graph_sub] = subscriptions;
-            [
-                repo_sub,
-                diff_sub,
-                history_sub,
-                blame_sub,
-                graph_sub,
-                filter_changed,
-            ]
-        };
+        subscriptions.push(filter_changed);
         self.load_commit_template(&repo, window, cx);
         self.tabs.push(RepoTab {
             repo,
@@ -260,6 +258,7 @@ impl Workspace {
             diff,
             history,
             blame,
+            conflict,
             db_id,
             alias,
             commit,
@@ -325,7 +324,10 @@ impl Workspace {
                     }
                 }
             }
-            RepoEvent::SnapshotChanged => self.sync_wip_diff(repo, window, cx),
+            RepoEvent::SnapshotChanged => {
+                self.sync_wip_diff(repo, window, cx);
+                self.sync_conflict_view(repo, window, cx);
+            }
             RepoEvent::OperationFinished => self.on_operation_finished(repo, window, cx),
             _ => {}
         }

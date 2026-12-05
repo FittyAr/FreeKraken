@@ -29,13 +29,19 @@ pub(crate) enum RefMenu {
     Tag(String),
     Stash(usize),
     Commit(Oid),
+    Worktree {
+        path: std::path::PathBuf,
+        main: bool,
+        current: bool,
+    },
+    Submodule(std::path::PathBuf),
 }
 
 /// Continuación tras elegir qué hacer con los cambios locales.
 type ThenChanges = Rc<dyn Fn(&mut Workspace, LocalChanges, &mut Context<Workspace>)>;
 
 /// Lo que hace una entrada de menú sobre el workspace.
-type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+pub(crate) type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 impl Workspace {
     /// Doble clic: cambiar a la rama, seguir la remota o aplicar el stash.
@@ -63,6 +69,19 @@ impl Workspace {
                 });
             }
             RefMenu::Stash(index) => self.run_operation(Operation::StashApply(*index), cx),
+            RefMenu::Worktree {
+                path,
+                current: false,
+                ..
+            } => self.open_paths(vec![path.clone()], window, cx),
+            RefMenu::Submodule(path) => {
+                let root = self
+                    .active_tab()
+                    .map(|tab| tab.repo.read(cx).path().to_path_buf());
+                if let Some(root) = root {
+                    self.open_paths(vec![root.join(path)], window, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -318,6 +337,19 @@ impl Workspace {
                 entries.push(None);
                 entries.push(Some((t("menu.new_branch_here"), new_branch(name.clone()))));
                 entries.push(Some((t("menu.new_tag_here"), new_tag(name.clone()))));
+                if !current {
+                    let branch = name.clone();
+                    entries.push(Some((
+                        t("menu.new_worktree"),
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  window: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                this.prompt_worktree(branch.clone(), window, cx);
+                            },
+                        ),
+                    )));
+                }
                 let old = name.clone();
                 entries.push(Some((
                     t("menu.rename"),
@@ -489,6 +521,65 @@ impl Workspace {
                 entries.push(None);
                 entries.push(Some((t("menu.copy_sha"), copy(sha))));
             }
+            RefMenu::Worktree {
+                path,
+                main,
+                current,
+            } => {
+                if !current {
+                    let open = path.clone();
+                    entries.push(Some((
+                        t("menu.open_worktree"),
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  window: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                this.open_paths(vec![open.clone()], window, cx);
+                            },
+                        ),
+                    )));
+                }
+                if !main && !current {
+                    entries.push(Some((
+                        t("menu.remove_worktree"),
+                        confirmed(
+                            Operation::RemoveWorktree {
+                                path: path.clone(),
+                                force: false,
+                            },
+                            t("menu.delete_title"),
+                        ),
+                    )));
+                }
+                entries.push(None);
+                entries.push(Some((
+                    t("menu.copy_path"),
+                    copy(path.display().to_string()),
+                )));
+            }
+            RefMenu::Submodule(path) => {
+                let open = path.clone();
+                entries.push(Some((
+                    t("menu.open_submodule"),
+                    Rc::new(
+                        move |this: &mut Workspace,
+                              window: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                            let menu = RefMenu::Submodule(open.clone());
+                            this.ref_default_action(&menu, window, cx);
+                        },
+                    ),
+                )));
+                entries.push(Some((
+                    t("menu.update_submodules"),
+                    op(Operation::UpdateSubmodules),
+                )));
+                entries.push(None);
+                entries.push(Some((
+                    t("menu.copy_path"),
+                    copy(path.display().to_string()),
+                )));
+            }
         }
         entries
     }
@@ -503,7 +594,23 @@ pub(crate) fn ref_menu(
 }
 
 fn build_menu(view: &Entity<Workspace>, menu: &RefMenu, popup: PopupMenu, cx: &App) -> PopupMenu {
-    let entries = view.read(cx).menu_entries(menu, cx);
+    let mut entries = view.read(cx).menu_entries(menu, cx);
+    // Merge, rebase… antes del último grupo (copiar).
+    let extra = view.read(cx).sequence_entries(menu, cx);
+    let at = entries
+        .iter()
+        .rposition(Option::is_none)
+        .unwrap_or(entries.len());
+    entries.splice(at..at, extra);
+    fill_menu(view, entries, popup)
+}
+
+/// Añade `entries` a `popup` (`None` es un separador).
+pub(crate) fn fill_menu(
+    view: &Entity<Workspace>,
+    entries: Vec<Option<(String, MenuAction)>>,
+    popup: PopupMenu,
+) -> PopupMenu {
     entries.into_iter().fold(popup, |popup, entry| match entry {
         None => popup.separator(),
         Some((label, action)) => {

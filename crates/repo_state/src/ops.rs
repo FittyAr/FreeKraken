@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use freekraken_git::{GitError, Result};
+use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
-    CmdOutput, CommitOptions, GitCli, LocalChanges, Progress, PullMode, PushOptions, RefState,
+    CmdOutput, CommitOptions, ConflictSide, GitCli, LocalChanges, MergeMode, Progress, PullMode,
+    PushOptions, RebaseStep, RefState, ResetMode, Sequence,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -94,6 +95,63 @@ pub enum Operation {
     },
     Pull(PullMode),
     Push(PushOptions),
+    Merge {
+        target: String,
+        mode: MergeMode,
+    },
+    /// Rebase de `branch` (o de la actual) sobre `onto`.
+    Rebase {
+        onto: String,
+        branch: Option<String>,
+    },
+    /// Rebase interactivo desde `base` (del commit más antiguo al más nuevo).
+    RebaseInteractive {
+        base: String,
+        steps: Vec<RebaseStep>,
+    },
+    CherryPick(Vec<Oid>),
+    Revert {
+        commit: Oid,
+        mainline: Option<u32>,
+    },
+    Reset {
+        target: Oid,
+        mode: ResetMode,
+    },
+    Continue(Sequence),
+    Abort(Sequence),
+    Skip(Sequence),
+    /// Resuelve conflictos con un lado entero, o (`None`) los marca
+    /// resueltos con su contenido actual.
+    Resolve {
+        paths: Vec<PathBuf>,
+        side: Option<ConflictSide>,
+    },
+    /// Guarda el resultado de la herramienta de conflictos.
+    WriteResolution {
+        path: PathBuf,
+        content: String,
+    },
+    RestoreFile {
+        commit: Oid,
+        path: PathBuf,
+    },
+    ApplyPatchFile {
+        file: PathBuf,
+        /// Como commits (`git am`).
+        am: bool,
+    },
+    AddWorktree {
+        path: PathBuf,
+        branch: String,
+        new_branch: bool,
+    },
+    RemoveWorktree {
+        path: PathBuf,
+        force: bool,
+    },
+    UpdateSubmodules,
+    LfsPull,
 }
 
 impl Operation {
@@ -151,6 +209,36 @@ impl Operation {
             Operation::Fetch { .. } => t("ops.fetch"),
             Operation::Pull(_) => t("ops.pull"),
             Operation::Push(options) => one("ops.push", &options.branch),
+            Operation::Merge {
+                target,
+                mode: MergeMode::Squash,
+            } => one("ops.squash", target),
+            Operation::Merge { target, .. } => one("ops.merge", target),
+            Operation::Rebase { onto, .. } => one("ops.rebase", onto),
+            Operation::RebaseInteractive { .. } => t("ops.rebase_interactive"),
+            Operation::CherryPick(commits) => count_label("ops.cherry_pick", commits.len()),
+            Operation::Revert { commit, .. } => one("ops.revert", &commit.short(7)),
+            Operation::Reset { target, mode } => {
+                let key = match mode {
+                    ResetMode::Soft => "ops.reset_soft",
+                    ResetMode::Mixed => "ops.reset_mixed",
+                    ResetMode::Hard => "ops.reset_hard",
+                };
+                one(key, &target.short(7))
+            }
+            Operation::Continue(_) => t("ops.continue"),
+            Operation::Abort(_) => t("ops.abort"),
+            Operation::Skip(_) => t("ops.skip"),
+            Operation::Resolve { paths, .. } => count_label("ops.resolve", paths.len()),
+            Operation::WriteResolution { .. } => count_label("ops.resolve", 1),
+            Operation::RestoreFile { path, .. } => {
+                one("ops.restore_file", &path.display().to_string())
+            }
+            Operation::ApplyPatchFile { .. } => t("ops.apply_patch_file"),
+            Operation::AddWorktree { branch, .. } => one("ops.add_worktree", branch),
+            Operation::RemoveWorktree { .. } => t("ops.remove_worktree"),
+            Operation::UpdateSubmodules => t("ops.update_submodules"),
+            Operation::LfsPull => t("ops.lfs_pull"),
         }
     }
 
@@ -182,6 +270,22 @@ impl Operation {
             Operation::Fetch { .. } => "fetch",
             Operation::Pull(_) => "pull",
             Operation::Push(_) => "push",
+            Operation::Merge { .. } => "merge",
+            Operation::Rebase { .. } => "rebase",
+            Operation::RebaseInteractive { .. } => "rebase_interactive",
+            Operation::CherryPick(_) => "cherry_pick",
+            Operation::Revert { .. } => "revert",
+            Operation::Reset { .. } => "reset",
+            Operation::Continue(_) => "continue",
+            Operation::Abort(_) => "abort",
+            Operation::Skip(_) => "skip",
+            Operation::Resolve { .. } | Operation::WriteResolution { .. } => "resolve",
+            Operation::RestoreFile { .. } => "restore_file",
+            Operation::ApplyPatchFile { .. } => "apply_patch_file",
+            Operation::AddWorktree { .. } => "add_worktree",
+            Operation::RemoveWorktree { .. } => "remove_worktree",
+            Operation::UpdateSubmodules => "update_submodules",
+            Operation::LfsPull => "lfs_pull",
         }
     }
 
@@ -197,6 +301,13 @@ impl Operation {
                 | Operation::DeleteBranch { .. }
                 | Operation::CreateTag { .. }
                 | Operation::DeleteTag(_)
+                | Operation::Merge { .. }
+                | Operation::Rebase { .. }
+                | Operation::RebaseInteractive { .. }
+                | Operation::CherryPick(_)
+                | Operation::Revert { .. }
+                | Operation::Reset { .. }
+                | Operation::Continue(Sequence::Merge | Sequence::CherryPick | Sequence::Revert)
         )
     }
 
@@ -209,6 +320,8 @@ impl Operation {
                 | Operation::Push(_)
                 | Operation::DeleteRemoteBranch { .. }
                 | Operation::PushTag { .. }
+                | Operation::UpdateSubmodules
+                | Operation::LfsPull
         )
     }
 
@@ -286,12 +399,50 @@ impl Operation {
             Operation::Fetch { remote } => git.fetch(remote.as_deref(), true, cancel, on_progress),
             Operation::Pull(mode) => git.pull(*mode, cancel, on_progress),
             Operation::Push(options) => git.push(options, cancel, on_progress),
+            Operation::Merge { target, mode } => git.merge(target, *mode, None),
+            Operation::Rebase { onto, branch } => git.rebase(onto, branch.as_deref()),
+            Operation::RebaseInteractive { base, steps } => git.rebase_interactive(base, steps),
+            Operation::CherryPick(commits) => git.cherry_pick(commits),
+            Operation::Revert { commit, mainline } => git.revert(*commit, *mainline),
+            Operation::Reset { target, mode } => git.reset(*mode, *target),
+            Operation::Continue(sequence) => git.sequence_continue(*sequence),
+            Operation::Abort(sequence) => git.sequence_abort(*sequence),
+            Operation::Skip(sequence) => git.sequence_skip(*sequence),
+            Operation::Resolve {
+                paths,
+                side: Some(side),
+            } => git.resolve_with(paths, *side),
+            Operation::Resolve { paths, side: None } => git.mark_resolved(paths),
+            Operation::WriteResolution { path, content } => git.write_resolution(path, content),
+            Operation::RestoreFile { commit, path } => git.restore_file(*commit, path),
+            Operation::ApplyPatchFile { file, am } => git.apply_patch_file(file, *am),
+            Operation::AddWorktree {
+                path,
+                branch,
+                new_branch,
+            } => git.worktree_add(path, branch, *new_branch),
+            Operation::RemoveWorktree { path, force } => git.worktree_remove(path, *force),
+            Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
+            Operation::LfsPull => git.lfs_pull(cancel, on_progress),
         }
     }
 }
 
 fn count_label(key: &str, count: usize) -> String {
     t_with(key, &[("count", &count.to_string())])
+}
+
+/// La secuencia que continúa, aborta o salta una operación a medias.
+pub fn sequence_of(kind: freekraken_git::InProgressKind) -> Option<Sequence> {
+    use freekraken_git::InProgressKind as K;
+    match kind {
+        K::Merge => Some(Sequence::Merge),
+        K::Rebase => Some(Sequence::Rebase),
+        K::CherryPick => Some(Sequence::CherryPick),
+        K::Revert => Some(Sequence::Revert),
+        K::ApplyMailbox => Some(Sequence::ApplyMailbox),
+        K::Bisect => None,
+    }
 }
 
 /// Entrada del diario: refs antes y después de una operación.
@@ -312,6 +463,9 @@ pub struct OpOutcome {
     pub kind: &'static str,
     /// Salida de git y de los hooks si fue bien; el mensaje de error si no.
     pub result: std::result::Result<String, String>,
+    /// Falló pero dejó una operación a medias (conflictos por resolver):
+    /// no es un error para el usuario, toca resolver y continuar.
+    pub stopped: bool,
 }
 
 /// Operación en curso.

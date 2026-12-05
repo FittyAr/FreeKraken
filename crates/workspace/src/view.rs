@@ -67,6 +67,8 @@ pub struct Workspace {
     pub(crate) last_fetch: std::collections::HashMap<EntityId, std::time::Instant>,
     /// Repos con un fetch automático en curso: sus fallos no se notifican.
     pub(crate) background_ops: HashSet<EntityId>,
+    /// Clonado en curso.
+    pub(crate) cloning: Option<crate::repo_tools::CloneJob>,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -119,6 +121,7 @@ impl Workspace {
             auto_fetch_task: None,
             last_fetch: std::collections::HashMap::new(),
             background_ops: HashSet::new(),
+            cloning: None,
             left_open: true,
             right_open: true,
             activity_open: false,
@@ -164,6 +167,11 @@ impl Workspace {
     /// Repo de la pestaña activa.
     pub fn active_repo(&self) -> Option<Entity<freekraken_repo_state::Repository>> {
         self.active_tab().map(|tab| tab.repo.clone())
+    }
+
+    /// Herramienta de conflictos de la pestaña activa.
+    pub fn active_conflict_view(&self) -> Option<Entity<freekraken_diff_view::ConflictView>> {
+        self.active_tab().map(|tab| tab.conflict.clone())
     }
 
     pub fn active_graph(&self) -> Option<Entity<freekraken_graph_view::GraphView>> {
@@ -654,7 +662,9 @@ impl Workspace {
         match self.active_tab() {
             Some(tab) if !self.home.open => {
                 let (body, _) = tab.center(cx);
-                center.child(div().flex_1().min_h_0().child(body))
+                center
+                    .children(self.render_in_progress(cx))
+                    .child(div().flex_1().min_h_0().child(body))
             }
             _ => center.child(div().flex_1().min_h_0().child(self.render_home(cx))),
         }
@@ -773,6 +783,7 @@ impl Workspace {
                     .gap_3()
                     .child(self.status_text(cx))
                     .children(self.render_running_op(cx))
+                    .children(self.render_clone_status(cx))
                     .child(
                         Button::new("status-activity")
                             .ghost()
@@ -899,6 +910,10 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "registra todas las acciones de la ventana"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(BASE_REM * self.settings.appearance.clamped_zoom()));
 
@@ -951,6 +966,44 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_stash))
             .on_action(cx.listener(Self::on_pop_stash))
             .on_action(cx.listener(Self::on_new_branch))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::CloneRepository, window, cx| {
+                    this.open_clone_dialog(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::InitRepository, window, cx| {
+                    this.init_repository(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ContinueOperation, window, cx| {
+                    this.sequence_step(crate::SequenceStep::Continue, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::AbortOperation, window, cx| {
+                    this.sequence_step(crate::SequenceStep::Abort, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SkipCommit, window, cx| {
+                    this.sequence_step(crate::SequenceStep::Skip, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ApplyPatchFile, window, cx| {
+                    this.apply_patch_prompt(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::UpdateSubmodules, _, cx| {
+                    this.run_operation(freekraken_repo_state::Operation::UpdateSubmodules, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::LfsPull, _, cx| {
+                this.run_operation(freekraken_repo_state::Operation::LfsPull, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))
