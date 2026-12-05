@@ -749,3 +749,30 @@ fn clone_init_and_worktrees() {
     base.worktree_remove(&tree, false).unwrap();
     assert!(!tree.exists());
 }
+
+#[test]
+fn remotes_are_added_and_pull_refs_fetched() {
+    let source = TestRepo::new();
+    source.commit("a.txt", "a\n", "Base");
+    source.branch("pr-tema");
+    source.checkout("pr-tema");
+    let head = source.commit("b.txt", "b\n", "PR");
+    source.checkout("main");
+    // El proveedor publica la rama del PR como refs/pull/1/head.
+    source.git(&["update-ref", "refs/pull/1/head", &head]);
+
+    let repo = TestRepo::new();
+    repo.commit("x.txt", "x\n", "Local");
+    let git = cli(&repo);
+    git.remote_add("origin", source.path().to_str().unwrap())
+        .unwrap();
+    assert!(git.remote_add("--malo", "x").is_err());
+    git.fetch_refspec(
+        "origin",
+        "+refs/pull/1/head:refs/heads/pr/1",
+        &AtomicBool::new(false),
+        &mut no_progress,
+    )
+    .unwrap();
+    assert_eq!(repo.git(&["rev-parse", "pr/1"]), head);
+}

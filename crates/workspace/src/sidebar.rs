@@ -198,6 +198,7 @@ impl Workspace {
         let mut rows: Vec<AnyElement> = Vec::new();
         self.local_section(&snapshot, &filter, &mut rows, cx);
         self.remote_section(&snapshot, &filter, &mut rows, cx);
+        self.hosting_sections(&filter, &mut rows, cx);
         self.simple_section(
             "worktrees",
             "left.worktrees",
@@ -304,7 +305,7 @@ impl Workspace {
             )
     }
 
-    fn section_header(
+    pub(crate) fn section_header(
         &self,
         id: &'static str,
         label_key: &str,

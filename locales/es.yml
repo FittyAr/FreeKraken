@@ -28,6 +28,8 @@ toolbar:
   toggle_left: "Mostrar u ocultar panel izquierdo (Ctrl+J)"
   toggle_right: "Mostrar u ocultar panel derecho (Ctrl+Shift+J)"
   toggle_theme: "Cambiar tema claro u oscuro"
+  accounts: "Cuentas"
+  launchpad: "Launchpad"
 left:
   hide: "Ocultar del grafo"
   show: "Mostrar en el grafo"
@@ -43,6 +45,7 @@ left:
   submodules: "Submódulos"
   empty: "Abre un repositorio para ver sus ramas"
   filter: "Filtrar (Ctrl+Alt+F)"
+  pulls: "Pull requests"
 right:
   compare_hint: "Ctrl+clic (⌘+clic) en otro commit para compararlos"
   compare_title: "Comparación de commits"
@@ -231,6 +234,12 @@ palette:
   apply_patch: "Aplicar un parche…"
   update_submodules: "Actualizar submódulos"
   lfs_pull: "Descargar archivos LFS"
+  accounts: "Cuentas de hosting"
+  create_pull: "Crear pull request de la rama actual"
+  fork: "Hacer fork del repositorio"
+  launchpad: "Abrir o cerrar el Launchpad"
+  publish: "Publicar repositorio en una cuenta"
+  refresh_hosting: "Actualizar PRs e issues"
 ops:
   new_tag_message: "Mensaje (opcional: crea un tag anotado)"
   push_rejected: "El remoto rechazó el push"
@@ -299,6 +308,8 @@ ops:
   update_submodules: "Actualizar submódulos"
   lfs_pull: "Descargar archivos LFS"
   stopped: "%{name}: hay conflictos por resolver"
+  add_remote: "Añadir remoto %{name}"
+  fetch_ref: "Traer ref de %{name}"
 wip:
   filter: "Filtrar archivos"
   options: "Opciones"
@@ -377,6 +388,7 @@ menu:
   drop_body_other: "La rama de destino no es la actual: solo se puede hacer rebase (git cambiará a ella primero)."
   update_merge: "Actualizar %{current} desde %{name} (merge)"
   update_rebase: "Actualizar %{current} desde %{name} (rebase)"
+  create_pull: "Crear pull request…"
 checkout:
   title: "Hay cambios sin commitear"
   body: "¿Qué quieres hacer con ellos al cambiar de rama?"
@@ -455,6 +467,8 @@ clone:
   running: "Clonando %{name}"
   started: "Clonando %{name}…"
   failed: "No se pudo clonar"
+  loading_repos: "Cargando los repos de tus cuentas…"
+  private: "privado"
 
 init:
   prompt: "Crear repositorio aquí"
@@ -462,3 +476,85 @@ init:
 patch:
   saved: "Parche guardado en %{path}"
   apply: "Aplicar parche"
+
+accounts:
+  title: "Cuentas de hosting"
+  none: "Todavía no hay cuentas conectadas."
+  add: "Añadir cuenta"
+  add_token: "Añadir con token"
+  added: "Cuenta de %{provider} conectada: %{user}"
+  api_base: "URL de la API (opcional, para servidores propios)"
+  browser: "Iniciar sesión en el navegador"
+  checking: "Comprobando el token…"
+  device_code: "Escribe el código %{code} en %{url} (ya está en el portapapeles)."
+  device_failed: "No se completó el inicio de sesión."
+  device_starting: "Pidiendo un código al proveedor…"
+  host: "Host (github.com, gitlab.empresa.com…)"
+  need_org: "Indica la organización de Azure DevOps."
+  remove: "Quitar la cuenta y su token"
+  token: "Token de acceso personal"
+  token_hint: "El token se guarda en el llavero del sistema, nunca en la base de datos ni en los ajustes. En Bitbucket usa «usuario:contraseña de aplicación»."
+  user: "Organización (Azure DevOps) o usuario (Bitbucket)"
+
+hosting:
+  connect: "Conecta una cuenta de %{provider} para ver PRs e issues"
+  copy_url: "Copiar URL"
+  open_web: "Abrir en el navegador"
+
+issues:
+  create_branch: "Crear rama para la issue"
+
+pulls:
+  body: "Descripción"
+  branches: "%{author} quiere fusionar %{source} en %{target}"
+  checkout: "Cambiar a la rama del PR"
+  checkout_worktree: "Abrir el PR en un worktree nuevo"
+  checks: "Checks"
+  close: "Cerrar"
+  comment: "Comentar"
+  comment_placeholder: "Escribe un comentario…"
+  commented: "Comentario publicado"
+  comments: "Comentarios (%{count})"
+  create: "Crear pull request"
+  create_title: "Nuevo pull request"
+  created: "Pull request #%{number} creado"
+  draft: "Crear como borrador"
+  from_branch: "Desde la rama %{branch}"
+  labels: "Etiquetas, separadas por comas"
+  merge: "Fusionar"
+  merge_confirm: "¿Fusionar el pull request #%{number} en el proveedor?"
+  merge_title: "Fusionar pull request"
+  merged: "Pull request #%{number} fusionado"
+  rebase: "Rebase y fusionar"
+  rerun: "Relanzar"
+  rerun_started: "Checks relanzados"
+  reviewers: "Revisores, separados por comas"
+  squash: "Squash y fusionar"
+  target: "Rama destino"
+  title: "Título"
+
+launchpad:
+  title: "Launchpad"
+  all: "Todo"
+  pulls: "Pull requests"
+  issues: "Issues"
+  show_snoozed: "Ver pospuestos"
+  refresh: "Actualizar"
+  close: "Cerrar el Launchpad"
+  empty: "Nada pendiente en los repos abiertos."
+  no_accounts: "Conecta una cuenta para ver tus PRs e issues aquí."
+  pin: "Fijar arriba"
+  unpin: "Dejar de fijar"
+  snooze: "Posponer un día"
+  unsnooze: "Dejar de posponer"
+  scope: "PRs e issues abiertos de %{count} repos abiertos con cuenta"
+
+publish:
+  title: "Publicar repositorio"
+  name: "Nombre del repositorio"
+  private: "Privado"
+  start: "Publicar"
+  done: "Repositorio publicado: %{name}"
+
+fork:
+  done: "Fork creado: %{name}"

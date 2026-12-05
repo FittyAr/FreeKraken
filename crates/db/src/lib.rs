@@ -4,6 +4,7 @@
 //! - Antes de migrar una base existente se hace una copia `*.bak-<n>`.
 //! - Los secretos nunca se guardan aquí: van al llavero del sistema.
 
+pub mod accounts;
 pub mod activity;
 pub mod audit;
 pub mod repositories;

@@ -1,0 +1,371 @@
+//! Integraciones con proveedores de hosting Git (Fase 4).
+//!
+//! Cada proveedor implementa [`Host`] sobre su API REST con un cliente HTTP
+//! bloqueante: las llamadas se hacen desde hilos de fondo. Los tokens viven
+//! en el llavero del sistema ([`TokenStore`]); aquí solo se describen las
+//! cuentas.
+
+mod azure;
+mod bitbucket;
+mod device;
+mod gitea;
+mod github;
+mod gitlab;
+mod http;
+mod remote;
+mod store;
+
+#[cfg(test)]
+mod mock;
+#[cfg(test)]
+mod tests;
+
+pub use device::{DeviceCode, DeviceFlow, DevicePoll};
+pub use remote::{RepoRef, parse_remote};
+pub use store::{KeyringStore, MemoryStore, TokenStore};
+
+use std::sync::Arc;
+
+/// Proveedor de hosting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProviderKind {
+    GitHub,
+    GitLab,
+    Bitbucket,
+    AzureDevOps,
+    /// Gitea y Forgejo (misma API).
+    Gitea,
+}
+
+impl ProviderKind {
+    pub const ALL: [ProviderKind; 5] = [
+        ProviderKind::GitHub,
+        ProviderKind::GitLab,
+        ProviderKind::Bitbucket,
+        ProviderKind::AzureDevOps,
+        ProviderKind::Gitea,
+    ];
+
+    /// Identificador estable (base de datos y llavero).
+    pub fn id(self) -> &'static str {
+        match self {
+            ProviderKind::GitHub => "github",
+            ProviderKind::GitLab => "gitlab",
+            ProviderKind::Bitbucket => "bitbucket",
+            ProviderKind::AzureDevOps => "azure",
+            ProviderKind::Gitea => "gitea",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    /// Nombre visible.
+    pub fn name(self) -> &'static str {
+        match self {
+            ProviderKind::GitHub => "GitHub",
+            ProviderKind::GitLab => "GitLab",
+            ProviderKind::Bitbucket => "Bitbucket",
+            ProviderKind::AzureDevOps => "Azure DevOps",
+            ProviderKind::Gitea => "Gitea / Forgejo",
+        }
+    }
+
+    /// Host público por defecto.
+    pub fn default_host(self) -> &'static str {
+        match self {
+            ProviderKind::GitHub => "github.com",
+            ProviderKind::GitLab => "gitlab.com",
+            ProviderKind::Bitbucket => "bitbucket.org",
+            ProviderKind::AzureDevOps => "dev.azure.com",
+            ProviderKind::Gitea => "codeberg.org",
+        }
+    }
+
+    /// Proveedor de un host conocido.
+    pub fn detect(host: &str) -> Option<Self> {
+        let host = host.to_ascii_lowercase();
+        match host.as_str() {
+            "github.com" => Some(ProviderKind::GitHub),
+            "gitlab.com" => Some(ProviderKind::GitLab),
+            "bitbucket.org" => Some(ProviderKind::Bitbucket),
+            "dev.azure.com" | "ssh.dev.azure.com" => Some(ProviderKind::AzureDevOps),
+            "codeberg.org" => Some(ProviderKind::Gitea),
+            h if h.ends_with(".visualstudio.com") => Some(ProviderKind::AzureDevOps),
+            _ => None,
+        }
+    }
+
+    /// Ref que publica el proveedor para la rama de un PR, para hacer
+    /// checkout sin añadir el remoto del fork.
+    pub fn pull_ref(self, number: u64) -> Option<String> {
+        match self {
+            ProviderKind::GitHub | ProviderKind::Gitea => Some(format!("pull/{number}/head")),
+            ProviderKind::GitLab => Some(format!("merge-requests/{number}/head")),
+            ProviderKind::AzureDevOps => Some(format!("pull/{number}/merge")),
+            ProviderKind::Bitbucket => None,
+        }
+    }
+}
+
+/// Una cuenta en un proveedor. El token no está aquí: va al llavero.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Account {
+    pub kind: ProviderKind,
+    /// Host del proveedor (`github.com`, `gitlab.empresa.com`).
+    pub host: String,
+    /// Usuario; en Azure DevOps, la organización.
+    pub username: String,
+    /// URL base de la API, si no es la habitual (instancias propias, tests).
+    pub api_base: Option<String>,
+}
+
+impl Account {
+    /// Clave en el llavero.
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.kind.id(), self.host, self.username)
+    }
+
+    /// Si esta cuenta sirve para `repo`.
+    pub fn matches(&self, repo: &RepoRef) -> bool {
+        if self.kind != repo.kind || !self.host.eq_ignore_ascii_case(&repo.host) {
+            return false;
+        }
+        // En Azure DevOps la cuenta es de una organización.
+        self.kind != ProviderKind::AzureDevOps
+            || repo
+                .owner
+                .split('/')
+                .next()
+                .is_some_and(|org| org.eq_ignore_ascii_case(&self.username))
+    }
+}
+
+/// Errores de las integraciones.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum HostError {
+    #[error("sin conexión con el proveedor: {0}")]
+    Network(String),
+    #[error("el token no es válido o caducó")]
+    Unauthorized,
+    #[error("no existe o no tienes acceso")]
+    NotFound,
+    #[error("el proveedor respondió {code}: {message}")]
+    Status { code: u16, message: String },
+    #[error("respuesta inesperada del proveedor: {0}")]
+    Parse(String),
+    #[error("este proveedor no lo permite")]
+    Unsupported,
+    #[error("no hay token guardado para la cuenta")]
+    MissingToken,
+    #[error("llavero del sistema: {0}")]
+    Keyring(String),
+}
+
+pub type Result<T, E = HostError> = std::result::Result<T, E>;
+
+/// Usuario autenticado.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct User {
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+/// Repo en el proveedor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemoteRepo {
+    /// `owner/nombre`.
+    pub full_name: String,
+    pub clone_url: String,
+    pub ssh_url: Option<String>,
+    pub web_url: String,
+    pub private: bool,
+    pub fork: bool,
+    pub description: Option<String>,
+    pub default_branch: Option<String>,
+}
+
+/// Estado de un PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrState {
+    Open,
+    Closed,
+    Merged,
+}
+
+/// Estado de un check o pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckStatus {
+    Pending,
+    Success,
+    Failure,
+    Neutral,
+}
+
+impl CheckStatus {
+    /// Resumen de varios checks: falla si alguno falla, pendiente si
+    /// alguno sigue en curso.
+    pub fn combine(checks: &[CheckRun]) -> Option<CheckStatus> {
+        if checks.is_empty() {
+            return None;
+        }
+        let any = |s| checks.iter().any(|c| c.status == s);
+        Some(if any(CheckStatus::Failure) {
+            CheckStatus::Failure
+        } else if any(CheckStatus::Pending) {
+            CheckStatus::Pending
+        } else if any(CheckStatus::Success) {
+            CheckStatus::Success
+        } else {
+            CheckStatus::Neutral
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRun {
+    pub name: String,
+    pub status: CheckStatus,
+    pub url: Option<String>,
+}
+
+/// Pull request (merge request en GitLab).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: PrState,
+    pub draft: bool,
+    pub author: String,
+    pub source_branch: String,
+    pub target_branch: String,
+    /// Viene de otro repo (fork).
+    pub from_fork: bool,
+    /// URL de clonado del repo de origen, si se conoce.
+    pub source_clone_url: Option<String>,
+    pub web_url: String,
+    /// Segundos desde la época Unix.
+    pub updated: i64,
+    pub labels: Vec<String>,
+    pub reviewers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub author: String,
+    pub body: String,
+    pub created: i64,
+}
+
+/// PR con sus comentarios y checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestDetail {
+    pub pr: PullRequest,
+    pub comments: Vec<Comment>,
+    pub checks: Vec<CheckRun>,
+    /// Commit de la rama del PR.
+    pub head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: IssueState,
+    pub author: String,
+    pub labels: Vec<String>,
+    pub web_url: String,
+    pub updated: i64,
+}
+
+/// Datos para crear un PR.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewPullRequest {
+    pub title: String,
+    pub body: String,
+    pub source_branch: String,
+    pub target_branch: String,
+    pub draft: bool,
+    pub reviewers: Vec<String>,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewIssue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+}
+
+/// Cómo fusionar un PR en el proveedor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MergeMethod {
+    #[default]
+    Merge,
+    Squash,
+    Rebase,
+}
+
+/// Qué listar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListState {
+    #[default]
+    Open,
+    Closed,
+    All,
+}
+
+/// A qué se comenta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Thread {
+    PullRequest(u64),
+    Issue(u64),
+}
+
+/// API de un proveedor. Todas las llamadas bloquean.
+pub trait Host: Send + Sync {
+    fn kind(&self) -> ProviderKind;
+    fn current_user(&self) -> Result<User>;
+    fn repos(&self) -> Result<Vec<RemoteRepo>>;
+    fn pull_requests(&self, repo: &RepoRef, state: ListState) -> Result<Vec<PullRequest>>;
+    fn pull_request(&self, repo: &RepoRef, number: u64) -> Result<PullRequestDetail>;
+    fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest>;
+    fn merge_pull_request(&self, repo: &RepoRef, number: u64, method: MergeMethod) -> Result<()>;
+    fn issues(&self, repo: &RepoRef, state: ListState) -> Result<Vec<Issue>>;
+    fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue>;
+    fn comment(&self, repo: &RepoRef, thread: Thread, body: &str) -> Result<()>;
+    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo>;
+    fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo>;
+    /// Relanza los checks fallidos de un PR.
+    fn rerun_checks(&self, _repo: &RepoRef, _number: u64) -> Result<()> {
+        Err(HostError::Unsupported)
+    }
+}
+
+/// Cliente del proveedor de `account` con `token`.
+pub fn connect(account: &Account, token: &str) -> Arc<dyn Host> {
+    match account.kind {
+        ProviderKind::GitHub => Arc::new(github::GitHub::new(account, token)),
+        ProviderKind::GitLab => Arc::new(gitlab::GitLab::new(account, token)),
+        ProviderKind::Bitbucket => Arc::new(bitbucket::Bitbucket::new(account, token)),
+        ProviderKind::AzureDevOps => Arc::new(azure::Azure::new(account, token)),
+        ProviderKind::Gitea => Arc::new(gitea::Gitea::new(account, token)),
+    }
+}
+
+/// Fecha ISO 8601 de la API en segundos Unix (0 si no se entiende).
+pub(crate) fn timestamp(value: Option<&str>) -> i64 {
+    value
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        .map_or(0, jiff::Timestamp::as_second)
+}

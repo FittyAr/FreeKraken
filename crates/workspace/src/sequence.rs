@@ -651,7 +651,7 @@ impl Workspace {
 }
 
 /// Rama por defecto del remoto principal (`origin/main`, `origin/master`…).
-fn default_branch(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
+pub(crate) fn default_branch(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
     let refs = &snapshot.refs;
     let remote = refs
         .remotes

@@ -32,6 +32,9 @@ pull = "fast_forward_or_merge"
 confirm_discard = true
 sign_off = false
 
+[hosting]
+refresh_minutes = 5
+
 [privacy]
 remote_avatars = false
 activity_log_retention_days = 30

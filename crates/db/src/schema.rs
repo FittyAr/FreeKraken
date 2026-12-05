@@ -61,6 +61,34 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    accounts (id) {
+        id -> Integer,
+        kind -> Text,
+        host -> Text,
+        username -> Text,
+        api_base -> Nullable<Text>,
+        created_at_ms -> BigInt,
+    }
+}
+
+diesel::table! {
+    repository_accounts (repository_id) {
+        repository_id -> Integer,
+        account_id -> Integer,
+    }
+}
+
+diesel::table! {
+    launchpad_items (item_key) {
+        item_key -> Text,
+        pinned -> Bool,
+        snoozed_until_ms -> Nullable<BigInt>,
+    }
+}
+
+diesel::joinable!(repository_accounts -> repositories (repository_id));
+diesel::joinable!(repository_accounts -> accounts (account_id));
 diesel::joinable!(session_tabs -> repositories (repository_id));
 diesel::joinable!(activity_log -> repositories (repository_id));
 
@@ -70,4 +98,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     activity_log,
     audit_log,
     telemetry_queue,
+    accounts,
+    repository_accounts,
+    launchpad_items,
 );

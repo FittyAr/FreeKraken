@@ -245,6 +245,36 @@ impl Workspace {
                     IconName::ArrowDownToLine,
                     Box::new(crate::actions::LfsPull),
                 ),
+                action(
+                    "palette.launchpad",
+                    IconName::Inbox,
+                    Box::new(crate::actions::ToggleLaunchpad),
+                ),
+                action(
+                    "palette.accounts",
+                    IconName::User,
+                    Box::new(crate::actions::ManageAccounts),
+                ),
+                action(
+                    "palette.refresh_hosting",
+                    IconName::RefreshCw,
+                    Box::new(crate::actions::RefreshHosting),
+                ),
+                action(
+                    "palette.create_pull",
+                    IconName::GitPullRequestArrow,
+                    Box::new(crate::actions::CreatePullRequest),
+                ),
+                action(
+                    "palette.publish",
+                    IconName::Cloud,
+                    Box::new(crate::actions::PublishRepository),
+                ),
+                action(
+                    "palette.fork",
+                    IconName::GitFork,
+                    Box::new(crate::actions::ForkRepository),
+                ),
                 action("palette.stash", IconName::Archive, Box::new(StashChanges)),
                 action("palette.pop", IconName::ArchiveRestore, Box::new(PopStash)),
                 action("palette.undo", IconName::Undo2, Box::new(Undo)),

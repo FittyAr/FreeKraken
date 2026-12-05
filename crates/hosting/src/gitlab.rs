@@ -1,0 +1,296 @@
+//! GitLab.com y GitLab self-managed (API v4). Los PRs son merge requests.
+
+use serde_json::{Value, json};
+
+use crate::http::{Auth, Http, Json as _, Paging, encode_segment};
+use crate::{
+    Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
+    MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
+    RemoteRepo, RepoRef, Result, Thread, User, timestamp,
+};
+
+pub(crate) struct GitLab {
+    http: Http,
+}
+
+fn state_param(state: ListState) -> &'static str {
+    match state {
+        ListState::Open => "opened",
+        ListState::Closed => "closed",
+        ListState::All => "all",
+    }
+}
+
+fn repo_of(v: &Value) -> RemoteRepo {
+    RemoteRepo {
+        full_name: v.string("/path_with_namespace"),
+        clone_url: v.string("/http_url_to_repo"),
+        ssh_url: v.opt_string("/ssh_url_to_repo"),
+        web_url: v.string("/web_url"),
+        private: v.str_at("/visibility") != Some("public"),
+        fork: v.get("forked_from_project").is_some_and(|f| !f.is_null()),
+        description: v.opt_string("/description"),
+        default_branch: v.opt_string("/default_branch"),
+    }
+}
+
+fn labels(v: &Value) -> Vec<String> {
+    v.list("/labels")
+        .iter()
+        .filter_map(|l| l.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn mr_of(v: &Value) -> PullRequest {
+    PullRequest {
+        number: v.u64_at("/iid").unwrap_or_default(),
+        title: v.string("/title"),
+        body: v.string("/description"),
+        state: match v.str_at("/state") {
+            Some("merged") => PrState::Merged,
+            Some("closed" | "locked") => PrState::Closed,
+            _ => PrState::Open,
+        },
+        draft: v.bool_at("/draft") || v.bool_at("/work_in_progress"),
+        author: v.string("/author/username"),
+        source_branch: v.string("/source_branch"),
+        target_branch: v.string("/target_branch"),
+        from_fork: v.u64_at("/source_project_id") != v.u64_at("/target_project_id"),
+        source_clone_url: None,
+        web_url: v.string("/web_url"),
+        updated: timestamp(v.str_at("/updated_at")),
+        labels: labels(v),
+        reviewers: v
+            .list("/reviewers")
+            .iter()
+            .map(|r| r.string("/username"))
+            .collect(),
+    }
+}
+
+fn issue_of(v: &Value) -> Issue {
+    Issue {
+        number: v.u64_at("/iid").unwrap_or_default(),
+        title: v.string("/title"),
+        body: v.string("/description"),
+        state: if v.str_at("/state") == Some("closed") {
+            IssueState::Closed
+        } else {
+            IssueState::Open
+        },
+        author: v.string("/author/username"),
+        labels: labels(v),
+        web_url: v.string("/web_url"),
+        updated: timestamp(v.str_at("/updated_at")),
+    }
+}
+
+impl GitLab {
+    pub(crate) fn new(account: &Account, token: &str) -> Self {
+        let base = account
+            .api_base
+            .clone()
+            .unwrap_or_else(|| format!("https://{}/api/v4", account.host));
+        // Los tokens OAuth van como Bearer; los personales, en su cabecera.
+        let auth = if token.starts_with("oauth:") {
+            Auth::Bearer(token.trim_start_matches("oauth:").to_owned())
+        } else {
+            Auth::PrivateToken(token.to_owned())
+        };
+        Self {
+            http: Http::new(base, auth),
+        }
+    }
+
+    fn project(repo: &RepoRef, rest: &str) -> String {
+        format!("projects/{}/{rest}", encode_segment(&repo.full_name()))
+    }
+
+    /// Ids de usuario para asignar revisores.
+    fn user_ids(&self, names: &[String]) -> Vec<u64> {
+        names
+            .iter()
+            .filter_map(|name| {
+                self.http
+                    .get("users", &[("username", name)])
+                    .ok()?
+                    .list("")
+                    .first()?
+                    .u64_at("/id")
+            })
+            .collect()
+    }
+}
+
+impl Host for GitLab {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::GitLab
+    }
+
+    fn current_user(&self) -> Result<User> {
+        let v = self.http.get("user", &[])?;
+        Ok(User {
+            login: v.string("/username"),
+            name: v.opt_string("/name"),
+            avatar_url: v.opt_string("/avatar_url"),
+        })
+    }
+
+    fn repos(&self) -> Result<Vec<RemoteRepo>> {
+        let items = self.http.get_all(
+            "projects",
+            &[
+                ("membership", "true"),
+                ("order_by", "last_activity_at"),
+                ("per_page", "100"),
+            ],
+            Paging::Link,
+        )?;
+        Ok(items.iter().map(repo_of).collect())
+    }
+
+    fn pull_requests(&self, repo: &RepoRef, state: ListState) -> Result<Vec<PullRequest>> {
+        let items = self.http.get_all(
+            &Self::project(repo, "merge_requests"),
+            &[("state", state_param(state)), ("per_page", "50")],
+            Paging::Link,
+        )?;
+        Ok(items.iter().map(mr_of).collect())
+    }
+
+    fn pull_request(&self, repo: &RepoRef, number: u64) -> Result<PullRequestDetail> {
+        let v = self.http.get(
+            &Self::project(repo, &format!("merge_requests/{number}")),
+            &[],
+        )?;
+        let pr = mr_of(&v);
+        let comments = self
+            .http
+            .get_all(
+                &Self::project(repo, &format!("merge_requests/{number}/notes")),
+                &[("sort", "asc"), ("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .filter(|n| !n.bool_at("/system"))
+            .map(|n| Comment {
+                author: n.string("/author/username"),
+                body: n.string("/body"),
+                created: timestamp(n.str_at("/created_at")),
+            })
+            .collect();
+        let checks = self
+            .http
+            .get(
+                &Self::project(repo, &format!("merge_requests/{number}/pipelines")),
+                &[],
+            )
+            .map_or_default(|v| {
+                v.list("").first().map_or_default(|p| {
+                    vec![CheckRun {
+                        name: format!("pipeline #{}", p.u64_at("/id").unwrap_or_default()),
+                        status: match p.str_at("/status") {
+                            Some("success") => CheckStatus::Success,
+                            Some("failed") => CheckStatus::Failure,
+                            Some("canceled" | "skipped" | "manual") => CheckStatus::Neutral,
+                            _ => CheckStatus::Pending,
+                        },
+                        url: p.opt_string("/web_url"),
+                    }]
+                })
+            });
+        Ok(PullRequestDetail {
+            pr,
+            comments,
+            checks,
+            head_sha: v.opt_string("/sha"),
+        })
+    }
+
+    fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest> {
+        let title = if new.draft {
+            format!("Draft: {}", new.title)
+        } else {
+            new.title.clone()
+        };
+        let v = self.http.send(
+            "POST",
+            &Self::project(repo, "merge_requests"),
+            &json!({
+                "title": title,
+                "description": new.body,
+                "source_branch": new.source_branch,
+                "target_branch": new.target_branch,
+                "labels": new.labels.join(","),
+                "reviewer_ids": self.user_ids(&new.reviewers),
+            }),
+        )?;
+        Ok(mr_of(&v))
+    }
+
+    fn merge_pull_request(&self, repo: &RepoRef, number: u64, method: MergeMethod) -> Result<()> {
+        if method == MergeMethod::Rebase {
+            return Err(HostError::Unsupported);
+        }
+        self.http.send(
+            "PUT",
+            &Self::project(repo, &format!("merge_requests/{number}/merge")),
+            &json!({ "squash": method == MergeMethod::Squash }),
+        )?;
+        Ok(())
+    }
+
+    fn issues(&self, repo: &RepoRef, state: ListState) -> Result<Vec<Issue>> {
+        let items = self.http.get_all(
+            &Self::project(repo, "issues"),
+            &[("state", state_param(state)), ("per_page", "50")],
+            Paging::Link,
+        )?;
+        Ok(items.iter().map(issue_of).collect())
+    }
+
+    fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue> {
+        let v = self.http.send(
+            "POST",
+            &Self::project(repo, "issues"),
+            &json!({
+                "title": new.title,
+                "description": new.body,
+                "labels": new.labels.join(","),
+            }),
+        )?;
+        Ok(issue_of(&v))
+    }
+
+    fn comment(&self, repo: &RepoRef, thread: Thread, body: &str) -> Result<()> {
+        let path = match thread {
+            Thread::PullRequest(n) => format!("merge_requests/{n}/notes"),
+            Thread::Issue(n) => format!("issues/{n}/notes"),
+        };
+        self.http.send(
+            "POST",
+            &Self::project(repo, &path),
+            &json!({ "body": body }),
+        )?;
+        Ok(())
+    }
+
+    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
+        let v = self.http.send(
+            "POST",
+            "projects",
+            &json!({
+                "name": name,
+                "visibility": if private { "private" } else { "public" },
+            }),
+        )?;
+        Ok(repo_of(&v))
+    }
+
+    fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
+        let v = self
+            .http
+            .send("POST", &Self::project(repo, "fork"), &Value::Null)?;
+        Ok(repo_of(&v))
+    }
+}

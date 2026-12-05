@@ -1,0 +1,287 @@
+//! Bitbucket Cloud (API 2.0).
+
+use serde_json::{Value, json};
+
+use crate::http::{Auth, Http, Json as _, Paging};
+use crate::{
+    Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
+    MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
+    RemoteRepo, RepoRef, Result, Thread, User, timestamp,
+};
+
+pub(crate) struct Bitbucket {
+    http: Http,
+    username: String,
+}
+
+fn clone_link(v: &Value, name: &str) -> Option<String> {
+    v.list("/links/clone")
+        .into_iter()
+        .find(|l| l.str_at("/name") == Some(name))
+        .and_then(|l| l.opt_string("/href"))
+}
+
+fn repo_of(v: &Value) -> RemoteRepo {
+    RemoteRepo {
+        full_name: v.string("/full_name"),
+        clone_url: clone_link(v, "https").unwrap_or_default(),
+        ssh_url: clone_link(v, "ssh"),
+        web_url: v.string("/links/html/href"),
+        private: v.bool_at("/is_private"),
+        fork: v.get("parent").is_some_and(|p| !p.is_null()),
+        description: v.opt_string("/description"),
+        default_branch: v.opt_string("/mainbranch/name"),
+    }
+}
+
+fn pull_of(v: &Value) -> PullRequest {
+    let source = v.str_at("/source/repository/full_name");
+    let target = v.str_at("/destination/repository/full_name");
+    PullRequest {
+        number: v.u64_at("/id").unwrap_or_default(),
+        title: v.string("/title"),
+        body: v.string("/description"),
+        state: match v.str_at("/state") {
+            Some("MERGED") => PrState::Merged,
+            Some("DECLINED" | "SUPERSEDED") => PrState::Closed,
+            _ => PrState::Open,
+        },
+        draft: v.bool_at("/draft"),
+        author: v.string("/author/display_name"),
+        source_branch: v.string("/source/branch/name"),
+        target_branch: v.string("/destination/branch/name"),
+        from_fork: source.is_some() && source != target,
+        source_clone_url: None,
+        web_url: v.string("/links/html/href"),
+        updated: timestamp(v.str_at("/updated_on")),
+        labels: Vec::new(),
+        reviewers: v
+            .list("/reviewers")
+            .iter()
+            .map(|r| r.string("/display_name"))
+            .collect(),
+    }
+}
+
+fn issue_of(v: &Value) -> Issue {
+    Issue {
+        number: v.u64_at("/id").unwrap_or_default(),
+        title: v.string("/title"),
+        body: v.string("/content/raw"),
+        state: match v.str_at("/state") {
+            Some("new" | "open" | "on hold") => IssueState::Open,
+            _ => IssueState::Closed,
+        },
+        author: v.string("/reporter/display_name"),
+        labels: v.opt_string("/kind").into_iter().collect(),
+        web_url: v.string("/links/html/href"),
+        updated: timestamp(v.str_at("/updated_on")),
+    }
+}
+
+impl Bitbucket {
+    pub(crate) fn new(account: &Account, token: &str) -> Self {
+        let base = account
+            .api_base
+            .clone()
+            .unwrap_or_else(|| "https://api.bitbucket.org/2.0".to_owned());
+        // Contraseña de aplicación (`usuario:contraseña`) o token de acceso.
+        let auth = match token.split_once(':') {
+            Some((user, pass)) => Auth::Basic(user.to_owned(), pass.to_owned()),
+            None => Auth::Bearer(token.to_owned()),
+        };
+        Self {
+            http: Http::new(base, auth),
+            username: account.username.clone(),
+        }
+    }
+
+    fn repo_path(repo: &RepoRef, rest: &str) -> String {
+        format!("repositories/{}/{}/{rest}", repo.owner, repo.name)
+    }
+}
+
+impl Host for Bitbucket {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Bitbucket
+    }
+
+    fn current_user(&self) -> Result<User> {
+        let v = self.http.get("user", &[])?;
+        Ok(User {
+            login: v.string("/username"),
+            name: v.opt_string("/display_name"),
+            avatar_url: v.opt_string("/links/avatar/href"),
+        })
+    }
+
+    fn repos(&self) -> Result<Vec<RemoteRepo>> {
+        let items = self.http.get_all(
+            "repositories",
+            &[
+                ("role", "member"),
+                ("pagelen", "50"),
+                ("sort", "-updated_on"),
+            ],
+            Paging::BodyNext,
+        )?;
+        Ok(items.iter().map(repo_of).collect())
+    }
+
+    fn pull_requests(&self, repo: &RepoRef, state: ListState) -> Result<Vec<PullRequest>> {
+        let states: &[(&str, &str)] = match state {
+            ListState::Open => &[("state", "OPEN")],
+            ListState::Closed => &[("state", "MERGED"), ("state", "DECLINED")],
+            ListState::All => &[
+                ("state", "OPEN"),
+                ("state", "MERGED"),
+                ("state", "DECLINED"),
+            ],
+        };
+        let items = self.http.get_all(
+            &Self::repo_path(repo, "pullrequests"),
+            states,
+            Paging::BodyNext,
+        )?;
+        Ok(items.iter().map(pull_of).collect())
+    }
+
+    fn pull_request(&self, repo: &RepoRef, number: u64) -> Result<PullRequestDetail> {
+        let v = self.http.get(
+            &Self::repo_path(repo, &format!("pullrequests/{number}")),
+            &[],
+        )?;
+        let comments = self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("pullrequests/{number}/comments")),
+                &[],
+                Paging::BodyNext,
+            )?
+            .iter()
+            .filter(|c| !c.bool_at("/deleted"))
+            .map(|c| Comment {
+                author: c.string("/user/display_name"),
+                body: c.string("/content/raw"),
+                created: timestamp(c.str_at("/created_on")),
+            })
+            .collect();
+        let checks = self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("pullrequests/{number}/statuses")),
+                &[],
+                Paging::BodyNext,
+            )
+            .map_or_default(|items| {
+                items
+                    .iter()
+                    .map(|s| CheckRun {
+                        name: s.opt_string("/name").unwrap_or_else(|| s.string("/key")),
+                        status: match s.str_at("/state") {
+                            Some("SUCCESSFUL") => CheckStatus::Success,
+                            Some("FAILED") => CheckStatus::Failure,
+                            Some("INPROGRESS") => CheckStatus::Pending,
+                            _ => CheckStatus::Neutral,
+                        },
+                        url: s.opt_string("/url"),
+                    })
+                    .collect()
+            });
+        Ok(PullRequestDetail {
+            pr: pull_of(&v),
+            comments,
+            checks,
+            head_sha: v.opt_string("/source/commit/hash"),
+        })
+    }
+
+    fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest> {
+        let v = self.http.send(
+            "POST",
+            &Self::repo_path(repo, "pullrequests"),
+            &json!({
+                "title": new.title,
+                "description": new.body,
+                "source": { "branch": { "name": new.source_branch } },
+                "destination": { "branch": { "name": new.target_branch } },
+                "draft": new.draft,
+            }),
+        )?;
+        Ok(pull_of(&v))
+    }
+
+    fn merge_pull_request(&self, repo: &RepoRef, number: u64, method: MergeMethod) -> Result<()> {
+        let strategy = match method {
+            MergeMethod::Merge => "merge_commit",
+            MergeMethod::Squash => "squash",
+            MergeMethod::Rebase => "fast_forward",
+        };
+        self.http.send(
+            "POST",
+            &Self::repo_path(repo, &format!("pullrequests/{number}/merge")),
+            &json!({ "merge_strategy": strategy }),
+        )?;
+        Ok(())
+    }
+
+    fn issues(&self, repo: &RepoRef, state: ListState) -> Result<Vec<Issue>> {
+        let query = match state {
+            ListState::Open => r#"state="new" OR state="open""#,
+            ListState::Closed => r#"state="resolved" OR state="closed""#,
+            ListState::All => "",
+        };
+        let params: Vec<(&str, &str)> = if query.is_empty() {
+            Vec::new()
+        } else {
+            vec![("q", query)]
+        };
+        // Sin gestor de issues activado, el repo no tiene issues.
+        match self
+            .http
+            .get_all(&Self::repo_path(repo, "issues"), &params, Paging::BodyNext)
+        {
+            Ok(items) => Ok(items.iter().map(issue_of).collect()),
+            Err(HostError::NotFound) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue> {
+        let v = self.http.send(
+            "POST",
+            &Self::repo_path(repo, "issues"),
+            &json!({ "title": new.title, "content": { "raw": new.body } }),
+        )?;
+        Ok(issue_of(&v))
+    }
+
+    fn comment(&self, repo: &RepoRef, thread: Thread, body: &str) -> Result<()> {
+        let path = match thread {
+            Thread::PullRequest(n) => format!("pullrequests/{n}/comments"),
+            Thread::Issue(n) => format!("issues/{n}/comments"),
+        };
+        self.http.send(
+            "POST",
+            &Self::repo_path(repo, &path),
+            &json!({ "content": { "raw": body } }),
+        )?;
+        Ok(())
+    }
+
+    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
+        let v = self.http.send(
+            "POST",
+            &format!("repositories/{}/{name}", self.username),
+            &json!({ "scm": "git", "is_private": private }),
+        )?;
+        Ok(repo_of(&v))
+    }
+
+    fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
+        let v = self
+            .http
+            .send("POST", &Self::repo_path(repo, "forks"), &json!({}))?;
+        Ok(repo_of(&v))
+    }
+}

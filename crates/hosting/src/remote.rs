@@ -1,0 +1,84 @@
+//! De la URL de un remoto al repo en el proveedor.
+
+use crate::ProviderKind;
+
+/// Un repo en un proveedor, sacado de la URL de un remoto.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoRef {
+    pub kind: ProviderKind,
+    /// Host sin puerto (`github.com`, `dev.azure.com`).
+    pub host: String,
+    /// Dueño: usuario, organización o grupo (`grupo/subgrupo` en GitLab,
+    /// `organización/proyecto` en Azure DevOps).
+    pub owner: String,
+    pub name: String,
+}
+
+impl RepoRef {
+    /// `owner/name`.
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+}
+
+/// Host, puerto aparte, y ruta de una URL de remoto (https, ssh o scp).
+fn split_url(url: &str) -> Option<(String, String)> {
+    let url = url.trim();
+    if let Some((_, rest)) = url.split_once("://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit('@').next()?;
+        let host = host.split(':').next()?;
+        return Some((host.to_owned(), path.to_owned()));
+    }
+    // scp: usuario@host:ruta
+    let (authority, path) = url.split_once(':')?;
+    if authority.contains('/') {
+        return None;
+    }
+    let host = authority.rsplit('@').next()?;
+    Some((host.to_owned(), path.to_owned()))
+}
+
+/// Interpreta la URL de un remoto. `known` da el proveedor de hosts propios
+/// (instancias de empresa) que no se pueden reconocer por el nombre.
+pub fn parse_remote(url: &str, known: &dyn Fn(&str) -> Option<ProviderKind>) -> Option<RepoRef> {
+    let (host, path) = split_url(url)?;
+    let host = host.to_ascii_lowercase();
+    let kind = ProviderKind::detect(&host).or_else(|| known(&host))?;
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if kind == ProviderKind::AzureDevOps {
+        return parse_azure(&host, &parts);
+    }
+    let (name, owner) = parts.split_last()?;
+    if owner.is_empty() {
+        return None;
+    }
+    Some(RepoRef {
+        kind,
+        host,
+        owner: owner.join("/"),
+        name: (*name).to_owned(),
+    })
+}
+
+/// Azure DevOps: `org/proyecto/_git/repo`, `v3/org/proyecto/repo` (ssh) o
+/// `org.visualstudio.com/proyecto/_git/repo`.
+fn parse_azure(host: &str, parts: &[&str]) -> Option<RepoRef> {
+    let (org, project, name) = match parts {
+        ["v3", org, project, name] => (*org, *project, *name),
+        [org, project, "_git", name] if host == "dev.azure.com" => (*org, *project, *name),
+        [project, "_git", name] => (host.strip_suffix(".visualstudio.com")?, *project, *name),
+        [_collection, project, "_git", name] => {
+            (host.strip_suffix(".visualstudio.com")?, *project, *name)
+        }
+        _ => return None,
+    };
+    Some(RepoRef {
+        kind: ProviderKind::AzureDevOps,
+        host: "dev.azure.com".to_owned(),
+        owner: format!("{org}/{project}"),
+        name: name.to_owned(),
+    })
+}

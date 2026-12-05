@@ -42,6 +42,12 @@ actions!(
         ApplyPatchFile,
         UpdateSubmodules,
         LfsPull,
+        ManageAccounts,
+        ToggleLaunchpad,
+        RefreshHosting,
+        CreatePullRequest,
+        PublishRepository,
+        ForkRepository,
     ]
 );
 

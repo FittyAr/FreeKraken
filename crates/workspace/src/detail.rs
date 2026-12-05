@@ -37,6 +37,9 @@ impl Workspace {
         let Some(tab) = self.active_tab() else {
             return panel.child(placeholder(t("right.empty"), cx));
         };
+        if let Some(item) = self.render_item_panel(cx) {
+            return panel.child(item);
+        }
         let repo = tab.repo.read(cx);
         let selected = repo.selected();
         let snapshot = repo.snapshot().cloned();

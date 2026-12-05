@@ -1,0 +1,1041 @@
+//! Detalle de PRs e issues en el panel derecho, checkout de un PR, merge en
+//! el proveedor, comentarios y creación de PRs.
+
+use std::path::Path;
+
+use freekraken_hosting::{
+    CheckStatus, Issue, MergeMethod, NewPullRequest, PullRequest, PullRequestDetail, Thread,
+};
+use freekraken_i18n::{t, t_with};
+use freekraken_repo_state::{Operation, Repository};
+use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonVariants};
+use gpui::component::checkbox::Checkbox;
+use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
+};
+
+use crate::Workspace;
+use crate::hosting::Remote;
+
+/// Qué muestra el panel derecho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Item {
+    Pull(u64),
+    Issue(u64),
+}
+
+/// PR o issue abierto en el panel derecho.
+pub(crate) struct ItemView {
+    pub repo: EntityId,
+    pub item: Item,
+    pub detail: Remote<PullRequestDetail>,
+    pub comment: Entity<TextareaState>,
+    pub busy: bool,
+}
+
+/// Nombre de la rama local de un PR traído por su ref.
+pub(crate) fn pull_branch(number: u64) -> String {
+    format!("pr/{number}")
+}
+
+/// Rama sugerida para trabajar en una issue: `123-titulo-corto`.
+pub(crate) fn issue_branch(number: u64, title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        format!("issue-{number}")
+    } else {
+        format!("{number}-{slug}")
+    }
+}
+
+/// Plantilla de PR del repo, si tiene.
+pub(crate) fn pull_template(root: &Path) -> Option<String> {
+    const CANDIDATES: [&str; 8] = [
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "pull_request_template.md",
+        "PULL_REQUEST_TEMPLATE.md",
+        "docs/pull_request_template.md",
+        ".gitlab/merge_request_templates/Default.md",
+        ".gitea/pull_request_template.md",
+        ".azuredevops/pull_request_template.md",
+    ];
+    CANDIDATES
+        .iter()
+        .find_map(|rel| std::fs::read_to_string(root.join(rel)).ok())
+}
+
+/// Lista separada por comas, sin vacíos.
+fn split_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(|s| s.trim().trim_start_matches('@').to_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+impl Workspace {
+    fn find_pull(&self, number: u64) -> Option<PullRequest> {
+        self.active_hosting()?
+            .prs
+            .ready()?
+            .iter()
+            .find(|p| p.number == number)
+            .cloned()
+    }
+
+    fn find_issue(&self, number: u64) -> Option<Issue> {
+        self.active_hosting()?
+            .issues
+            .ready()?
+            .iter()
+            .find(|i| i.number == number)
+            .cloned()
+    }
+
+    fn open_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.entity_id();
+        let comment = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder(t("pulls.comment_placeholder"))
+        });
+        self.hosting.view = Some(ItemView {
+            repo,
+            item,
+            detail: Remote::Idle,
+            comment,
+            busy: false,
+        });
+        self.load_item(cx);
+    }
+
+    /// Abre un PR en el panel derecho y pide su detalle.
+    pub(crate) fn open_pull(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_item(Item::Pull(number), window, cx);
+    }
+
+    /// Abre una issue en el panel derecho.
+    pub(crate) fn open_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_item(Item::Issue(number), window, cx);
+    }
+
+    /// Cierra el PR o issue del panel derecho.
+    pub(crate) fn close_item(&mut self, cx: &mut Context<Self>) {
+        if self.hosting.view.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn load_item(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.hosting.view else {
+            return;
+        };
+        let Item::Pull(number) = view.item else {
+            cx.notify();
+            return;
+        };
+        let Some(hosting) = self.hosting.repos.get(&view.repo) else {
+            return;
+        };
+        let Some(account) = hosting.account.clone() else {
+            return;
+        };
+        let repo = hosting.repo.clone();
+        view.detail = Remote::Loading;
+        let host = self.host_for(&account);
+        let task = cx.background_spawn(async move { host?.pull_request(&repo, number) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(view) = &mut this.hosting.view
+                    && view.item == Item::Pull(number)
+                {
+                    view.detail =
+                        result.map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Lanza una llamada al proveedor del repo del panel y recarga al acabar.
+    fn hosting_call(
+        &mut self,
+        label: String,
+        call: impl FnOnce(
+            &dyn freekraken_hosting::Host,
+            &freekraken_hosting::RepoRef,
+        ) -> freekraken_hosting::Result<()>
+        + Send
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &mut self.hosting.view else {
+            return;
+        };
+        let Some(hosting) = self.hosting.repos.get(&view.repo) else {
+            return;
+        };
+        let Some(account) = hosting.account.clone() else {
+            return;
+        };
+        let repo = hosting.repo.clone();
+        view.busy = true;
+        let host = self.host_for(&account);
+        let task = cx.background_spawn(async move { call(host?.as_ref(), &repo) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(view) = &mut this.hosting.view {
+                    view.busy = false;
+                }
+                match result {
+                    Ok(()) => {
+                        tracing::info!(target: ACTIVITY_TARGET, "{label}");
+                        this.load_item(cx);
+                        if let Some(tab) = this.active_tab() {
+                            let repo = tab.repo.clone();
+                            this.sync_hosting(&repo, true, cx);
+                        }
+                    }
+                    Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = &self.hosting.view else {
+            return;
+        };
+        let body = view.comment.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let thread = match view.item {
+            Item::Pull(n) => Thread::PullRequest(n),
+            Item::Issue(n) => Thread::Issue(n),
+        };
+        view.comment
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.hosting_call(
+            t("pulls.commented"),
+            move |host, repo| host.comment(repo, thread, &body),
+            window,
+            cx,
+        );
+    }
+
+    fn merge_pull(
+        &mut self,
+        number: u64,
+        method: MergeMethod,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = t_with("pulls.merged", &[("number", &number.to_string())]);
+        self.hosting_call(
+            label,
+            move |host, repo| host.merge_pull_request(repo, number, method),
+            window,
+            cx,
+        );
+    }
+
+    fn rerun_checks(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.hosting_call(
+            t("pulls.rerun_started"),
+            move |host, repo| host.rerun_checks(repo, number),
+            window,
+            cx,
+        );
+    }
+
+    /// Cambia a la rama del PR (o la abre en un worktree nuevo).
+    pub(crate) fn checkout_pull(&mut self, number: u64, worktree: bool, cx: &mut Context<Self>) {
+        let Some(pr) = self.find_pull(number) else {
+            return;
+        };
+        let Some(tab) = self.active_tab() else { return };
+        let Some(hosting) = self.active_hosting() else {
+            return;
+        };
+        let repo = tab.repo.read(cx);
+        let Some(snapshot) = repo.snapshot().cloned() else {
+            return;
+        };
+        let remote = hosting.remote.clone();
+        let kind = hosting.repo.kind;
+        let worktree_path = worktree.then(|| {
+            let root = repo.path();
+            let name = root
+                .file_name()
+                .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
+            root.with_file_name(format!("{name}-pr-{number}"))
+        });
+        let repo_id = tab.repo.entity_id();
+        // Rama del mismo repo ya traída: basta con cambiar a ella.
+        let on_remote = !pr.from_fork
+            && snapshot
+                .refs
+                .remote_branches
+                .iter()
+                .any(|b| b.remote == remote && b.name == pr.source_branch);
+        if on_remote && worktree_path.is_none() {
+            let local = snapshot
+                .refs
+                .branches
+                .iter()
+                .any(|b| b.name == pr.source_branch);
+            let op = if local {
+                Operation::Checkout {
+                    target: pr.source_branch.clone(),
+                    detach: false,
+                    changes: freekraken_git_cli::LocalChanges::Keep,
+                }
+            } else {
+                Operation::CheckoutRemote {
+                    remote_branch: format!("{remote}/{}", pr.source_branch),
+                    changes: freekraken_git_cli::LocalChanges::Keep,
+                }
+            };
+            self.run_operation(op, cx);
+            return;
+        }
+        // Si no, se trae la ref del PR a una rama local `pr/N`.
+        let branch = pull_branch(number);
+        let (source, refspec) = match (kind.pull_ref(number), &pr.source_clone_url) {
+            (Some(pull_ref), _) => (remote, format!("+{pull_ref}:refs/heads/{branch}")),
+            (None, Some(url)) => (
+                url.clone(),
+                format!("+refs/heads/{}:refs/heads/{branch}", pr.source_branch),
+            ),
+            (None, None) => (
+                remote,
+                format!("+refs/heads/{}:refs/heads/{branch}", pr.source_branch),
+            ),
+        };
+        let next = match worktree_path {
+            Some(path) => Operation::AddWorktree {
+                path,
+                branch,
+                new_branch: false,
+            },
+            None => Operation::Checkout {
+                target: branch,
+                detach: false,
+                changes: freekraken_git_cli::LocalChanges::Keep,
+            },
+        };
+        self.hosting.next_op = Some(crate::hosting::NextOp {
+            repo: repo_id,
+            after: "fetch_ref",
+            op: next,
+        });
+        self.run_operation(
+            Operation::FetchRefspec {
+                remote: source,
+                refspec,
+            },
+            cx,
+        );
+    }
+
+    /// Tras una operación: crea el PR que esperaba al push o cambia a la
+    /// rama del PR recién traída.
+    pub(crate) fn after_hosting_operation(
+        &mut self,
+        repo: &Entity<Repository>,
+        kind: &str,
+        ok: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = repo.entity_id();
+        if let Some(next) = self
+            .hosting
+            .next_op
+            .take_if(|n| n.repo == id && n.after == kind)
+            && ok
+        {
+            self.run_on(repo, next.op, cx);
+        }
+        if kind == "push"
+            && let Some((_, new)) = self.hosting.pending_pr.take_if(|(r, _)| *r == id)
+            && ok
+        {
+            self.submit_pull(repo, new, window, cx);
+        }
+    }
+
+    /// Crea una rama para trabajar en una issue y cambia a ella.
+    pub(crate) fn branch_from_issue(
+        &mut self,
+        number: u64,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(issue) = self.find_issue(number) else {
+            return;
+        };
+        self.run_operation(
+            Operation::CreateBranch {
+                name: issue_branch(number, &issue.title),
+                start: "HEAD".to_owned(),
+                checkout: true,
+            },
+            cx,
+        );
+    }
+
+    // ── Crear PR ───────────────────────────────────────────────────────────
+
+    /// Diálogo para abrir un PR desde `branch`.
+    pub(crate) fn open_create_pull(
+        &mut self,
+        branch: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.clone();
+        let Some(hosting) = self.active_hosting() else {
+            return;
+        };
+        if hosting.account.is_none() {
+            self.open_accounts(window, cx);
+            return;
+        }
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let state = repo.read(cx);
+        let Some(snapshot) = state.snapshot().cloned() else {
+            return;
+        };
+        let target = crate::sequence::default_branch(&snapshot).unwrap_or_else(|| "main".into());
+        let title = snapshot
+            .refs
+            .branches
+            .iter()
+            .find(|b| b.name == branch)
+            .and_then(|b| {
+                snapshot.items.iter().find_map(|item| match item {
+                    freekraken_repo_state::GraphItem::Commit(c) if c.oid == b.target => {
+                        Some(c.summary.clone())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| branch.to_owned());
+        let template = pull_template(state.path()).unwrap_or_default();
+        let form =
+            cx.new(|cx| PullForm::new(branch.to_owned(), &target, &title, &template, window, cx));
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let create = {
+                let (this, form, repo) = (this.clone(), form.clone(), repo.clone());
+                Button::new("pull-create")
+                    .primary()
+                    .label(t("pulls.create"))
+                    .on_click(move |_, window, cx| {
+                        let new = form.read(cx).build(cx);
+                        if new.title.trim().is_empty() {
+                            return;
+                        }
+                        let _ = this.update(cx, |this, cx| {
+                            this.create_pull(&repo, new, window, cx);
+                        });
+                        window.close_dialog(cx);
+                    })
+            };
+            dialog
+                .title(t("pulls.create_title"))
+                .w(px(640.))
+                .child(form.clone())
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("pull-cancel")
+                                .label(t("wip.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(create),
+                )
+        });
+    }
+
+    /// Publica la rama si hace falta y crea el PR.
+    pub(crate) fn create_pull(
+        &mut self,
+        repo: &Entity<Repository>,
+        new: NewPullRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = repo.read(cx).snapshot().cloned() else {
+            return;
+        };
+        let Some(hosting) = self.hosting.repos.get(&repo.entity_id()) else {
+            return;
+        };
+        let remote = hosting.remote.clone();
+        let branch = snapshot
+            .refs
+            .branches
+            .iter()
+            .find(|b| b.name == new.source_branch);
+        let published = branch.is_some_and(|b| {
+            b.upstream.is_some() && b.ahead_behind.is_none_or(|(ahead, _)| ahead == 0)
+        });
+        if published {
+            self.submit_pull(repo, new, window, cx);
+            return;
+        }
+        let options = freekraken_git_cli::PushOptions {
+            remote,
+            branch: new.source_branch.clone(),
+            remote_branch: None,
+            set_upstream: true,
+            force_with_lease: false,
+        };
+        self.hosting.pending_pr = Some((repo.entity_id(), new));
+        self.run_operation(Operation::Push(options), cx);
+    }
+
+    fn submit_pull(
+        &mut self,
+        repo: &Entity<Repository>,
+        new: NewPullRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hosting) = self.hosting.repos.get(&repo.entity_id()) else {
+            return;
+        };
+        let Some(account) = hosting.account.clone() else {
+            return;
+        };
+        let target = hosting.repo.clone();
+        let host = self.host_for(&account);
+        let task = cx.background_spawn(async move { host?.create_pull_request(&target, &new) });
+        let repo = repo.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(pr) => {
+                    tracing::info!(
+                        target: ACTIVITY_TARGET,
+                        "{}",
+                        t_with("pulls.created", &[("number", &pr.number.to_string())])
+                    );
+                    this.sync_hosting(&repo, true, cx);
+                    this.open_pull(pr.number, window, cx);
+                }
+                Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── Panel derecho ──────────────────────────────────────────────────────
+
+    /// PR o issue abierto, si es del repo activo.
+    pub(crate) fn render_item_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.hosting.view.as_ref()?;
+        let tab = self.active_tab()?;
+        if tab.repo.entity_id() != view.repo {
+            return None;
+        }
+        match view.item {
+            Item::Pull(number) => {
+                let pr = match &view.detail {
+                    Remote::Ready(detail) => Some(detail.pr.clone()),
+                    _ => self.find_pull(number),
+                };
+                Some(self.render_pull(number, pr.as_ref(), view, cx))
+            }
+            Item::Issue(number) => {
+                let issue = self.find_issue(number)?;
+                Some(self.render_issue(&issue, view, cx))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "vista declarativa")]
+    fn render_pull(
+        &self,
+        number: u64,
+        pr: Option<&PullRequest>,
+        view: &ItemView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = item_header(
+            format!("#{number}"),
+            pr.map_or_default(|p| p.title.clone()),
+            cx,
+        );
+        let mut body = v_flex().p_3().gap_3().child(header);
+        if let Some(pr) = pr {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t_with(
+                        "pulls.branches",
+                        &[
+                            ("author", &pr.author),
+                            ("source", &pr.source_branch),
+                            ("target", &pr.target_branch),
+                        ],
+                    )),
+            );
+            if !pr.labels.is_empty() {
+                body = body.child(tags(&pr.labels, cx));
+            }
+            let busy = view.busy;
+            let open = pr.state == freekraken_hosting::PrState::Open;
+            let url = pr.web_url.clone();
+            body = body.child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        Button::new("pull-checkout")
+                            .small()
+                            .icon(Icon::new(IconName::GitBranch))
+                            .label(t("pulls.checkout"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.checkout_pull(number, false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("pull-worktree")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(IconName::Folders))
+                            .tooltip(t("pulls.checkout_worktree"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.checkout_pull(number, true, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("pull-web")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .tooltip(t("hosting.open_web"))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    ),
+            );
+            if open {
+                let methods = [
+                    (MergeMethod::Merge, "pulls.merge"),
+                    (MergeMethod::Squash, "pulls.squash"),
+                    (MergeMethod::Rebase, "pulls.rebase"),
+                ];
+                body = body.child(h_flex().gap_1().children(methods.into_iter().map(
+                    |(method, key)| {
+                        Button::new(SharedString::from(format!("pull-{key}")))
+                            .small()
+                            .when(method == MergeMethod::Merge, ButtonVariants::primary)
+                            .label(t(key))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let body = t_with(
+                                    "pulls.merge_confirm",
+                                    &[("number", &number.to_string())],
+                                );
+                                this.confirm_merge(number, method, body, window, cx);
+                            }))
+                    },
+                )));
+            }
+            if !pr.body.trim().is_empty() {
+                body = body.child(text_block(&pr.body, cx));
+            }
+        }
+        match &view.detail {
+            Remote::Loading | Remote::Idle => {
+                body = body.child(muted(t("right.loading"), cx));
+            }
+            Remote::Failed(err) => body = body.child(muted(err.clone(), cx)),
+            Remote::Ready(detail) => {
+                if let Some(status) = CheckStatus::combine(&detail.checks) {
+                    let failed = status == CheckStatus::Failure;
+                    body = body.child(
+                        h_flex()
+                            .gap_2()
+                            .child(section_title(&t("pulls.checks"), cx))
+                            .child(check_badge(status, cx))
+                            .child(div().flex_1())
+                            .when(failed, |this| {
+                                this.child(
+                                    Button::new("pull-rerun")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .label(t("pulls.rerun"))
+                                        .disabled(view.busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.rerun_checks(number, window, cx);
+                                        })),
+                                )
+                            }),
+                    );
+                    body = body.children(detail.checks.iter().enumerate().map(|(ix, check)| {
+                        let url = check.url.clone();
+                        h_flex()
+                            .id(("pull-check", ix))
+                            .gap_2()
+                            .text_xs()
+                            .child(check_badge(check.status, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(check.name.clone()),
+                            )
+                            .when_some(url, |this, url| {
+                                this.cursor_pointer()
+                                    .on_click(move |_, _, cx| cx.open_url(&url))
+                            })
+                    }));
+                }
+                body = body.child(section_title(
+                    &t_with(
+                        "pulls.comments",
+                        &[("count", &detail.comments.len().to_string())],
+                    ),
+                    cx,
+                ));
+                body = body.children(detail.comments.iter().map(|c| comment_block(c, cx)));
+            }
+        }
+        body.child(self.comment_box(view, cx)).into_any_element()
+    }
+
+    fn confirm_merge(
+        &mut self,
+        number: u64,
+        method: MergeMethod,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            self.merge_pull(number, method, window, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            dialog
+                .title(t("pulls.merge_title"))
+                .child(body.clone())
+                .on_ok(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.merge_pull(number, method, window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn render_issue(&self, issue: &Issue, view: &ItemView, cx: &mut Context<Self>) -> AnyElement {
+        let number = issue.number;
+        let url = issue.web_url.clone();
+        let mut body = v_flex()
+            .p_3()
+            .gap_3()
+            .child(item_header(format!("#{number}"), issue.title.clone(), cx))
+            .child(muted(issue.author.clone(), cx));
+        if !issue.labels.is_empty() {
+            body = body.child(tags(&issue.labels, cx));
+        }
+        body = body.child(
+            h_flex()
+                .gap_1()
+                .child(
+                    Button::new("issue-branch")
+                        .small()
+                        .icon(Icon::new(IconName::GitBranch))
+                        .label(t("issues.create_branch"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.branch_from_issue(number, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("issue-web")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .tooltip(t("hosting.open_web"))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                ),
+        );
+        if !issue.body.trim().is_empty() {
+            body = body.child(text_block(&issue.body, cx));
+        }
+        body.child(self.comment_box(view, cx)).into_any_element()
+    }
+
+    #[allow(clippy::unused_self, reason = "parte de la vista")]
+    fn comment_box(&self, view: &ItemView, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().gap_1().child(Textarea::new(&view.comment)).child(
+            h_flex().justify_end().child(
+                Button::new("item-comment")
+                    .small()
+                    .label(t("pulls.comment"))
+                    .disabled(view.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx))),
+            ),
+        )
+    }
+}
+
+fn item_header(number: String, title: String, cx: &mut Context<Workspace>) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .items_start()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .child(number),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            Button::new("item-close")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::X))
+                .tooltip(t("pulls.close"))
+                .on_click(cx.listener(|this, _, _, cx| this.close_item(cx))),
+        )
+}
+
+fn muted(text: String, cx: &App) -> impl IntoElement {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .whitespace_normal()
+        .child(text)
+}
+
+fn section_title(text: &str, cx: &App) -> impl IntoElement {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_uppercase())
+}
+
+fn text_block(text: &str, cx: &App) -> impl IntoElement {
+    div()
+        .p_2()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().secondary)
+        .text_sm()
+        .whitespace_normal()
+        .child(text.trim().to_owned())
+}
+
+fn tags(labels: &[String], cx: &App) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .flex_wrap()
+        .children(labels.iter().map(|label| {
+            div()
+                .px_1p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .child(label.clone())
+        }))
+}
+
+fn comment_block(comment: &freekraken_hosting::Comment, cx: &App) -> impl IntoElement {
+    v_flex()
+        .gap_0p5()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(comment.author.clone()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .whitespace_normal()
+                .child(comment.body.clone()),
+        )
+}
+
+/// Icono de color para el estado de un check.
+pub(crate) fn check_badge(status: CheckStatus, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (icon, color) = match status {
+        CheckStatus::Success => (IconName::Check, theme.success),
+        CheckStatus::Failure => (IconName::X, theme.danger),
+        CheckStatus::Pending => (IconName::LoaderCircle, theme.warning),
+        CheckStatus::Neutral => (IconName::Minus, theme.muted_foreground),
+    };
+    Icon::new(icon).xsmall().text_color(color)
+}
+
+/// Formulario para crear un PR.
+pub(crate) struct PullForm {
+    branch: String,
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+    target: Entity<InputState>,
+    reviewers: Entity<InputState>,
+    labels: Entity<InputState>,
+    draft: bool,
+}
+
+impl PullForm {
+    fn new(
+        branch: String,
+        target: &str,
+        title: &str,
+        template: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input =
+            |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder(t(placeholder)));
+                let value = value.to_owned();
+                state.update(cx, |input, cx| input.set_value(value, window, cx));
+                state
+            };
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(6, 16)
+                .placeholder(t("pulls.body"))
+        });
+        let template = template.to_owned();
+        body.update(cx, |input, cx| input.set_value(template, window, cx));
+        Self {
+            title: input("pulls.title", title, window, cx),
+            target: input("pulls.target", target, window, cx),
+            reviewers: input("pulls.reviewers", "", window, cx),
+            labels: input("pulls.labels", "", window, cx),
+            body,
+            branch,
+            draft: false,
+        }
+    }
+
+    pub(crate) fn build(&self, cx: &App) -> NewPullRequest {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        NewPullRequest {
+            title: text(&self.title),
+            body: self.body.read(cx).value().to_string(),
+            source_branch: self.branch.clone(),
+            target_branch: text(&self.target),
+            draft: self.draft,
+            reviewers: split_list(&text(&self.reviewers)),
+            labels: split_list(&text(&self.labels)),
+        }
+    }
+}
+
+impl Render for PullForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = |key: &str| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t(key))
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .child(t_with("pulls.from_branch", &[("branch", &self.branch)])),
+            )
+            .child(label("pulls.title"))
+            .child(Input::new(&self.title))
+            .child(label("pulls.target"))
+            .child(Input::new(&self.target))
+            .child(label("pulls.body"))
+            .child(Textarea::new(&self.body))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.reviewers)))
+                    .child(div().flex_1().child(Input::new(&self.labels))),
+            )
+            .child(
+                Checkbox::new("pull-draft")
+                    .label(t("pulls.draft"))
+                    .checked(self.draft)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.draft = *checked;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_branches_are_slugged() {
+        assert_eq!(
+            issue_branch(12, "Arreglar: el botón ¡Guardar!"),
+            "12-arreglar-el-bot-n-guardar"
+        );
+        assert_eq!(issue_branch(3, "¿?"), "issue-3");
+    }
+
+    #[test]
+    fn lists_are_split_by_commas() {
+        assert_eq!(split_list(" @ana, ,luis "), vec!["ana", "luis"]);
+    }
+}

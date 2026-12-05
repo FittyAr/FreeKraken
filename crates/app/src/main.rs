@@ -192,6 +192,7 @@ fn bootstrap(cli: &Cli) -> anyhow::Result<Bootstrap> {
         git_env: askpass_env,
         git_trash: true,
         askpass,
+        tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
     };
     Ok(Bootstrap {
         services,

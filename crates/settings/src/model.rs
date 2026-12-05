@@ -16,6 +16,7 @@ pub struct Settings {
     pub graph: GraphSettings,
     pub diff: DiffSettings,
     pub git: GitSettings,
+    pub hosting: HostingSettings,
     pub privacy: Privacy,
     pub logging: Logging,
 }
@@ -210,6 +211,32 @@ impl Default for GitSettings {
             sign_off: false,
             merge_tool: None,
             diff_tool: None,
+        }
+    }
+}
+
+/// Integraciones con proveedores de hosting.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct HostingSettings {
+    /// Minutos entre actualizaciones de PRs e issues. `0` solo actualiza a
+    /// mano.
+    pub refresh_minutes: u32,
+    /// Id de una aplicación OAuth de GitHub para iniciar sesión en el
+    /// navegador (flujo de dispositivo). Sin valor, solo con token personal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_client_id: Option<String>,
+    /// Id de una aplicación OAuth de GitLab para el flujo de dispositivo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitlab_client_id: Option<String>,
+}
+
+impl Default for HostingSettings {
+    fn default() -> Self {
+        Self {
+            refresh_minutes: 5,
+            github_client_id: None,
+            gitlab_client_id: None,
         }
     }
 }

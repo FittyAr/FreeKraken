@@ -19,8 +19,9 @@ use gpui::component::input::{Input, InputState};
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, Styled as _, Task, Window, div, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, px,
 };
 
 use crate::Workspace;
@@ -61,6 +62,8 @@ pub(crate) struct CloneForm {
     shallow: bool,
     blobless: bool,
     submodules: bool,
+    /// Repos de las cuentas conectadas, para elegir en lugar de pegar la URL.
+    pub(crate) repos: crate::hosting::Remote<Vec<freekraken_hosting::RemoteRepo>>,
 }
 
 /// Carpeta que `git clone` crearía para `url`.
@@ -88,6 +91,7 @@ impl CloneForm {
             shallow: false,
             blobless: false,
             submodules: true,
+            repos: crate::hosting::Remote::Idle,
         }
     }
 
@@ -107,14 +111,75 @@ impl CloneForm {
 }
 
 impl Render for CloneForm {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(clippy::too_many_lines, reason = "formulario declarativo")]
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dest = self
             .options(cx)
             .map(|o| t_with("clone.dest", &[("path", &o.dest.display().to_string())]));
-        let _ = window;
+        let query = self.url.read(cx).value().trim().to_lowercase();
+        let repos: Vec<freekraken_hosting::RemoteRepo> =
+            self.repos.ready().map_or_default(|list| {
+                list.iter()
+                    .filter(|r| {
+                        query.is_empty()
+                            || r.full_name.to_lowercase().contains(&query)
+                            || r.clone_url.to_lowercase() == query
+                    })
+                    .take(50)
+                    .cloned()
+                    .collect()
+            });
+        let loading = matches!(self.repos, crate::hosting::Remote::Loading);
         v_flex()
             .gap_2()
             .child(Input::new(&self.url))
+            .when(loading, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t("clone.loading_repos")),
+                )
+            })
+            .when(!repos.is_empty(), |this| {
+                let theme = cx.theme().clone();
+                this.child(
+                    v_flex()
+                        .id("clone-repos")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(theme.radius)
+                        .children(repos.into_iter().enumerate().map(|(ix, repo)| {
+                            let url = repo.clone_url.clone();
+                            h_flex()
+                                .id(("clone-repo", ix))
+                                .px_2()
+                                .py_0p5()
+                                .gap_2()
+                                .text_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.list_hover))
+                                .child(div().flex_1().truncate().child(repo.full_name))
+                                .when(repo.private, |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(t("clone.private")),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let url = url.clone();
+                                    this.url.update(cx, |input, cx| {
+                                        input.set_value(url, window, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
             .child(Input::new(&self.parent))
             .when_some(dest, |this, dest| {
                 this.child(
@@ -178,6 +243,7 @@ impl Workspace {
             }
         });
         self.prompt_subscriptions = vec![url_changed];
+        self.load_account_repos(&form, cx);
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let start = {

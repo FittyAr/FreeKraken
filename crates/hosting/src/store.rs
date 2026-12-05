@@ -1,0 +1,83 @@
+//! Dónde se guardan los tokens: el llavero del sistema (o memoria en tests).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use crate::{Account, HostError, Result};
+
+/// Servicio con el que se guardan las entradas del llavero.
+const SERVICE: &str = "freekraken";
+
+/// Guarda y lee los tokens de las cuentas.
+pub trait TokenStore: Send + Sync {
+    fn get(&self, account: &Account) -> Result<String>;
+    fn set(&self, account: &Account, token: &str) -> Result<()>;
+    fn delete(&self, account: &Account) -> Result<()>;
+}
+
+/// Llavero del sistema (Keychain, Credential Manager o Secret Service).
+#[derive(Debug, Default)]
+pub struct KeyringStore;
+
+fn keyring_error(err: &keyring::Error) -> HostError {
+    match err {
+        keyring::Error::NoEntry => HostError::MissingToken,
+        other => HostError::Keyring(other.to_string()),
+    }
+}
+
+impl TokenStore for KeyringStore {
+    fn get(&self, account: &Account) -> Result<String> {
+        keyring::Entry::new(SERVICE, &account.key())
+            .and_then(|entry| entry.get_password())
+            .map_err(|err| keyring_error(&err))
+    }
+
+    fn set(&self, account: &Account, token: &str) -> Result<()> {
+        keyring::Entry::new(SERVICE, &account.key())
+            .and_then(|entry| entry.set_password(token))
+            .map_err(|err| keyring_error(&err))
+    }
+
+    fn delete(&self, account: &Account) -> Result<()> {
+        match keyring::Entry::new(SERVICE, &account.key())
+            .and_then(|entry| entry.delete_credential())
+        {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(keyring_error(&err)),
+        }
+    }
+}
+
+/// Tokens en memoria (tests y modo portátil sin llavero).
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    tokens: Mutex<HashMap<String, String>>,
+}
+
+impl TokenStore for MemoryStore {
+    fn get(&self, account: &Account) -> Result<String> {
+        self.tokens
+            .lock()
+            .map_err(|_| HostError::Keyring("bloqueo envenenado".into()))?
+            .get(&account.key())
+            .cloned()
+            .ok_or(HostError::MissingToken)
+    }
+
+    fn set(&self, account: &Account, token: &str) -> Result<()> {
+        self.tokens
+            .lock()
+            .map_err(|_| HostError::Keyring("bloqueo envenenado".into()))?
+            .insert(account.key(), token.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, account: &Account) -> Result<()> {
+        self.tokens
+            .lock()
+            .map_err(|_| HostError::Keyring("bloqueo envenenado".into()))?
+            .remove(&account.key());
+        Ok(())
+    }
+}

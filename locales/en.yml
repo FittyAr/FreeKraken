@@ -28,6 +28,8 @@ toolbar:
   toggle_left: "Show or hide left panel (Ctrl+J)"
   toggle_right: "Show or hide right panel (Ctrl+Shift+J)"
   toggle_theme: "Switch light or dark theme"
+  accounts: "Accounts"
+  launchpad: "Launchpad"
 left:
   hide: "Hide from graph"
   show: "Show in graph"
@@ -43,6 +45,7 @@ left:
   submodules: "Submodules"
   empty: "Open a repository to see its branches"
   filter: "Filter (Ctrl+Alt+F)"
+  pulls: "Pull requests"
 right:
   compare_hint: "Ctrl+click (⌘+click) another commit to compare them"
   compare_title: "Commit comparison"
@@ -231,6 +234,12 @@ palette:
   apply_patch: "Apply a patch…"
   update_submodules: "Update submodules"
   lfs_pull: "Download LFS files"
+  accounts: "Hosting accounts"
+  create_pull: "Create pull request from current branch"
+  fork: "Fork repository"
+  launchpad: "Toggle Launchpad"
+  publish: "Publish repository to an account"
+  refresh_hosting: "Refresh PRs and issues"
 ops:
   new_tag_message: "Message (optional: creates an annotated tag)"
   push_rejected: "The remote rejected the push"
@@ -299,6 +308,8 @@ ops:
   update_submodules: "Update submodules"
   lfs_pull: "Download LFS files"
   stopped: "%{name}: there are conflicts to resolve"
+  add_remote: "Add remote %{name}"
+  fetch_ref: "Fetch ref from %{name}"
 wip:
   filter: "Filter files"
   options: "Options"
@@ -377,6 +388,7 @@ menu:
   drop_body_other: "The target branch is not the current one: only a rebase is possible (git will switch to it first)."
   update_merge: "Update %{current} from %{name} (merge)"
   update_rebase: "Update %{current} from %{name} (rebase)"
+  create_pull: "Create pull request…"
 checkout:
   title: "You have uncommitted changes"
   body: "What should happen to them when switching branches?"
@@ -455,6 +467,8 @@ clone:
   running: "Cloning %{name}"
   started: "Cloning %{name}…"
   failed: "Could not clone"
+  loading_repos: "Loading your accounts' repositories…"
+  private: "private"
 
 init:
   prompt: "Create repository here"
@@ -462,3 +476,85 @@ init:
 patch:
   saved: "Patch saved to %{path}"
   apply: "Apply patch"
+
+accounts:
+  title: "Hosting accounts"
+  none: "No accounts connected yet."
+  add: "Add account"
+  add_token: "Add with token"
+  added: "%{provider} account connected: %{user}"
+  api_base: "API URL (optional, for self-hosted servers)"
+  browser: "Sign in with the browser"
+  checking: "Checking the token…"
+  device_code: "Enter the code %{code} at %{url} (it is already on the clipboard)."
+  device_failed: "Sign-in was not completed."
+  device_starting: "Requesting a code from the provider…"
+  host: "Host (github.com, gitlab.example.com…)"
+  need_org: "Enter the Azure DevOps organization."
+  remove: "Remove the account and its token"
+  token: "Personal access token"
+  token_hint: "The token is stored in the system keychain, never in the database or settings. On Bitbucket use “user:app password”."
+  user: "Organization (Azure DevOps) or user (Bitbucket)"
+
+hosting:
+  connect: "Connect a %{provider} account to see PRs and issues"
+  copy_url: "Copy URL"
+  open_web: "Open in browser"
+
+issues:
+  create_branch: "Create branch for issue"
+
+pulls:
+  body: "Description"
+  branches: "%{author} wants to merge %{source} into %{target}"
+  checkout: "Check out PR branch"
+  checkout_worktree: "Open the PR in a new worktree"
+  checks: "Checks"
+  close: "Close"
+  comment: "Comment"
+  comment_placeholder: "Write a comment…"
+  commented: "Comment posted"
+  comments: "Comments (%{count})"
+  create: "Create pull request"
+  create_title: "New pull request"
+  created: "Pull request #%{number} created"
+  draft: "Create as draft"
+  from_branch: "From branch %{branch}"
+  labels: "Labels, comma separated"
+  merge: "Merge"
+  merge_confirm: "Merge pull request #%{number} on the provider?"
+  merge_title: "Merge pull request"
+  merged: "Pull request #%{number} merged"
+  rebase: "Rebase and merge"
+  rerun: "Re-run"
+  rerun_started: "Checks re-run"
+  reviewers: "Reviewers, comma separated"
+  squash: "Squash and merge"
+  target: "Target branch"
+  title: "Title"
+
+launchpad:
+  title: "Launchpad"
+  all: "All"
+  pulls: "Pull requests"
+  issues: "Issues"
+  show_snoozed: "Show snoozed"
+  refresh: "Refresh"
+  close: "Close Launchpad"
+  empty: "Nothing pending in the open repositories."
+  no_accounts: "Connect an account to see your PRs and issues here."
+  pin: "Pin to top"
+  unpin: "Unpin"
+  snooze: "Snooze for a day"
+  unsnooze: "Unsnooze"
+  scope: "Open PRs and issues from %{count} open repositories with an account"
+
+publish:
+  title: "Publish repository"
+  name: "Repository name"
+  private: "Private"
+  start: "Publish"
+  done: "Repository published: %{name}"
+
+fork:
+  done: "Fork created: %{name}"

@@ -15,8 +15,8 @@ use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::notification::Notification;
 use gpui::component::status_bar::StatusBar;
 use gpui::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex,
-    h_resizable, resizable_panel, v_flex, window_border,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar,
+    WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex, window_border,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -69,6 +69,8 @@ pub struct Workspace {
     pub(crate) background_ops: HashSet<EntityId>,
     /// Clonado en curso.
     pub(crate) cloning: Option<crate::repo_tools::CloneJob>,
+    /// Cuentas, PRs, issues y Launchpad.
+    pub(crate) hosting: crate::hosting::HostingState,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -122,6 +124,7 @@ impl Workspace {
             last_fetch: std::collections::HashMap::new(),
             background_ops: HashSet::new(),
             cloning: None,
+            hosting: crate::hosting::HostingState::default(),
             left_open: true,
             right_open: true,
             activity_open: false,
@@ -138,6 +141,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.reload_repos(cx);
+        this.load_accounts();
         if this.services.watch_files {
             this.start_auto_fetch(cx);
         }
@@ -641,6 +645,23 @@ impl Workspace {
             )
             .child(div().flex_1())
             .child(
+                Button::new("launchpad")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Inbox))
+                    .label(t("toolbar.launchpad"))
+                    .selected(self.hosting.launchpad.open)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_launchpad(cx))),
+            )
+            .child(
+                Button::new("accounts")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::User))
+                    .tooltip(t("toolbar.accounts"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_accounts(window, cx))),
+            )
+            .child(
                 Button::new("toggle-right")
                     .ghost()
                     .small()
@@ -659,6 +680,9 @@ impl Workspace {
             .size_full()
             .bg(cx.theme().background)
             .when(pending_consent, |this| this.child(self.render_consent(cx)));
+        if self.hosting.launchpad.open {
+            return center.child(div().flex_1().min_h_0().child(self.render_launchpad(cx)));
+        }
         match self.active_tab() {
             Some(tab) if !self.home.open => {
                 let (body, _) = tab.center(cx);
@@ -1004,6 +1028,38 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::actions::LfsPull, _, cx| {
                 this.run_operation(freekraken_repo_state::Operation::LfsPull, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ManageAccounts, window, cx| {
+                    this.open_accounts(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleLaunchpad, _, cx| {
+                    this.toggle_launchpad(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::RefreshHosting, _, cx| {
+                    this.refresh_hosting(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::CreatePullRequest, window, cx| {
+                    if let Some(branch) = this.current_branch(cx) {
+                        this.open_create_pull(&branch, window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::PublishRepository, window, cx| {
+                    this.open_publish(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ForkRepository, window, cx| {
+                    this.fork_repository(window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))

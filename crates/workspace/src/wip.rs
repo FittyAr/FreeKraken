@@ -370,6 +370,7 @@ impl Workspace {
         let Some(outcome) = repo.read(cx).last_outcome().cloned() else {
             return;
         };
+        self.after_hosting_operation(repo, outcome.kind, outcome.result.is_ok(), window, cx);
         let path = repo.read(cx).path().display().to_string();
         let background = outcome.kind == "fetch" && self.background_ops.remove(&repo.entity_id());
         if outcome.kind == "fetch" {

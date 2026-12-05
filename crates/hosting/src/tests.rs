@@ -1,0 +1,375 @@
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use pretty_assertions::assert_eq;
+
+use crate::mock::MockServer;
+use crate::{
+    Account, CheckRun, CheckStatus, DeviceFlow, DevicePoll, HostError, ListState, MemoryStore,
+    MergeMethod, NewPullRequest, PrState, ProviderKind, RepoRef, Thread, TokenStore as _, connect,
+    parse_remote,
+};
+
+fn none(_: &str) -> Option<ProviderKind> {
+    None
+}
+
+fn repo(kind: ProviderKind, owner: &str, name: &str) -> RepoRef {
+    RepoRef {
+        kind,
+        host: kind.default_host().to_owned(),
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+fn account(kind: ProviderKind, server: &MockServer) -> Account {
+    Account {
+        kind,
+        host: kind.default_host().to_owned(),
+        username: "yo".to_owned(),
+        api_base: Some(server.base.clone()),
+    }
+}
+
+#[test]
+fn remotes_of_every_provider() {
+    let parse = |url: &str| parse_remote(url, &none);
+    let gh = parse("https://github.com/org/proyecto.git").unwrap();
+    assert_eq!(gh, repo(ProviderKind::GitHub, "org", "proyecto"));
+    assert_eq!(parse("git@github.com:org/proyecto.git"), Some(gh.clone()));
+    assert_eq!(
+        parse("ssh://git@github.com:22/org/proyecto"),
+        Some(gh.clone())
+    );
+    assert_eq!(
+        parse("https://usuario@gitlab.com/grupo/sub/app.git").unwrap(),
+        repo(ProviderKind::GitLab, "grupo/sub", "app")
+    );
+    assert_eq!(
+        parse("git@bitbucket.org:equipo/app.git").unwrap(),
+        repo(ProviderKind::Bitbucket, "equipo", "app")
+    );
+    let azure = repo(ProviderKind::AzureDevOps, "miorg/Proyecto", "app");
+    assert_eq!(
+        parse("https://miorg@dev.azure.com/miorg/Proyecto/_git/app").unwrap(),
+        azure
+    );
+    assert_eq!(
+        parse("git@ssh.dev.azure.com:v3/miorg/Proyecto/app").unwrap(),
+        azure
+    );
+    assert_eq!(
+        parse("https://miorg.visualstudio.com/Proyecto/_git/app").unwrap(),
+        azure
+    );
+    // Hosts propios: solo si hay una cuenta que los conoce.
+    assert_eq!(parse("https://git.empresa.com/a/b.git"), None);
+    let known = |host: &str| (host == "git.empresa.com").then_some(ProviderKind::Gitea);
+    assert_eq!(
+        parse_remote("https://git.empresa.com/a/b.git", &known)
+            .unwrap()
+            .kind,
+        ProviderKind::Gitea
+    );
+    assert_eq!(parse("/ruta/local/repo"), None);
+}
+
+#[test]
+fn accounts_match_their_repos() {
+    let mut acc = Account {
+        kind: ProviderKind::GitHub,
+        host: "github.com".into(),
+        username: "yo".into(),
+        api_base: None,
+    };
+    assert!(acc.matches(&repo(ProviderKind::GitHub, "org", "x")));
+    assert!(!acc.matches(&repo(ProviderKind::GitLab, "org", "x")));
+    acc.kind = ProviderKind::AzureDevOps;
+    acc.host = "dev.azure.com".into();
+    acc.username = "miorg".into();
+    assert!(acc.matches(&repo(ProviderKind::AzureDevOps, "MiOrg/P", "x")));
+    assert!(!acc.matches(&repo(ProviderKind::AzureDevOps, "otra/P", "x")));
+    assert_eq!(acc.key(), "azure:dev.azure.com:miorg");
+    assert_eq!(ProviderKind::from_id("gitlab"), Some(ProviderKind::GitLab));
+    assert_eq!(
+        ProviderKind::GitLab.pull_ref(7).as_deref(),
+        Some("merge-requests/7/head")
+    );
+}
+
+#[test]
+fn checks_are_combined() {
+    let run = |status| CheckRun {
+        name: "ci".into(),
+        status,
+        url: None,
+    };
+    assert_eq!(CheckStatus::combine(&[]), None);
+    assert_eq!(
+        CheckStatus::combine(&[run(CheckStatus::Success), run(CheckStatus::Pending)]),
+        Some(CheckStatus::Pending)
+    );
+    assert_eq!(
+        CheckStatus::combine(&[run(CheckStatus::Failure), run(CheckStatus::Pending)]),
+        Some(CheckStatus::Failure)
+    );
+}
+
+#[test]
+fn github_lists_pages_and_creates_pull_requests() {
+    let server = MockServer::start();
+    let next = format!("<{}/page2>; rel=\"next\"", server.base);
+    server.route_with(
+        "GET",
+        "/repos/org/app/pulls",
+        200,
+        r#"[{"number":1,"title":"Uno","state":"open","draft":true,"user":{"login":"ana"},
+            "head":{"ref":"tema","repo":{"full_name":"ana/app","clone_url":"https://x/ana/app.git"}},
+            "base":{"ref":"main","repo":{"full_name":"org/app"}},
+            "html_url":"https://github.com/org/app/pull/1","updated_at":"2026-01-02T03:04:05Z",
+            "labels":[{"name":"bug"}],"requested_reviewers":[{"login":"luis"}]}]"#,
+        &[("Link", &next)],
+    );
+    server.route(
+        "GET",
+        "/page2",
+        200,
+        r#"[{"number":2,"title":"Dos","state":"closed","merged_at":"2026-01-01T00:00:00Z",
+            "user":{"login":"luis"},"head":{"ref":"b"},"base":{"ref":"main"},"html_url":"u"}]"#,
+    );
+    server.route(
+        "POST",
+        "/repos/org/app/pulls",
+        201,
+        r#"{"number":3,"title":"Nuevo","state":"open","user":{"login":"yo"},
+            "head":{"ref":"tema"},"base":{"ref":"main"},"html_url":"u3"}"#,
+    );
+    server.route(
+        "POST",
+        "/repos/org/app/pulls/3/requested_reviewers",
+        201,
+        "{}",
+    );
+    server.route("POST", "/repos/org/app/issues/3/labels", 200, "[]");
+    server.route(
+        "PUT",
+        "/repos/org/app/pulls/3/merge",
+        200,
+        r#"{"merged":true}"#,
+    );
+    server.route(
+        "GET",
+        "/repos/org/app/issues",
+        200,
+        r#"[{"number":4,"title":"Issue","state":"open","user":{"login":"ana"},"html_url":"i"},
+            {"number":1,"title":"PR","pull_request":{},"user":{"login":"ana"}}]"#,
+    );
+
+    let host = connect(&account(ProviderKind::GitHub, &server), "secreto");
+    let target = repo(ProviderKind::GitHub, "org", "app");
+    let prs = host.pull_requests(&target, ListState::Open).unwrap();
+    assert_eq!(prs.len(), 2);
+    assert_eq!(prs[0].author, "ana");
+    assert!(prs[0].draft && prs[0].from_fork);
+    assert_eq!(prs[0].labels, ["bug"]);
+    assert_eq!(prs[0].reviewers, ["luis"]);
+    assert_eq!(prs[0].updated, 1_767_323_045);
+    assert_eq!(prs[1].state, PrState::Merged);
+
+    let created = host
+        .create_pull_request(
+            &target,
+            &NewPullRequest {
+                title: "Nuevo".into(),
+                source_branch: "tema".into(),
+                target_branch: "main".into(),
+                reviewers: vec!["luis".into()],
+                labels: vec!["bug".into()],
+                ..NewPullRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.number, 3);
+    host.merge_pull_request(&target, 3, MergeMethod::Squash)
+        .unwrap();
+    let issues = host.issues(&target, ListState::Open).unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].number, 4);
+
+    let requests = server.requests();
+    assert_eq!(requests[0].header("authorization"), Some("Bearer secreto"));
+    assert!(requests[0].target.contains("state=open"));
+    let merge = requests.iter().find(|r| r.method == "PUT").unwrap();
+    assert_eq!(merge.body, r#"{"merge_method":"squash"}"#);
+}
+
+#[test]
+fn github_errors_are_typed() {
+    let server = MockServer::start();
+    server.route("GET", "/user", 401, r#"{"message":"Bad credentials"}"#);
+    server.route(
+        "GET",
+        "/repos/org/app/pulls/9",
+        422,
+        r#"{"message":"Validation Failed"}"#,
+    );
+    let host = connect(&account(ProviderKind::GitHub, &server), "x");
+    assert_eq!(host.current_user(), Err(HostError::Unauthorized));
+    assert_eq!(
+        host.pull_request(&repo(ProviderKind::GitHub, "org", "app"), 9),
+        Err(HostError::Status {
+            code: 422,
+            message: "Validation Failed".into()
+        })
+    );
+    assert_eq!(
+        host.pull_requests(&repo(ProviderKind::GitHub, "no", "existe"), ListState::Open),
+        Err(HostError::NotFound)
+    );
+}
+
+#[test]
+fn gitlab_merge_requests_use_the_encoded_project() {
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/projects/grupo%2Fsub%2Fapp/merge_requests",
+        200,
+        r#"[{"iid":5,"title":"MR","description":"d","state":"opened","draft":false,
+            "author":{"username":"ana"},"source_branch":"tema","target_branch":"main",
+            "source_project_id":1,"target_project_id":1,"web_url":"w","labels":["ui"],
+            "reviewers":[{"username":"luis"}]}]"#,
+    );
+    server.route(
+        "POST",
+        "/projects/grupo%2Fsub%2Fapp/merge_requests/5/notes",
+        201,
+        "{}",
+    );
+    let host = connect(&account(ProviderKind::GitLab, &server), "glpat");
+    let target = repo(ProviderKind::GitLab, "grupo/sub", "app");
+    let mrs = host.pull_requests(&target, ListState::Open).unwrap();
+    assert_eq!(mrs[0].number, 5);
+    assert_eq!(mrs[0].labels, ["ui"]);
+    assert!(!mrs[0].from_fork);
+    host.comment(&target, Thread::PullRequest(5), "hola")
+        .unwrap();
+    assert_eq!(
+        host.merge_pull_request(&target, 5, MergeMethod::Rebase),
+        Err(HostError::Unsupported)
+    );
+    let requests = server.requests();
+    assert_eq!(requests[0].header("private-token"), Some("glpat"));
+    assert!(requests[0].target.contains("state=opened"));
+}
+
+#[test]
+fn gitea_bitbucket_and_azure() {
+    let server = MockServer::start();
+    server.route("POST", "/repos/o/r/pulls/2/merge", 200, "");
+    let gitea = connect(&account(ProviderKind::Gitea, &server), "tk");
+    gitea
+        .merge_pull_request(&repo(ProviderKind::Gitea, "o", "r"), 2, MergeMethod::Rebase)
+        .unwrap();
+    let merge = server.requests().pop().unwrap();
+    assert_eq!(merge.header("authorization"), Some("token tk"));
+    assert_eq!(merge.body, r#"{"Do":"rebase"}"#);
+
+    let next = format!("{}/bb2", server.base);
+    server.route(
+        "GET",
+        "/repositories/eq/app/pullrequests",
+        200,
+        &format!(
+            r#"{{"values":[{{"id":1,"title":"A","state":"OPEN","author":{{"display_name":"Ana"}},
+                "source":{{"branch":{{"name":"t"}}}},"destination":{{"branch":{{"name":"main"}}}},
+                "links":{{"html":{{"href":"h"}}}}}}],"next":"{next}"}}"#
+        ),
+    );
+    server.route(
+        "GET",
+        "/bb2",
+        200,
+        r#"{"values":[{"id":2,"title":"B","state":"OPEN","author":{"display_name":"Luis"}}]}"#,
+    );
+    server.route("GET", "/repositories/eq/app/issues", 404, "{}");
+    let bb = connect(&account(ProviderKind::Bitbucket, &server), "yo:clave");
+    let target = repo(ProviderKind::Bitbucket, "eq", "app");
+    let prs = bb.pull_requests(&target, ListState::Open).unwrap();
+    assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(bb.issues(&target, ListState::Open).unwrap(), []);
+    let auth = server
+        .requests()
+        .iter()
+        .rev()
+        .find(|r| r.target.starts_with("/repositories"))
+        .and_then(|r| r.header("authorization").map(str::to_owned));
+    assert_eq!(auth.as_deref(), Some("Basic eW86Y2xhdmU="));
+
+    server.route(
+        "GET",
+        "/Proyecto/_apis/git/repositories/app/pullrequests",
+        200,
+        r#"{"value":[{"pullRequestId":8,"title":"Az","status":"active","isDraft":true,
+            "createdBy":{"displayName":"Ana"},"sourceRefName":"refs/heads/tema",
+            "targetRefName":"refs/heads/main","creationDate":"2026-01-01T00:00:00Z"}]}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &server), "pat");
+    let target = repo(ProviderKind::AzureDevOps, "miorg/Proyecto", "app");
+    let prs = az.pull_requests(&target, ListState::Open).unwrap();
+    assert_eq!(prs[0].source_branch, "tema");
+    assert!(prs[0].draft);
+    assert_eq!(
+        prs[0].web_url,
+        "https://dev.azure.com/miorg/Proyecto/_git/app/pullrequest/8"
+    );
+    assert_eq!(
+        az.issues(&target, ListState::Open),
+        Err(HostError::Unsupported)
+    );
+}
+
+#[test]
+fn device_flow_polls_until_the_token_arrives() {
+    let server = MockServer::start();
+    server.route(
+        "POST",
+        "/code",
+        200,
+        r#"{"device_code":"dc","user_code":"ABCD-1234","verification_uri":"https://x/device","interval":1}"#,
+    );
+    server.route(
+        "POST",
+        "/token",
+        200,
+        r#"{"error":"authorization_pending"}"#,
+    );
+    let flow = DeviceFlow::with_urls(
+        format!("{}/code", server.base),
+        format!("{}/token", server.base),
+        "cliente",
+        "repo",
+    );
+    let code = flow.start().unwrap();
+    assert_eq!(code.user_code, "ABCD-1234");
+    assert_eq!(flow.poll(&code).unwrap(), DevicePoll::Pending);
+    let sent = server.requests().pop().unwrap();
+    assert!(sent.body.contains("device_code=dc"));
+    assert!(DeviceFlow::new(ProviderKind::Bitbucket, "bitbucket.org", "x").is_none());
+}
+
+#[test]
+fn memory_store_keeps_tokens_per_account() {
+    let store = MemoryStore::default();
+    let acc = Account {
+        kind: ProviderKind::GitHub,
+        host: "github.com".into(),
+        username: "yo".into(),
+        api_base: None,
+    };
+    assert_eq!(store.get(&acc), Err(HostError::MissingToken));
+    store.set(&acc, "t1").unwrap();
+    assert_eq!(store.get(&acc).unwrap(), "t1");
+    store.delete(&acc).unwrap();
+    assert_eq!(store.get(&acc), Err(HostError::MissingToken));
+}

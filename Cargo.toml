@@ -23,6 +23,7 @@ freekraken-git-gix = { path = "crates/git_gix" }
 freekraken-graph = { path = "crates/graph" }
 freekraken-graph-view = { path = "crates/graph_view" }
 freekraken-history-view = { path = "crates/history_view" }
+freekraken-hosting = { path = "crates/hosting" }
 freekraken-i18n = { path = "crates/i18n" }
 freekraken-repo-state = { path = "crates/repo_state" }
 freekraken-settings = { path = "crates/settings" }
@@ -74,6 +75,9 @@ rust-i18n = "4"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 ureq = "3"
+base64 = "0.22"
+# Llavero del sistema para los tokens de las cuentas.
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 nucleo-matcher = "0.3"
 trash = "5"
 sys-locale = "0.3"

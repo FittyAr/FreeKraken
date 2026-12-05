@@ -334,6 +334,19 @@ impl Workspace {
                         op(Operation::Push(push)),
                     )));
                 }
+                if self.active_hosting().is_some() {
+                    let branch = name.clone();
+                    entries.push(Some((
+                        t("menu.create_pull"),
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  window: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                this.open_create_pull(&branch, window, cx);
+                            },
+                        ),
+                    )));
+                }
                 entries.push(None);
                 entries.push(Some((t("menu.new_branch_here"), new_branch(name.clone()))));
                 entries.push(Some((t("menu.new_tag_here"), new_tag(name.clone()))));

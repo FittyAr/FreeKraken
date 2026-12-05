@@ -308,6 +308,15 @@ impl Workspace {
     ) {
         match event {
             RepoEvent::SelectionChanged => {
+                // Al elegir un commit, el PR o issue del panel derecho se cierra.
+                if self
+                    .hosting
+                    .view
+                    .as_ref()
+                    .is_some_and(|v| v.repo == repo.entity_id())
+                {
+                    self.hosting.view = None;
+                }
                 // Otro commit seleccionado: el diff abierto ya no corresponde.
                 let wip_selected = repo.read(cx).selected() == Some(NodeId::Wip);
                 let expected = diff_source(repo.read(cx));
@@ -325,6 +334,7 @@ impl Workspace {
                 }
             }
             RepoEvent::SnapshotChanged => {
+                self.sync_hosting(repo, false, cx);
                 self.sync_wip_diff(repo, window, cx);
                 self.sync_conflict_view(repo, window, cx);
             }
@@ -528,6 +538,9 @@ impl Workspace {
         }
         self.active = Some(ix);
         self.home.open = false;
+        self.hosting.launchpad.open = false;
+        let repo = self.tabs[ix].repo.clone();
+        self.sync_hosting(&repo, false, cx);
         let (_, focus) = self.tabs[ix].center(cx);
         window.focus(&focus, cx);
         self.save_session(cx);

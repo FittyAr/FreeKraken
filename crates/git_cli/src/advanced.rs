@@ -494,6 +494,33 @@ impl GitCli {
         self.run_with_progress(&["lfs", "pull"], cancel, on_progress)
     }
 
+    // ── Remotos ────────────────────────────────────────────────────────────
+
+    /// Añade el remoto `name` con `url`.
+    pub fn remote_add(&self, name: &str, url: &str) -> Result<CmdOutput> {
+        if name.starts_with('-') || url.starts_with('-') {
+            return Err(GitError::Backend(format!(
+                "nombre de remoto no válido: {name}"
+            )));
+        }
+        self.run(&["remote", "add", "--", name, url], None)
+    }
+
+    /// Trae `refspec` de `remote` (por ejemplo, la rama de un pull request).
+    pub fn fetch_refspec(
+        &self,
+        remote: &str,
+        refspec: &str,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(
+            &["fetch", "--progress", "--end-of-options", remote, refspec],
+            cancel,
+            on_progress,
+        )
+    }
+
     // ── Firma ──────────────────────────────────────────────────────────────
 
     /// Estado de la firma de `commit` según `git log --format=%G?`.

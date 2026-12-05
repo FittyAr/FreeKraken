@@ -24,6 +24,8 @@ pub struct Services {
     pub git_trash: bool,
     /// Preguntas de credenciales de git y ssh para mostrar en la ventana.
     pub askpass: Option<AskpassRequests>,
+    /// Tokens de las cuentas de hosting (llavero del sistema).
+    pub tokens: Arc<dyn freekraken_hosting::TokenStore>,
 }
 
 /// Cola de preguntas de askpass; la toma la primera ventana.
@@ -65,6 +67,7 @@ impl Services {
             git_env: Vec::new(),
             git_trash: false,
             askpass: None,
+            tokens: Arc::new(freekraken_hosting::MemoryStore::default()),
         })
     }
 }

@@ -776,3 +776,23 @@ fn merge_conflicts_are_resolved_in_the_conflict_tool(cx: &mut TestAppContext) {
     );
     assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
 }
+
+#[gpui::test]
+fn launchpad_toggles_and_accounts_load_from_the_database(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_launchpad_open()));
+    h.cx.dispatch_action(freekraken_workspace::actions::ToggleLaunchpad);
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| w.is_launchpad_open()));
+    h.cx.dispatch_action(freekraken_workspace::actions::ToggleLaunchpad);
+    assert!(!ws.read_with(h.cx, |w, _| w.is_launchpad_open()));
+
+    assert!(ws.read_with(h.cx, |w, _| w.account_names().is_empty()));
+    freekraken_db::accounts::add(&h.services.db, "github", "github.com", "ana", None).unwrap();
+    ws.update(h.cx, Workspace::reload_accounts);
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.account_names()),
+        vec![("github".to_owned(), "ana".to_owned())]
+    );
+}

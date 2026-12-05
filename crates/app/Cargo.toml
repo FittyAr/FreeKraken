@@ -15,6 +15,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 freekraken-askpass.workspace = true
+freekraken-hosting.workspace = true
 freekraken-db.workspace = true
 freekraken-i18n.workspace = true
 freekraken-settings.workspace = true
