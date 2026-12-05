@@ -16,6 +16,10 @@ pub struct Services {
     /// Vigilar cambios en disco (preferencias y repos). Los tests lo
     /// desactivan: los hilos del watcher no son deterministas.
     pub watch_files: bool,
+    /// Variables extra para cada `git` (los tests aíslan la configuración).
+    pub git_env: Vec<(String, String)>,
+    /// Mover a la papelera lo que se descarta (los tests lo borran).
+    pub git_trash: bool,
 }
 
 impl std::fmt::Debug for Services {
@@ -38,6 +42,8 @@ impl Services {
             auditor: Auditor::new(db.clone()),
             db,
             watch_files: false,
+            git_env: Vec::new(),
+            git_trash: false,
         })
     }
 }

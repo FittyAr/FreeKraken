@@ -1,13 +1,18 @@
 //! Entidad GPUI de un repo abierto.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use freekraken_git::{CommitDetail, FileChange, GitError, Oid, RepoReader};
+use freekraken_git_cli::{GitCli, Progress};
 use freekraken_git_gix::GixRepo;
+use freekraken_i18n::t_with;
 use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
+
+use crate::ops::{Job, JournalEntry, OpOutcome, Operation, RunningOp, run_job};
 
 use crate::filter::RefFilter;
 use crate::snapshot::{NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
@@ -70,6 +75,10 @@ pub enum RepoEvent {
     DetailChanged,
     /// Cambió la rama resaltada al pasar el cursor.
     HighlightChanged,
+    /// Empezó una operación de escritura o avanzó su progreso.
+    OperationProgress,
+    /// Terminó una operación; el resultado está en [`Repository::last_outcome`].
+    OperationFinished,
 }
 
 /// Un repo abierto en una pestaña.
@@ -91,6 +100,16 @@ pub struct Repository {
     last_load_ms: Option<u64>,
     /// Rama cuyos commits se resaltan (nombre de la etiqueta).
     highlight: Option<String>,
+    git: GitCli,
+    queue: VecDeque<Job>,
+    running: Option<RunningOp>,
+    op_cancel: Arc<AtomicBool>,
+    op_task: Option<Task<()>>,
+    /// Entrada que se está deshaciendo (`true`) o rehaciendo.
+    restoring: Option<(JournalEntry, bool)>,
+    undo: Vec<JournalEntry>,
+    redo: Vec<JournalEntry>,
+    last_outcome: Option<OpOutcome>,
     _watcher: Option<RepoWatcher>,
 }
 
@@ -117,6 +136,7 @@ impl Repository {
         let info = reader.info();
         let path = info.workdir.clone().unwrap_or_else(|| info.git_dir.clone());
         let watcher = if watch { Self::watch(&info, cx) } else { None };
+        let git = GitCli::new(info.workdir.clone().unwrap_or_else(|| info.git_dir.clone()));
         let mut this = Self {
             reader,
             path,
@@ -134,6 +154,15 @@ impl Repository {
             compare_task: None,
             last_load_ms: None,
             highlight: None,
+            git,
+            queue: VecDeque::new(),
+            running: None,
+            op_cancel: Arc::new(AtomicBool::new(false)),
+            op_task: None,
+            restoring: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_outcome: None,
             _watcher: watcher,
         };
         this.reload(cx);
@@ -350,17 +379,19 @@ impl Repository {
         }
         let reader = self.reader.clone();
         let cancel = self.cancel.clone();
-        let task = cx.background_spawn(async move { reader.status(&cancel) });
+        let task = cx.background_spawn(async move { reader.working_status(&cancel) });
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(status) = task.await else { return };
+            let Ok(working) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
                 let Some(current) = this.snapshot.as_ref() else {
                     return;
                 };
-                if current.status == status {
+                if *current.working == working {
                     return;
                 }
-                this.snapshot = Some(Arc::new(current.with_status(status, this.options.pinned)));
+                this.snapshot = Some(Arc::new(
+                    current.with_working(Arc::new(working), this.options.pinned),
+                ));
                 cx.emit(RepoEvent::SnapshotChanged);
                 cx.notify();
             });
@@ -377,6 +408,173 @@ impl Repository {
     pub fn load_all(&mut self, cx: &mut Context<Self>) {
         self.options.commit_limit = usize::MAX;
         self.reload(cx);
+    }
+
+    /// Ajusta el ejecutor de `git` (entorno de askpass, identidad en tests…).
+    pub fn configure_git(&mut self, configure: impl FnOnce(GitCli) -> GitCli) {
+        self.git = configure(self.git.clone());
+    }
+
+    pub fn git(&self) -> &GitCli {
+        &self.git
+    }
+
+    /// Operación en curso, con su progreso.
+    pub fn running(&self) -> Option<&RunningOp> {
+        self.running.as_ref()
+    }
+
+    /// Operaciones esperando turno.
+    pub fn queued(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn last_outcome(&self) -> Option<&OpOutcome> {
+        self.last_outcome.as_ref()
+    }
+
+    /// Texto de lo que desharía «Deshacer».
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|e| e.label.as_str())
+    }
+
+    /// Encola una operación de escritura.
+    pub fn run(&mut self, op: Operation, cx: &mut Context<Self>) {
+        self.queue.push_back(Job::Run(op));
+        self.pump(cx);
+    }
+
+    /// Deshace la última operación del diario.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.restore(true, cx);
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.restore(false, cx);
+    }
+
+    fn restore(&mut self, undo: bool, cx: &mut Context<Self>) {
+        if self.restoring.is_some() {
+            return;
+        }
+        let stack = if undo { &mut self.undo } else { &mut self.redo };
+        let Some(entry) = stack.pop() else { return };
+        let (key, from, to) = if undo {
+            ("ops.undo", entry.after.clone(), entry.before.clone())
+        } else {
+            ("ops.redo", entry.before.clone(), entry.after.clone())
+        };
+        let label = t_with(key, &[("name", &entry.label)]);
+        self.restoring = Some((entry, undo));
+        self.queue.push_back(Job::Restore { label, from, to });
+        self.pump(cx);
+    }
+
+    /// Pide cancelar la operación de red en curso.
+    pub fn cancel_operation(&self) {
+        self.op_cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(job) = self.queue.pop_front() else {
+            return;
+        };
+        self.running = Some(RunningOp {
+            label: job.label(),
+            progress: None,
+            network: job.is_network(),
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.op_cancel = cancel.clone();
+        let git = self.git.clone();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
+        let task = cx.background_spawn(async move {
+            let mut send = |progress| {
+                let _ = tx.unbounded_send(progress);
+            };
+            let outcome = run_job(&job, &git, &cancel, &mut send);
+            (job, outcome)
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(progress) = rx.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    if let Some(running) = &mut this.running {
+                        running.progress = Some(progress);
+                        cx.emit(RepoEvent::OperationProgress);
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.op_task = Some(cx.spawn(async move |this, cx| {
+            let (job, (result, snapshots)) = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_job(&job, result, snapshots, cx));
+        }));
+        cx.emit(RepoEvent::OperationProgress);
+        cx.notify();
+    }
+
+    fn finish_job(
+        &mut self,
+        job: &Job,
+        result: freekraken_git::Result<freekraken_git_cli::CmdOutput>,
+        snapshots: Option<(freekraken_git_cli::RefState, freekraken_git_cli::RefState)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.running = None;
+        self.op_task = None;
+        let ok = result.is_ok();
+        let label = job.label();
+        let kind = match job {
+            Job::Run(op) => op.kind(),
+            Job::Restore { .. } => "restore",
+        };
+        match job {
+            Job::Run(_) => {
+                if let Some((before, after)) = snapshots {
+                    self.undo.push(JournalEntry {
+                        label: label.clone(),
+                        before,
+                        after,
+                    });
+                    self.redo.clear();
+                }
+            }
+            Job::Restore { .. } => {
+                if let Some((entry, undo)) = self.restoring.take()
+                    && ok
+                {
+                    if undo {
+                        self.redo.push(entry);
+                    } else {
+                        self.undo.push(entry);
+                    }
+                }
+            }
+        }
+        self.last_outcome = Some(OpOutcome {
+            label,
+            kind,
+            result: result
+                .map(|out| out.combined())
+                .map_err(|err| err.to_string()),
+        });
+        cx.emit(RepoEvent::OperationFinished);
+        self.reload(cx);
+        self.pump(cx);
+        cx.notify();
     }
 
     /// Fija una rama a la izquierda (o la suelta con `None`).

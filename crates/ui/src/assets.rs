@@ -39,6 +39,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     Laptop,
     Layers,
     LoaderCircle,
+    Minus,
     Moon,
     Package,
     PanelLeft,

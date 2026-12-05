@@ -11,10 +11,14 @@ pub enum FileStatus {
     Renamed,
     Copied,
     TypeChange,
+    /// Archivo nuevo que Git aún no sigue (solo en el árbol de trabajo).
+    Untracked,
+    /// Archivo con conflictos sin resolver.
+    Conflicted,
 }
 
 impl FileStatus {
-    /// Letra corta (A, M, D, R, C, T).
+    /// Letra corta (A, M, D, R, C, T, ?, U).
     pub fn letter(self) -> char {
         match self {
             FileStatus::Added => 'A',
@@ -23,6 +27,8 @@ impl FileStatus {
             FileStatus::Renamed => 'R',
             FileStatus::Copied => 'C',
             FileStatus::TypeChange => 'T',
+            FileStatus::Untracked => '?',
+            FileStatus::Conflicted => 'U',
         }
     }
 }
@@ -116,7 +122,7 @@ impl FileDiff {
         let mut out = String::new();
         let _ = writeln!(out, "diff --git \"a/{old_path}\" \"b/{new_path}\"");
         match self.status {
-            FileStatus::Added => out.push_str("new file mode 100644\n"),
+            FileStatus::Added | FileStatus::Untracked => out.push_str("new file mode 100644\n"),
             FileStatus::Deleted => out.push_str("deleted file mode 100644\n"),
             FileStatus::Renamed => {
                 let _ = writeln!(out, "rename from \"{old_path}\"\nrename to \"{new_path}\"");
@@ -124,9 +130,9 @@ impl FileDiff {
             FileStatus::Copied => {
                 let _ = writeln!(out, "copy from \"{old_path}\"\ncopy to \"{new_path}\"");
             }
-            FileStatus::Modified | FileStatus::TypeChange => {}
+            FileStatus::Modified | FileStatus::TypeChange | FileStatus::Conflicted => {}
         }
-        let old_side = if self.status == FileStatus::Added {
+        let old_side = if matches!(self.status, FileStatus::Added | FileStatus::Untracked) {
             "/dev/null".to_owned()
         } else {
             format!("\"a/{old_path}\"")

@@ -1,0 +1,484 @@
+//! Operaciones de escritura sobre el repo.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use freekraken_git::{GitError, Oid, Result};
+
+use crate::progress::Progress;
+use crate::runner::{CmdOutput, GitCli};
+
+/// Opciones de un commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "son las opciones de `git commit`"
+)]
+pub struct CommitOptions {
+    /// Mensaje completo (resumen, línea en blanco y cuerpo).
+    pub message: String,
+    pub amend: bool,
+    /// Añadir `Signed-off-by`.
+    pub signoff: bool,
+    /// Saltar los hooks `pre-commit` y `commit-msg`.
+    pub no_verify: bool,
+    pub allow_empty: bool,
+}
+
+/// Qué hacer con los cambios locales al cambiar de rama.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalChanges {
+    /// Llevarlos a la otra rama si git puede (por defecto).
+    #[default]
+    Keep,
+    /// Guardarlos en un stash, cambiar y volver a aplicarlos.
+    Stash,
+    /// Descartarlos.
+    Discard,
+}
+
+/// Modo de `git pull`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PullMode {
+    /// Fusiona si hace falta.
+    #[default]
+    Merge,
+    /// Solo avance rápido; falla si las ramas divergen.
+    FastForwardOnly,
+    Rebase,
+}
+
+/// Opciones de `git push`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushOptions {
+    pub remote: String,
+    /// Rama local que se publica.
+    pub branch: String,
+    /// Nombre en el remoto; por defecto, el mismo.
+    pub remote_branch: Option<String>,
+    pub set_upstream: bool,
+    pub force_with_lease: bool,
+}
+
+/// Tipo de reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
+fn paths_args(base: &[&str], paths: &[PathBuf]) -> Vec<OsString> {
+    let mut args: Vec<OsString> = base.iter().map(OsString::from).collect();
+    args.push("--".into());
+    args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
+    args
+}
+
+impl GitCli {
+    /// Comprueba que `name` sea un nombre de rama válido.
+    pub fn check_branch_name(&self, name: &str) -> Result<()> {
+        if name.starts_with('-') {
+            return Err(invalid_name(name));
+        }
+        self.run(&["check-ref-format", "--branch", name], None)
+            .map(drop)
+            .map_err(|_| invalid_name(name))
+    }
+
+    fn check_tag_name(&self, name: &str) -> Result<()> {
+        if name.starts_with('-') {
+            return Err(invalid_name(name));
+        }
+        self.run(&["check-ref-format", &format!("refs/tags/{name}")], None)
+            .map(drop)
+            .map_err(|_| invalid_name(name))
+    }
+
+    /// OID al que apunta `rev`, o `None` si no existe.
+    pub fn resolve(&self, rev: &str) -> Option<Oid> {
+        self.run(
+            &["rev-parse", "--verify", "--quiet", "--end-of-options", rev],
+            None,
+        )
+        .ok()
+        .and_then(|out| out.stdout.trim().parse().ok())
+    }
+
+    pub fn head(&self) -> Option<Oid> {
+        self.resolve("HEAD")
+    }
+
+    // ── Staging ────────────────────────────────────────────────────────────
+
+    /// Prepara archivos (incluidos borrados y nuevos).
+    pub fn stage(&self, paths: &[PathBuf]) -> Result<CmdOutput> {
+        self.run(&paths_args(&["add", "--all"], paths), None)
+    }
+
+    pub fn stage_all(&self) -> Result<CmdOutput> {
+        self.run(&["add", "--all"], None)
+    }
+
+    /// Saca archivos del índice sin tocar el árbol de trabajo.
+    pub fn unstage(&self, paths: &[PathBuf]) -> Result<CmdOutput> {
+        if self.head().is_some() {
+            self.run(&paths_args(&["reset", "-q"], paths), None)
+        } else {
+            self.run(&paths_args(&["rm", "--cached", "-r", "-q"], paths), None)
+        }
+    }
+
+    pub fn unstage_all(&self) -> Result<CmdOutput> {
+        if self.head().is_some() {
+            self.run(&["reset", "-q"], None)
+        } else {
+            self.run(&["rm", "--cached", "-r", "-q", "."], None)
+        }
+    }
+
+    /// Aplica un parche al índice (`cached`) o al árbol de trabajo.
+    pub fn apply_patch(&self, patch: &str, cached: bool, reverse: bool) -> Result<CmdOutput> {
+        let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
+        if cached {
+            args.push("--cached");
+        }
+        if reverse {
+            args.push("--reverse");
+        }
+        args.push("-");
+        self.run(&args, Some(patch.as_bytes()))
+    }
+
+    /// Descarta los cambios sin preparar de `paths`. Los archivos actuales
+    /// van a la papelera, así que el descarte se puede recuperar.
+    pub fn discard(&self, tracked: &[PathBuf], untracked: &[PathBuf]) -> Result<()> {
+        for path in tracked.iter().chain(untracked) {
+            let full = self.workdir().join(path);
+            if full.symlink_metadata().is_ok() {
+                self.remove(&full)?;
+            }
+        }
+        if !tracked.is_empty() {
+            self.run(&paths_args(&["checkout", "-q"], tracked), None)?;
+        }
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> Result<()> {
+        if self.use_trash {
+            trash::delete(path).map_err(|err| GitError::Backend(err.to_string()))
+        } else if path.is_dir() {
+            std::fs::remove_dir_all(path).map_err(Into::into)
+        } else {
+            std::fs::remove_file(path).map_err(Into::into)
+        }
+    }
+
+    // ── Commits ────────────────────────────────────────────────────────────
+
+    /// Crea un commit con el índice actual y devuelve su OID y la salida
+    /// de los hooks.
+    pub fn commit(&self, options: &CommitOptions) -> Result<(Oid, CmdOutput)> {
+        let mut args = vec!["commit", "--quiet", "--cleanup=strip", "-F", "-"];
+        if options.amend {
+            args.push("--amend");
+        }
+        if options.signoff {
+            args.push("--signoff");
+        }
+        if options.no_verify {
+            args.push("--no-verify");
+        }
+        if options.allow_empty {
+            args.push("--allow-empty");
+        }
+        let output = self.run(&args, Some(options.message.as_bytes()))?;
+        let oid = self
+            .head()
+            .ok_or_else(|| GitError::Backend("HEAD no apunta a ningún commit".into()))?;
+        Ok((oid, output))
+    }
+
+    pub fn reset(&self, mode: ResetMode, target: Oid) -> Result<CmdOutput> {
+        let mode = match mode {
+            ResetMode::Soft => "--soft",
+            ResetMode::Mixed => "--mixed",
+            ResetMode::Hard => "--hard",
+        };
+        self.run(&["reset", "-q", mode, &target.to_string()], None)
+    }
+
+    /// Mueve una ref con la comprobación de su valor anterior (diario de
+    /// operaciones). `new = None` la borra.
+    pub fn update_ref(&self, name: &str, new: Option<Oid>, old: Option<Oid>) -> Result<CmdOutput> {
+        let mut args: Vec<String> = vec!["update-ref".into(), "-m".into(), "FreeKraken".into()];
+        if let Some(new) = new {
+            args.push(name.into());
+            args.push(new.to_string());
+        } else {
+            args.push("-d".into());
+            args.push(name.into());
+        }
+        if let Some(old) = old {
+            args.push(old.to_string());
+        }
+        self.run(&args, None)
+    }
+
+    /// Ref simbólica a la que apunta HEAD (`refs/heads/main`), o `None` si
+    /// está separada.
+    pub fn symbolic_head(&self) -> Option<String> {
+        self.run(&["symbolic-ref", "-q", "HEAD"], None)
+            .ok()
+            .map(|o| o.stdout.trim().to_owned())
+    }
+
+    // ── Ramas ──────────────────────────────────────────────────────────────
+
+    /// Crea `name` en `start` y, si `checkout`, cambia a ella.
+    pub fn create_branch(&self, name: &str, start: &str, checkout: bool) -> Result<CmdOutput> {
+        self.check_branch_name(name)?;
+        if checkout {
+            self.run(
+                &["switch", "-q", "-c", name, "--end-of-options", start],
+                None,
+            )
+        } else {
+            self.run(&["branch", "--end-of-options", name, start], None)
+        }
+    }
+
+    /// Cambia a la rama `name` (o a un commit si `detach`).
+    pub fn checkout(&self, target: &str, detach: bool, changes: LocalChanges) -> Result<CmdOutput> {
+        let mut args = vec!["switch", "-q"];
+        if detach {
+            args.push("--detach");
+        }
+        match changes {
+            LocalChanges::Keep => {}
+            LocalChanges::Discard => args.push("--discard-changes"),
+            LocalChanges::Stash => {
+                let stashed = self.stash_push(Some("FreeKraken: cambio de rama"), true, &[])?;
+                args.extend(["--end-of-options", target]);
+                let output = self.run(&args, None)?;
+                if stashed {
+                    self.stash_pop(0)?;
+                }
+                return Ok(output);
+            }
+        }
+        args.extend(["--end-of-options", target]);
+        self.run(&args, None)
+    }
+
+    pub fn rename_branch(&self, old: &str, new: &str) -> Result<CmdOutput> {
+        self.check_branch_name(new)?;
+        self.run(&["branch", "-m", "--end-of-options", old, new], None)
+    }
+
+    pub fn delete_branch(&self, name: &str, force: bool) -> Result<CmdOutput> {
+        let flag = if force { "-D" } else { "-d" };
+        self.run(&["branch", flag, "--end-of-options", name], None)
+    }
+
+    /// Fija (o quita, con `None`) la rama remota de `branch`.
+    pub fn set_upstream(&self, branch: &str, upstream: Option<&str>) -> Result<CmdOutput> {
+        match upstream {
+            Some(upstream) => self.run(
+                &[
+                    "branch",
+                    &format!("--set-upstream-to={upstream}"),
+                    "--end-of-options",
+                    branch,
+                ],
+                None,
+            ),
+            None => self.run(
+                &["branch", "--unset-upstream", "--end-of-options", branch],
+                None,
+            ),
+        }
+    }
+
+    // ── Tags ───────────────────────────────────────────────────────────────
+
+    /// Crea un tag ligero o, con `message`, anotado.
+    pub fn create_tag(&self, name: &str, target: &str, message: Option<&str>) -> Result<CmdOutput> {
+        self.check_tag_name(name)?;
+        match message {
+            Some(message) => self.run(
+                &["tag", "-a", "-F", "-", "--end-of-options", name, target],
+                Some(message.as_bytes()),
+            ),
+            None => self.run(&["tag", "--end-of-options", name, target], None),
+        }
+    }
+
+    pub fn delete_tag(&self, name: &str) -> Result<CmdOutput> {
+        self.run(&["tag", "-d", "--end-of-options", name], None)
+    }
+
+    // ── Stash ──────────────────────────────────────────────────────────────
+
+    /// Guarda los cambios en un stash. Devuelve `false` si no había nada.
+    pub fn stash_push(
+        &self,
+        message: Option<&str>,
+        include_untracked: bool,
+        paths: &[PathBuf],
+    ) -> Result<bool> {
+        let before = self.resolve("refs/stash");
+        let mut args: Vec<OsString> = vec!["stash".into(), "push".into(), "-q".into()];
+        if include_untracked {
+            args.push("--include-untracked".into());
+        }
+        if let Some(message) = message {
+            args.push("-m".into());
+            args.push(message.into());
+        }
+        if !paths.is_empty() {
+            args.push("--".into());
+            args.extend(paths.iter().map(|p| {
+                let mut literal = OsString::from(":(literal)");
+                literal.push(p.as_os_str());
+                literal
+            }));
+        }
+        self.run(&args, None)?;
+        Ok(self.resolve("refs/stash") != before)
+    }
+
+    pub fn stash_apply(&self, index: usize) -> Result<CmdOutput> {
+        self.run(
+            &["stash", "apply", "-q", &format!("stash@{{{index}}}")],
+            None,
+        )
+    }
+
+    pub fn stash_pop(&self, index: usize) -> Result<CmdOutput> {
+        self.run(&["stash", "pop", "-q", &format!("stash@{{{index}}}")], None)
+    }
+
+    pub fn stash_drop(&self, index: usize) -> Result<CmdOutput> {
+        self.run(
+            &["stash", "drop", "-q", &format!("stash@{{{index}}}")],
+            None,
+        )
+    }
+
+    /// Cambia el mensaje de un stash (se vuelve a guardar arriba del todo).
+    pub fn stash_rename(&self, index: usize, message: &str) -> Result<()> {
+        let oid = self
+            .resolve(&format!("stash@{{{index}}}"))
+            .ok_or_else(|| GitError::ObjectNotFound(format!("stash@{{{index}}}")))?;
+        self.stash_drop(index)?;
+        self.run(&["stash", "store", "-m", message, &oid.to_string()], None)?;
+        Ok(())
+    }
+
+    // ── Remotos ────────────────────────────────────────────────────────────
+
+    /// `git fetch` de un remoto (o de todos con `None`).
+    pub fn fetch(
+        &self,
+        remote: Option<&str>,
+        prune: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let mut args = vec!["fetch", "--progress", "--tags"];
+        if prune {
+            args.push("--prune");
+        }
+        match remote {
+            Some(remote) => args.extend(["--end-of-options", remote]),
+            None => args.push("--all"),
+        }
+        self.run_with_progress(&args, cancel, on_progress)
+    }
+
+    /// `git pull` de la rama actual desde su upstream.
+    pub fn pull(
+        &self,
+        mode: PullMode,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let mode = match mode {
+            PullMode::Merge => "--no-rebase",
+            PullMode::FastForwardOnly => "--ff-only",
+            PullMode::Rebase => "--rebase",
+        };
+        self.run_with_progress(&["pull", "--progress", mode], cancel, on_progress)
+    }
+
+    pub fn push(
+        &self,
+        options: &PushOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let mut args = vec!["push".to_owned(), "--progress".to_owned()];
+        if options.set_upstream {
+            args.push("--set-upstream".into());
+        }
+        if options.force_with_lease {
+            args.push("--force-with-lease".into());
+        }
+        let remote_branch = options.remote_branch.as_deref().unwrap_or(&options.branch);
+        args.extend([
+            "--end-of-options".into(),
+            options.remote.clone(),
+            format!("refs/heads/{}:refs/heads/{remote_branch}", options.branch),
+        ]);
+        self.run_with_progress(&args, cancel, on_progress)
+    }
+
+    /// Borra una rama del remoto.
+    pub fn delete_remote_branch(
+        &self,
+        remote: &str,
+        name: &str,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(
+            &[
+                "push",
+                "--progress",
+                "--end-of-options",
+                remote,
+                &format!(":refs/heads/{name}"),
+            ],
+            cancel,
+            on_progress,
+        )
+    }
+
+    /// Publica un tag (o lo borra del remoto con `delete`).
+    pub fn push_tag(
+        &self,
+        remote: &str,
+        name: &str,
+        delete: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let refspec = if delete {
+            format!(":refs/tags/{name}")
+        } else {
+            format!("refs/tags/{name}:refs/tags/{name}")
+        };
+        self.run_with_progress(
+            &["push", "--progress", "--end-of-options", remote, &refspec],
+            cancel,
+            on_progress,
+        )
+    }
+}
+
+fn invalid_name(name: &str) -> GitError {
+    GitError::Backend(format!("nombre no válido: «{name}»"))
+}

@@ -11,14 +11,21 @@ extern crate gpui_kit as gpui;
 mod preview;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use freekraken_git::{FULL_CONTEXT, FileDiff, FileStatus, GitError, Oid, RepoReader};
+use freekraken_git::{
+    DiffLineKind, FULL_CONTEXT, FileDiff, FileStatus, GitError, LineSide, Oid, RepoReader, WipSide,
+    change_blocks, changes_between, partial_patch_picks,
+};
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::{DiffLayout, DiffSettings};
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui::component::diff::{Diff, DiffFile, DiffHoverHighlight, DiffMode, DiffState};
+use gpui::component::diff::{
+    Diff, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide,
+    DiffState,
+};
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui::component::{h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -49,8 +56,8 @@ pub fn init(cx: &mut App) {
 pub fn status_color(status: FileStatus, cx: &App) -> Hsla {
     let theme = cx.theme();
     match status {
-        FileStatus::Added | FileStatus::Copied => theme.success,
-        FileStatus::Deleted => theme.danger,
+        FileStatus::Added | FileStatus::Copied | FileStatus::Untracked => theme.success,
+        FileStatus::Deleted | FileStatus::Conflicted => theme.danger,
         FileStatus::Renamed | FileStatus::TypeChange => theme.info,
         FileStatus::Modified => theme.warning,
     }
@@ -66,6 +73,17 @@ pub struct DiffTarget {
     pub base: Option<Oid>,
     pub path: PathBuf,
     pub files: Arc<[PathBuf]>,
+    /// Lado del WIP; con `Some`, `commit` no se usa y el diff es de los
+    /// cambios sin commitear.
+    pub wip: Option<WipSide>,
+}
+
+/// Acción sobre un archivo entero del WIP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WipAction {
+    Stage,
+    Unstage,
+    Discard,
 }
 
 /// Eventos para el workspace.
@@ -79,6 +97,18 @@ pub enum DiffViewEvent {
     ShowHistory { commit: Oid, path: PathBuf },
     /// Pidió el blame del archivo en `commit`.
     ShowBlame { commit: Oid, path: PathBuf },
+    /// Stagear, quitar del stage o descartar el archivo del WIP.
+    WipFile {
+        path: PathBuf,
+        side: WipSide,
+        action: WipAction,
+    },
+    /// Aplicar un parche parcial al índice (`cached`) o al árbol de trabajo.
+    ApplyPatch {
+        patch: String,
+        cached: bool,
+        reverse: bool,
+    },
 }
 
 enum Content {
@@ -212,16 +242,27 @@ impl DiffView {
         }
         self.target = Some(target.clone());
         self.content = Content::Loading;
+        self.load_target(target, window, cx);
+        if self.autofocus {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Vuelve a calcular el diff abierto (el WIP cambió en disco).
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.target.clone() {
+            self.load_target(target, window, cx);
+        }
+    }
+
+    fn load_target(&mut self, target: DiffTarget, window: &mut Window, cx: &mut Context<Self>) {
         let reader = self.reader.clone();
         let task = cx.background_spawn(async move { load(reader.as_ref(), &target) });
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| this.apply(result, window, cx));
         }));
-        if self.autofocus {
-            window.focus(&self.focus_handle, cx);
-        }
-        cx.notify();
     }
 
     fn apply(
@@ -245,9 +286,14 @@ impl DiffView {
                 new: loaded.new_image,
             },
             Ok(loaded) => {
+                let same = matches!(&self.content, Content::Text(old) if **old == loaded.diff);
+                if same {
+                    return;
+                }
+                let reloading = matches!(self.content, Content::Text(_));
                 self.state
                     .update(cx, |state, cx| state.set_files(loaded.files, cx));
-                if self.autofocus {
+                if self.autofocus && !reloading {
                     let focus = self.state.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
                 }
@@ -317,6 +363,7 @@ impl DiffView {
             base: target.base,
             path: next.clone(),
             files: target.files.clone(),
+            wip: target.wip,
         };
         self.open(next, window, cx);
     }
@@ -325,6 +372,186 @@ impl DiffView {
         let target = self.target.as_ref()?;
         let ix = target.files.iter().position(|p| *p == target.path)?;
         Some((ix, target.files.len()))
+    }
+
+    /// Lado del WIP que se muestra, si es un diff de cambios sin commitear.
+    pub fn wip_side(&self) -> Option<WipSide> {
+        self.target.as_ref().and_then(|t| t.wip)
+    }
+
+    /// Líneas cambiadas dentro de la selección del gutter.
+    pub fn selection_picks(&self, cx: &App) -> Vec<(usize, Vec<usize>)> {
+        let (Some(diff), Some(range)) = (self.file_diff(), self.state.read(cx).selected_lines())
+        else {
+            return Vec::new();
+        };
+        let to_u32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        changes_between(
+            diff,
+            (line_side(range.side()), to_u32(range.start())),
+            (line_side(range.end_side()), to_u32(range.end())),
+        )
+    }
+
+    /// Stagea (o quita del stage) las líneas elegidas; con `discard`, las
+    /// descarta del árbol de trabajo.
+    pub fn apply_picks(
+        &mut self,
+        picks: &[(usize, Vec<usize>)],
+        discard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(side), Some(diff)) = (self.wip_side(), self.file_diff()) else {
+            return;
+        };
+        // (parche invertido, al índice, `git apply --reverse`)
+        let (reverse_patch, cached, reverse) = match (side, discard) {
+            (WipSide::Unstaged, false) => (false, true, false),
+            (WipSide::Unstaged, true) => (true, false, true),
+            (WipSide::Staged, _) => (true, true, true),
+        };
+        let Some(patch) = partial_patch_picks(diff, picks, reverse_patch) else {
+            return;
+        };
+        self.state
+            .update(cx, |state, cx| state.set_selected_lines(None, cx));
+        cx.emit(DiffViewEvent::ApplyPatch {
+            patch,
+            cached,
+            reverse,
+        });
+    }
+
+    /// Aplica a las líneas seleccionadas la acción del lado del WIP.
+    pub fn apply_selection(&mut self, discard: bool, cx: &mut Context<Self>) {
+        let picks = self.selection_picks(cx);
+        self.apply_picks(&picks, discard, cx);
+    }
+
+    /// Stagea o quita del stage el bloque de cambios `block`.
+    pub fn apply_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        let Some(diff) = self.file_diff() else { return };
+        let Some(pick) = change_blocks(diff).into_iter().nth(block) else {
+            return;
+        };
+        self.apply_picks(&[pick], false, cx);
+    }
+
+    /// Acción sobre el archivo entero del WIP.
+    pub fn file_action(&mut self, action: WipAction, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else { return };
+        let Some(side) = target.wip else { return };
+        cx.emit(DiffViewEvent::WipFile {
+            path: target.path.clone(),
+            side,
+            action,
+        });
+    }
+
+    /// Posición de la primera línea de cada bloque, para los marcadores.
+    fn block_positions(&self, cx: &App) -> Vec<DiffLinePosition> {
+        let Some(diff) = self.file_diff() else {
+            return Vec::new();
+        };
+        if diff.status != FileStatus::Modified {
+            return Vec::new();
+        }
+        let Some(path) = self
+            .state
+            .read(cx)
+            .files()
+            .first()
+            .map(|f| f.path().clone())
+        else {
+            return Vec::new();
+        };
+        change_blocks(diff)
+            .into_iter()
+            .filter_map(|(hunk, lines)| {
+                let line = diff.hunks.get(hunk)?.lines.get(*lines.first()?)?;
+                let (side, n) = if line.kind == DiffLineKind::Removed {
+                    (DiffSide::Original, line.old_line?)
+                } else {
+                    (DiffSide::Modified, line.new_line?)
+                };
+                Some(DiffLinePosition::new(path.clone(), side, n as usize))
+            })
+            .collect()
+    }
+
+    fn render_wip_actions(&self, side: WipSide, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_selection = !self.selection_picks(cx).is_empty();
+        let partial = self
+            .file_diff()
+            .is_some_and(|d| d.status == FileStatus::Modified && !d.binary && !d.too_large);
+        h_flex().gap_1().map(|this| match side {
+            WipSide::Unstaged => this
+                .when(partial && has_selection, |this| {
+                    this.child(
+                        Button::new("wip-stage-lines")
+                            .small()
+                            .outline()
+                            .icon(Icon::new(IconName::Plus))
+                            .label(t("diff.stage_lines"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.apply_selection(false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("wip-discard-lines")
+                            .small()
+                            .outline()
+                            .icon(Icon::new(IconName::Undo2))
+                            .label(t("diff.discard_lines"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.apply_selection(true, cx);
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("wip-stage-file")
+                        .small()
+                        .primary()
+                        .icon(Icon::new(IconName::Plus))
+                        .label(t("diff.stage_file"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file_action(WipAction::Stage, cx);
+                        })),
+                )
+                .child(
+                    Button::new("wip-discard-file")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::Undo2))
+                        .tooltip(t("diff.discard_file"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file_action(WipAction::Discard, cx);
+                        })),
+                ),
+            WipSide::Staged => this
+                .when(partial && has_selection, |this| {
+                    this.child(
+                        Button::new("wip-unstage-lines")
+                            .small()
+                            .outline()
+                            .icon(Icon::new(IconName::Minus))
+                            .label(t("diff.unstage_lines"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.apply_selection(false, cx);
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("wip-unstage-file")
+                        .small()
+                        .outline()
+                        .icon(Icon::new(IconName::Minus))
+                        .label(t("diff.unstage_file"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file_action(WipAction::Unstage, cx);
+                        })),
+                ),
+        })
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -360,8 +587,25 @@ impl DiffView {
                 )
             })
             .child(div().min_w_0().truncate().child(path))
+            .when_some(self.wip_side(), |this, side| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_xs()
+                        .child(match side {
+                            WipSide::Staged => t("diff.wip_staged"),
+                            WipSide::Unstaged => t("diff.wip_unstaged"),
+                        }),
+                )
+            })
             .when_some(
-                self.target.as_ref().and_then(|t| Some((t.base?, t.commit))),
+                self.target
+                    .as_ref()
+                    .filter(|t| t.wip.is_none())
+                    .and_then(|t| Some((t.base?, t.commit))),
                 |this, (base, commit)| {
                     this.child(
                         div()
@@ -402,6 +646,9 @@ impl DiffView {
                 )
             })
             .child(div().flex_1())
+            .when_some(self.wip_side(), |this, side| {
+                this.child(self.render_wip_actions(side, cx))
+            })
             .child(self.render_controls(cx))
     }
 
@@ -448,7 +695,7 @@ impl DiffView {
                     .disabled(at_last)
                     .on_click(cx.listener(|this, _, window, cx| this.step_file(1, window, cx))),
             )
-            .when(self.history_button, |this| {
+            .when(self.history_button && self.wip_side().is_none(), |this| {
                 this.child(
                     Button::new("diff-history")
                         .ghost()
@@ -465,25 +712,27 @@ impl DiffView {
                         })),
                 )
             })
-            .child(
-                Button::new("diff-blame")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::ScanText))
-                    .tooltip(t("diff.blame"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(target) = &this.target else { return };
-                        let deleted = this
-                            .file_diff()
-                            .is_some_and(|d| d.status == FileStatus::Deleted);
-                        if !deleted {
-                            cx.emit(DiffViewEvent::ShowBlame {
-                                commit: target.commit,
-                                path: target.path.clone(),
-                            });
-                        }
-                    })),
-            )
+            .when(self.wip_side().is_none(), |this| {
+                this.child(
+                    Button::new("diff-blame")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::ScanText))
+                        .tooltip(t("diff.blame"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let Some(target) = &this.target else { return };
+                            let deleted = this
+                                .file_diff()
+                                .is_some_and(|d| d.status == FileStatus::Deleted);
+                            if !deleted {
+                                cx.emit(DiffViewEvent::ShowBlame {
+                                    commit: target.commit,
+                                    path: target.path.clone(),
+                                });
+                            }
+                        })),
+                )
+            })
             .child(
                 ButtonGroup::new("diff-layout")
                     .small()
@@ -537,16 +786,66 @@ impl DiffView {
         match &self.content {
             Content::Loading => message(t("diff.loading"), cx),
             Content::Failed(err) => message(err.clone(), cx),
-            Content::Text(_) => Diff::new(&self.state)
-                .header_visible(false)
-                .soft_wrap(self.settings.wrap)
-                .hover_highlight(DiffHoverHighlight::Line)
-                .size_full()
-                .into_any_element(),
+            Content::Text(_) => {
+                let diff = Diff::new(&self.state)
+                    .header_visible(false)
+                    .soft_wrap(self.settings.wrap)
+                    .hover_highlight(DiffHoverHighlight::Line)
+                    .size_full();
+                match self.wip_side() {
+                    Some(side) => self.with_block_markers(diff, side, cx),
+                    None => diff,
+                }
+                .into_any_element()
+            }
             Content::Binary { diff, old, new } => {
                 render_binary(diff, old.as_ref(), new.as_ref(), cx)
             }
         }
+    }
+}
+
+impl DiffView {
+    /// Botón en el gutter al inicio de cada bloque para stagearlo o quitarlo.
+    fn with_block_markers(&self, diff: Diff, side: WipSide, cx: &mut Context<Self>) -> Diff {
+        let positions = Rc::new(self.block_positions(cx));
+        if positions.is_empty() {
+            return diff;
+        }
+        let (icon, tooltip) = match side {
+            WipSide::Unstaged => (IconName::Plus, t("diff.stage_block")),
+            WipSide::Staged => (IconName::Minus, t("diff.unstage_block")),
+        };
+        let markers: Vec<DiffGutterMarker> = positions
+            .iter()
+            .enumerate()
+            .map(|(ix, pos)| {
+                DiffGutterMarker::new(("wip-block", ix), pos.clone()).with_label(tooltip.clone())
+            })
+            .collect();
+        let this = cx.entity().downgrade();
+        diff.gutter_markers(markers)
+            .render_gutter_marker(move |marker, _, _| {
+                let block = positions.iter().position(|p| p == marker.position());
+                let this = this.clone();
+                Button::new(marker.id().clone())
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .tooltip(marker.label().clone())
+                    .on_click(move |_, _, cx| {
+                        if let Some(block) = block {
+                            let _ = this.update(cx, |this, cx| this.apply_block(block, cx));
+                        }
+                    })
+            })
+    }
+}
+
+fn line_side(side: DiffSide) -> LineSide {
+    match side {
+        DiffSide::Original => LineSide::Old,
+        DiffSide::Modified => LineSide::New,
     }
 }
 
@@ -576,9 +875,12 @@ fn neighbor<'a>(files: &'a [PathBuf], current: &PathBuf, delta: isize) -> Option
 
 /// Calcula el diff y prepara lo que la vista necesita, fuera del hilo de la UI.
 fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError> {
-    let diff = match target.base {
-        Some(base) => reader.compare_file_diff(base, target.commit, &target.path, FULL_CONTEXT)?,
-        None => reader.commit_file_diff(target.commit, &target.path, FULL_CONTEXT)?,
+    let diff = match (target.wip, target.base) {
+        (Some(side), _) => reader.wip_file_diff(&target.path, side, FULL_CONTEXT)?,
+        (None, Some(base)) => {
+            reader.compare_file_diff(base, target.commit, &target.path, FULL_CONTEXT)?
+        }
+        (None, None) => reader.commit_file_diff(target.commit, &target.path, FULL_CONTEXT)?,
     };
     if diff.binary || diff.too_large {
         let image = |path: &std::path::Path, blob: Option<Oid>| -> Option<Arc<Image>> {

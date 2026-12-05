@@ -41,6 +41,7 @@ fn target(commit: &str, path: &str, files: &[&str]) -> DiffTarget {
         commit: oid(commit),
         path: PathBuf::from(path),
         files: files.iter().map(PathBuf::from).collect(),
+        wip: None,
     }
 }
 

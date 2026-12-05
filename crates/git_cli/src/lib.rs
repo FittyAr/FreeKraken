@@ -1,0 +1,19 @@
+//! Mutaciones Git con el binario `git` (docs/PLAN.md §4.2).
+//!
+//! Las lecturas van por `git_gix`; todo lo que cambia el repo pasa por aquí
+//! para respetar hooks, filtros, configuración y credenciales del usuario
+//! exactamente como lo haría `git` en la terminal. Cada invocación corre sin
+//! terminal ni editor y con las rutas literales.
+
+mod journal;
+mod ops;
+mod progress;
+mod runner;
+
+pub use journal::{HeadRef, RefState};
+pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
+pub use progress::{Progress, ProgressParser};
+pub use runner::{CmdOutput, GitCli};
+
+#[cfg(test)]
+mod tests;

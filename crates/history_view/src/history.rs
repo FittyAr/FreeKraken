@@ -165,6 +165,7 @@ impl FileHistoryView {
             base: None,
             files: Arc::from([revision.path.clone()]),
             path: revision.path,
+            wip: None,
         };
         self.diff
             .update(cx, |diff, cx| diff.open(target, window, cx));

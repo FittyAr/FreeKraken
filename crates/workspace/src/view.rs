@@ -27,8 +27,9 @@ use gpui::{
 
 use crate::Services;
 use crate::actions::{
-    CONTEXT, FocusFilter, QuickOpen, ToggleActivityLog, ToggleCommandPalette, ToggleFullscreen,
-    ToggleLeftPanel, ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
+    CONTEXT, Fetch, FocusFilter, NewBranch, PopStash, Pull, Push, QuickOpen, Redo, StashChanges,
+    ToggleActivityLog, ToggleCommandPalette, ToggleFullscreen, ToggleLeftPanel, ToggleRightPanel,
+    ToggleTheme, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::palette::PaletteMode;
 use crate::tabs::RepoTab;
@@ -57,6 +58,8 @@ pub struct Workspace {
     pub(crate) logged_loads: HashSet<EntityId>,
     /// Avatares compartidos por todas las pestañas.
     pub(crate) avatars: Entity<AvatarStore>,
+    /// Suscripción al campo del diálogo de texto abierto.
+    pub(crate) prompt_subscription: Option<Subscription>,
     _settings_watcher: Option<SettingsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
@@ -105,6 +108,7 @@ impl Workspace {
             services,
             settings,
             avatars,
+            prompt_subscription: None,
             left_open: true,
             right_open: true,
             activity_open: false,
@@ -485,16 +489,35 @@ impl Workspace {
         )
     }
 
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tool = |id: &'static str, icon: IconName, label: &str| {
+        let active = self.active_tab().map(|tab| tab.repo.read(cx));
+        let has_repo = active.is_some();
+        let undo = active.and_then(|r| r.undo_label()).map(str::to_owned);
+        let redo = active.and_then(|r| r.redo_label()).map(str::to_owned);
+        let has_stash = active
+            .and_then(|r| r.snapshot())
+            .is_some_and(|s| !s.refs.stashes.is_empty());
+        let dirty = active
+            .and_then(|r| r.snapshot())
+            .is_some_and(|s| !s.working.is_clean());
+        let tool = |id: &'static str,
+                    icon: IconName,
+                    label: &str,
+                    tooltip: Option<String>,
+                    enabled: bool,
+                    action: Box<dyn gpui::Action>| {
             Button::new(id)
                 .ghost()
                 .small()
                 .icon(Icon::new(icon))
                 .label(t(label))
-                .disabled(true)
-                .tooltip(t("toolbar.coming_soon"))
+                .disabled(!enabled)
+                .when_some(tooltip, Button::tooltip)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         };
+        let undo_tip = undo.as_ref().map(|l| t_with("ops.undo", &[("name", l)]));
+        let redo_tip = redo.as_ref().map(|l| t_with("ops.redo", &[("name", l)]));
         h_flex()
             .id("toolbar")
             .h(px(40.))
@@ -514,18 +537,79 @@ impl Workspace {
                     })),
             )
             .child(div().w(px(1.)).h(px(20.)).bg(cx.theme().border))
-            .child(tool("undo", IconName::Undo2, "toolbar.undo"))
-            .child(tool("redo", IconName::Redo2, "toolbar.redo"))
-            .child(tool("pull", IconName::ArrowDownToLine, "toolbar.pull"))
-            .child(tool("push", IconName::ArrowUpFromLine, "toolbar.push"))
-            .child(tool("branch", IconName::GitBranch, "toolbar.branch"))
-            .child(tool("stash", IconName::Archive, "toolbar.stash"))
-            .child(tool("pop", IconName::ArchiveRestore, "toolbar.pop"))
             .child(tool(
-                "terminal",
-                IconName::SquareTerminal,
-                "toolbar.terminal",
+                "undo",
+                IconName::Undo2,
+                "toolbar.undo",
+                undo_tip,
+                undo.is_some(),
+                Box::new(Undo),
             ))
+            .child(tool(
+                "redo",
+                IconName::Redo2,
+                "toolbar.redo",
+                redo_tip,
+                redo.is_some(),
+                Box::new(Redo),
+            ))
+            .child(tool(
+                "fetch",
+                IconName::RefreshCw,
+                "toolbar.fetch",
+                None,
+                has_repo,
+                Box::new(Fetch),
+            ))
+            .child(tool(
+                "pull",
+                IconName::ArrowDownToLine,
+                "toolbar.pull",
+                None,
+                has_repo,
+                Box::new(Pull),
+            ))
+            .child(tool(
+                "push",
+                IconName::ArrowUpFromLine,
+                "toolbar.push",
+                None,
+                has_repo,
+                Box::new(Push),
+            ))
+            .child(tool(
+                "branch",
+                IconName::GitBranch,
+                "toolbar.branch",
+                None,
+                has_repo,
+                Box::new(NewBranch),
+            ))
+            .child(tool(
+                "stash",
+                IconName::Archive,
+                "toolbar.stash",
+                None,
+                dirty,
+                Box::new(StashChanges),
+            ))
+            .child(tool(
+                "pop",
+                IconName::ArchiveRestore,
+                "toolbar.pop",
+                None,
+                has_stash,
+                Box::new(PopStash),
+            ))
+            .child(
+                Button::new("terminal")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::SquareTerminal))
+                    .label(t("toolbar.terminal"))
+                    .disabled(true)
+                    .tooltip(t("toolbar.coming_soon")),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("toggle-right")
@@ -664,16 +748,20 @@ impl Workspace {
         let percent = format!("{:.0}", self.settings.appearance.clamped_zoom() * 100.0);
         StatusBar::new()
             .left(
-                h_flex().gap_3().child(self.status_text(cx)).child(
-                    Button::new("status-activity")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::Activity))
-                        .label(t("status.activity_log"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_activity(&ToggleActivityLog, window, cx);
-                        })),
-                ),
+                h_flex()
+                    .gap_3()
+                    .child(self.status_text(cx))
+                    .children(self.render_running_op(cx))
+                    .child(
+                        Button::new("status-activity")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Activity))
+                            .label(t("status.activity_log"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_toggle_activity(&ToggleActivityLog, window, cx);
+                            })),
+                    ),
             )
             .right(
                 h_flex()
@@ -834,6 +922,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
             .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
+            .on_action(cx.listener(Self::on_fetch))
+            .on_action(cx.listener(Self::on_pull))
+            .on_action(cx.listener(Self::on_push))
+            .on_action(cx.listener(Self::on_stash))
+            .on_action(cx.listener(Self::on_pop_stash))
+            .on_action(cx.listener(Self::on_new_branch))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))

@@ -27,6 +27,11 @@ full_file = false
 wrap = false
 context_lines = 3
 
+[git]
+pull = "fast_forward_or_merge"
+confirm_discard = true
+sign_off = false
+
 [privacy]
 remote_avatars = false
 activity_log_retention_days = 30

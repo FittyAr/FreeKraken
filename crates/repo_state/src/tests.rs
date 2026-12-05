@@ -1,0 +1,169 @@
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::sync::Arc;
+
+use freekraken_git::FileStatus;
+use freekraken_git_gix::GixRepo;
+use freekraken_test_support::TestRepo;
+use gpui::{AppContext as _, Entity, TestAppContext};
+use pretty_assertions::assert_eq;
+
+use crate::{CommitOptions, Operation, Repository};
+
+fn open(cx: &mut TestAppContext, repo: &TestRepo) -> Entity<Repository> {
+    let reader = Arc::new(GixRepo::discover(repo.path()).unwrap());
+    let env = repo.isolated_env();
+    let entity = cx.new(|cx| {
+        let mut this = Repository::new(reader, false, cx);
+        this.configure_git(|git| {
+            env.into_iter()
+                .fold(git.without_trash(), |git, (k, v)| git.with_env(k, v))
+        });
+        this
+    });
+    cx.run_until_parked();
+    entity
+}
+
+fn unstaged(cx: &mut TestAppContext, repo: &Entity<Repository>) -> Vec<(String, FileStatus)> {
+    repo.read_with(cx, |r, _| {
+        r.snapshot()
+            .unwrap()
+            .working
+            .unstaged
+            .iter()
+            .map(|f| (f.path.display().to_string(), f.status))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn operations_run_in_order_and_reload(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Crea a");
+    repo.write("a.txt", "dos\n");
+    repo.write("b.txt", "nuevo\n");
+    let entity = open(cx, &repo);
+    assert_eq!(
+        unstaged(cx, &entity),
+        vec![
+            ("a.txt".into(), FileStatus::Modified),
+            ("b.txt".into(), FileStatus::Untracked)
+        ]
+    );
+
+    entity.update(cx, |r, cx| {
+        r.run(Operation::StageAll, cx);
+        r.run(
+            Operation::Commit(CommitOptions {
+                message: "Segundo".into(),
+                ..CommitOptions::default()
+            }),
+            cx,
+        );
+        assert!(r.running().is_some());
+        assert_eq!(r.queued(), 1);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Segundo");
+    assert_eq!(unstaged(cx, &entity), vec![]);
+    entity.read_with(cx, |r, _| {
+        assert!(r.running().is_none());
+        let outcome = r.last_outcome().unwrap();
+        assert_eq!(outcome.kind, "commit");
+        assert!(outcome.result.is_ok());
+        assert_eq!(
+            r.undo_label(),
+            Some(Operation::Commit(CommitOptions::default()).label().as_str())
+        );
+    });
+}
+
+#[gpui::test]
+fn undo_and_redo_move_refs_back_and_forth(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let first = repo.commit("a.txt", "uno\n", "Crea a");
+    let entity = open(cx, &repo);
+
+    entity.update(cx, |r, cx| {
+        r.run(
+            Operation::CreateBranch {
+                name: "tema".into(),
+                start: "HEAD".into(),
+                checkout: true,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "tema");
+
+    repo.write("a.txt", "dos\n");
+    entity.update(cx, |r, cx| {
+        r.run(Operation::StageAll, cx);
+        r.run(
+            Operation::Commit(CommitOptions {
+                message: "En tema".into(),
+                ..CommitOptions::default()
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let second = repo.head();
+    assert_ne!(second, first);
+
+    // Deshacer el commit deja la rama en el commit anterior (reset suave).
+    entity.update(cx, Repository::undo);
+    cx.run_until_parked();
+    assert_eq!(repo.head(), first);
+    assert_eq!(repo.current_branch(), "tema");
+    entity.read_with(cx, |r, _| assert!(r.redo_label().is_some()));
+
+    // Deshacer la creación vuelve a la rama original y borra «tema».
+    entity.update(cx, Repository::undo);
+    cx.run_until_parked();
+    assert_ne!(repo.current_branch(), "tema");
+    assert_eq!(repo.git(&["branch", "--list", "tema"]), "");
+
+    // Rehacer las dos.
+    entity.update(cx, |r, cx| {
+        r.redo(cx);
+    });
+    cx.run_until_parked();
+    entity.update(cx, Repository::redo);
+    cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "tema");
+    assert_eq!(repo.head(), second);
+    entity.read_with(cx, |r, _| assert!(r.redo_label().is_none()));
+}
+
+#[gpui::test]
+fn failures_are_reported_and_do_not_block_the_queue(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Crea a");
+    let entity = open(cx, &repo);
+    entity.update(cx, |r, cx| {
+        r.run(
+            Operation::DeleteBranch {
+                name: "no-existe".into(),
+                force: false,
+            },
+            cx,
+        );
+        r.run(
+            Operation::CreateTag {
+                name: "v1".into(),
+                target: "HEAD".into(),
+                message: None,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(repo.git(&["tag", "--list"]), "v1");
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.last_outcome().unwrap().kind, "create_tag");
+    });
+}

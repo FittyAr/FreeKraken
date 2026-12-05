@@ -5,6 +5,7 @@
 
 mod history;
 mod hunks;
+mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use freekraken_git::{
     Blame, Branch, CommitDetail, CommitInfo, FileChange, FileDiff, FileRevision, FileStatus,
     GitError, Head, LogQuery, Oid, RefsSnapshot, Remote, RemoteBranch, RepoInfo, RepoReader,
-    Result, Signature, Stash, StatusSummary, Submodule, Tag, Worktree, parse_co_authors,
-    split_message,
+    Result, Signature, Stash, StatusSummary, Submodule, Tag, WipSide, WorkingStatus, Worktree,
+    parse_co_authors, split_message,
 };
 use gix::bstr::ByteSlice as _;
 
@@ -348,6 +349,14 @@ impl RepoReader for GixRepo {
             }
         }
         Ok(summary)
+    }
+
+    fn working_status(&self, cancel: &AtomicBool) -> Result<WorkingStatus> {
+        worktree::working_status(&self.local(), cancel)
+    }
+
+    fn wip_file_diff(&self, path: &Path, side: WipSide, context: u32) -> Result<FileDiff> {
+        worktree::wip_file_diff(&self.local(), path, side, context)
     }
 }
 

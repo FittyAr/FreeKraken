@@ -22,7 +22,7 @@ use freekraken_settings::GraphSettings;
 use freekraken_ui::{IconName, lane_color};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
 };
@@ -99,6 +99,16 @@ pub enum GraphViewEvent {
     AvatarsChanged { enabled: bool, network: bool },
 }
 
+/// Construye el menú contextual de una fila del grafo.
+pub type RowMenu = std::rc::Rc<
+    dyn Fn(
+        freekraken_repo_state::NodeId,
+        PopupMenu,
+        &mut Window,
+        &mut Context<PopupMenu>,
+    ) -> PopupMenu,
+>;
+
 /// Vista del grafo de un repo.
 pub struct GraphView {
     repo: Entity<Repository>,
@@ -115,6 +125,7 @@ pub struct GraphView {
     author: Option<String>,
     hovered_row: Option<usize>,
     avatars: Entity<AvatarStore>,
+    row_menu: Option<RowMenu>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -141,6 +152,7 @@ impl GraphView {
                     cx.notify();
                 }
                 RepoEvent::DetailChanged | RepoEvent::HighlightChanged => cx.notify(),
+                RepoEvent::OperationProgress | RepoEvent::OperationFinished => {}
             }),
             cx.subscribe_in(
                 &search,
@@ -170,6 +182,7 @@ impl GraphView {
             current_match: None,
             author: None,
             hovered_row: None,
+            row_menu: None,
             avatars,
             _subscriptions: subscriptions,
         }
@@ -293,6 +306,11 @@ impl GraphView {
     }
 
     /// Ctrl+clic (⌘+clic): compara la fila `ix` con el commit seleccionado.
+    /// Fija el constructor del menú contextual de las filas.
+    pub fn set_row_menu(&mut self, menu: RowMenu) {
+        self.row_menu = Some(menu);
+    }
+
     pub fn compare_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         let oid = self
             .repo
@@ -656,6 +674,7 @@ struct RowData {
 /// Lo común a todas las filas de un frame.
 struct RowContext {
     view: Entity<GraphView>,
+    row_menu: Option<RowMenu>,
     avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
@@ -708,8 +727,9 @@ impl Render for GraphView {
         let query = search::normalize(&self.query(cx));
         let author = self.author.clone();
         let hovered = self.hovered_row;
-        let ctx = Arc::new(RowContext {
+        let ctx = std::rc::Rc::new(RowContext {
             view: cx.entity(),
+            row_menu: self.row_menu.clone(),
             avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
@@ -898,7 +918,14 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                     .child(sha),
             )
         })
-        .into_any_element()
+        .map(|row| match ctx.row_menu.clone() {
+            Some(menu) => {
+                let node = data.item.node_id();
+                row.context_menu(move |popup, window, cx| menu(node, popup, window, cx))
+                    .into_any_element()
+            }
+            None => row.into_any_element(),
+        })
 }
 
 fn label_icon(label: &RefLabel) -> IconName {

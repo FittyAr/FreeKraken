@@ -27,8 +27,9 @@ use gpui::{
 
 use crate::Workspace;
 use crate::actions::{
-    CloseTab, FocusFilter, NextTab, OpenRepository, PreviousTab, Refresh, ToggleActivityLog,
-    ToggleFullscreen, ToggleLeftPanel, ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
+    CloseTab, Fetch, FocusFilter, NewBranch, NextTab, OpenRepository, PopStash, PreviousTab, Pull,
+    Push, Redo, Refresh, StashChanges, ToggleActivityLog, ToggleFullscreen, ToggleLeftPanel,
+    ToggleRightPanel, ToggleTheme, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 const WIDTH: f32 = 560.0;
@@ -196,6 +197,18 @@ impl Workspace {
                     target: Target::Home,
                 },
                 action("palette.refresh", IconName::RefreshCw, Box::new(Refresh)),
+                action("palette.fetch", IconName::RefreshCw, Box::new(Fetch)),
+                action("palette.pull", IconName::ArrowDownToLine, Box::new(Pull)),
+                action("palette.push", IconName::ArrowUpFromLine, Box::new(Push)),
+                action(
+                    "palette.new_branch",
+                    IconName::GitBranch,
+                    Box::new(NewBranch),
+                ),
+                action("palette.stash", IconName::Archive, Box::new(StashChanges)),
+                action("palette.pop", IconName::ArchiveRestore, Box::new(PopStash)),
+                action("palette.undo", IconName::Undo2, Box::new(Undo)),
+                action("palette.redo", IconName::Redo2, Box::new(Redo)),
                 action("palette.close_tab", IconName::X, Box::new(CloseTab)),
                 action(
                     "palette.next_tab",

@@ -12,6 +12,7 @@ use freekraken_i18n::t;
 use freekraken_repo_state::{NodeId, RefKey, RepoSnapshot};
 use freekraken_ui::IconName;
 use gpui::component::input::Input;
+use gpui::component::menu::ContextMenuExt as _;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,6 +21,7 @@ use gpui::{
 };
 
 use crate::Workspace;
+use crate::ref_menu::{RefMenu, ref_menu};
 use crate::tree::{TreeRow, flatten};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -41,6 +43,8 @@ struct Leaf {
     filter_key: Option<RefKey>,
     /// Nombre de su etiqueta en el grafo, para resaltarla al pasar el cursor.
     label: Option<String>,
+    /// Menú contextual y acción del doble clic.
+    menu: Option<RefMenu>,
 }
 
 impl Leaf {
@@ -53,6 +57,7 @@ impl Leaf {
             current: false,
             filter_key: None,
             label: None,
+            menu: None,
         }
     }
 }
@@ -237,8 +242,9 @@ impl Workspace {
                 .refs
                 .stashes
                 .iter()
-                .map(|s| {
-                    Leaf::plain(
+                .map(|s| Leaf {
+                    menu: Some(RefMenu::Stash(s.index)),
+                    ..Leaf::plain(
                         IconName::Archive,
                         s.message.clone(),
                         Some(format!("stash@{{{}}}", s.index)),
@@ -358,8 +364,11 @@ impl Workspace {
             })
         });
         let label = leaf.label.clone();
+        let menu = leaf.menu.clone();
+        let click_menu = leaf.menu.clone();
+        let view = cx.entity();
         let theme = cx.theme();
-        h_flex()
+        let row = h_flex()
             .group(id.clone())
             .id(id)
             .h(px(ROW_HEIGHT))
@@ -406,10 +415,21 @@ impl Workspace {
                 )
             })
             .children(buttons)
-            .when_some(target, |this, oid| {
-                this.on_click(cx.listener(move |this, _, _, cx| this.select_commit(oid, cx)))
-            })
-            .into_any_element()
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        if let Some(menu) = &click_menu {
+                            this.ref_default_action(menu, window, cx);
+                        }
+                    } else if let Some(oid) = target {
+                        this.select_commit(oid, cx);
+                    }
+                }),
+            );
+        match menu {
+            Some(menu) => row.context_menu(ref_menu(view, menu)).into_any_element(),
+            None => row.into_any_element(),
+        }
     }
 
     #[allow(clippy::too_many_arguments, reason = "fila genérica del árbol")]
@@ -532,6 +552,11 @@ impl Workspace {
                     current: b.is_head,
                     filter_key: Some(RefKey::Local(b.name.clone())),
                     label: Some(b.name.clone()),
+                    menu: Some(RefMenu::Local {
+                        name: b.name.clone(),
+                        current: b.is_head,
+                        upstream: b.upstream.clone(),
+                    }),
                     ..Leaf::plain(IconName::GitBranch, name, detail, Some(b.target))
                 }
             },
@@ -609,6 +634,10 @@ impl Workspace {
                         own[index].name.clone(),
                     )),
                     label: Some(own[index].short_name()),
+                    menu: Some(RefMenu::Remote {
+                        remote: own[index].remote.clone(),
+                        name: own[index].name.clone(),
+                    }),
                     ..Leaf::plain(IconName::Cloud, name, None, Some(own[index].target))
                 },
                 rows,
@@ -646,6 +675,7 @@ impl Workspace {
                 |index, name| Leaf {
                     filter_key: (id == "tags").then(|| RefKey::Tag(items[index].0.to_owned())),
                     label: Some(items[index].0.to_owned()),
+                    menu: (id == "tags").then(|| RefMenu::Tag(items[index].0.to_owned())),
                     ..Leaf::plain(icon, name, None, Some(items[index].1))
                 },
                 rows,

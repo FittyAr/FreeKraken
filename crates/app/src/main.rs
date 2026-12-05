@@ -184,6 +184,8 @@ fn bootstrap(cli: &Cli) -> anyhow::Result<Bootstrap> {
         paths,
         db,
         watch_files: true,
+        git_env: Vec::new(),
+        git_trash: true,
     };
     Ok(Bootstrap {
         services,

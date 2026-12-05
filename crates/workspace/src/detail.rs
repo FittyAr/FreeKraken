@@ -52,15 +52,7 @@ impl Workspace {
         }
 
         match (selected, detail) {
-            (Some(NodeId::Wip), _) => {
-                let status = snapshot.as_ref().and_then(|s| {
-                    s.items.iter().find_map(|i| match i {
-                        GraphItem::Wip(status) => Some(status.clone()),
-                        _ => None,
-                    })
-                });
-                panel.child(render_wip(&status.unwrap_or_default(), cx))
-            }
+            (Some(NodeId::Wip), _) => panel.child(self.render_wip_panel(cx)),
             (Some(NodeId::Commit(_)), DetailState::Ready(detail)) => {
                 panel.child(self.render_commit(&detail, cx))
             }
@@ -364,32 +356,6 @@ fn signature_row(title: &str, sig: &Signature, cx: &App) -> impl IntoElement {
                 .text_color(cx.theme().muted_foreground)
                 .child(full_date(sig.time)),
         )
-}
-
-fn render_wip(status: &freekraken_git::StatusSummary, cx: &App) -> AnyElement {
-    let row = |key: &str, n: u32| {
-        h_flex().justify_between().text_sm().child(t(key)).child(
-            div()
-                .text_color(cx.theme().muted_foreground)
-                .child(n.to_string()),
-        )
-    };
-    v_flex()
-        .p_3()
-        .gap_2()
-        .child(
-            div()
-                .text_base()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(t("right.wip_title")),
-        )
-        .child(row("right.staged", status.staged))
-        .child(row("right.unstaged", status.unstaged))
-        .child(row("right.untracked", status.untracked))
-        .when(status.conflicted > 0, |this| {
-            this.child(row("right.conflicted", status.conflicted))
-        })
-        .into_any_element()
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &App) -> AnyElement {

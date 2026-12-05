@@ -17,6 +17,7 @@ freekraken-db = { path = "crates/db" }
 freekraken-diff-view = { path = "crates/diff_view" }
 freekraken-fuzzy = { path = "crates/fuzzy" }
 freekraken-git = { path = "crates/git" }
+freekraken-git-cli = { path = "crates/git_cli" }
 freekraken-git-gix = { path = "crates/git_gix" }
 freekraken-graph = { path = "crates/graph" }
 freekraken-graph-view = { path = "crates/graph_view" }
@@ -72,6 +73,7 @@ clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 ureq = "3"
 nucleo-matcher = "0.3"
+trash = "5"
 sys-locale = "0.3"
 futures = "0.3"
 serde_norway = "0.9"

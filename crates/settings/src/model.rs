@@ -15,6 +15,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub graph: GraphSettings,
     pub diff: DiffSettings,
+    pub git: GitSettings,
     pub privacy: Privacy,
     pub logging: Logging,
 }
@@ -179,6 +180,41 @@ pub enum DiffLayout {
     #[default]
     Unified,
     Split,
+}
+
+/// Operaciones de escritura.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitSettings {
+    /// Qué hace «Pull» con la rama actual.
+    pub pull: PullStrategy,
+    /// Pedir confirmación antes de descartar cambios.
+    pub confirm_discard: bool,
+    /// Añadir `Signed-off-by` a los commits.
+    pub sign_off: bool,
+}
+
+impl Default for GitSettings {
+    fn default() -> Self {
+        Self {
+            pull: PullStrategy::FastForwardOrMerge,
+            confirm_discard: true,
+            sign_off: false,
+        }
+    }
+}
+
+/// Cómo integrar los cambios remotos al hacer pull.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PullStrategy {
+    /// Avance rápido si se puede; si no, commit de merge.
+    #[default]
+    FastForwardOrMerge,
+    /// Solo avance rápido; falla si las ramas divergieron.
+    FastForwardOnly,
+    /// Rebase de los commits locales sobre los remotos.
+    Rebase,
 }
 
 /// Privacidad: telemetría y reportes de errores son opt-in.

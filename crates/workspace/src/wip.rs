@@ -1,0 +1,587 @@
+//! Cambios sin commitear: listas de archivos stageados y sin stagear,
+//! acciones por archivo, diff del WIP y caja de commit (WIP-01 a WIP-06).
+
+#![allow(clippy::too_many_lines, reason = "funciones de render declarativas")]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use freekraken_diff_view::{DiffTarget, DiffView, WipAction, status_color};
+use freekraken_git::{FileStatus, Oid, WipFile, WipSide, WorkingStatus};
+use freekraken_i18n::{t, t_with};
+use freekraken_repo_state::{CommitOptions, Operation, Repository};
+use freekraken_telemetry::ACTIVITY_TARGET;
+use freekraken_telemetry::audit::{NewAudit, Origin};
+use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui::component::checkbox::Checkbox;
+use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
+};
+
+use crate::Workspace;
+use crate::actions::CommitChanges;
+
+/// Contexto de teclado de la caja de commit.
+pub const COMMIT_CONTEXT: &str = "CommitBox";
+
+/// Mensaje y opciones del próximo commit de una pestaña.
+pub(crate) struct CommitBox {
+    pub summary: Entity<InputState>,
+    pub body: Entity<TextareaState>,
+    pub amend: bool,
+}
+
+impl CommitBox {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            summary: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.summary"))),
+            body: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder(t("wip.body"))
+                    .auto_grow(3, 12)
+            }),
+            amend: false,
+        }
+    }
+
+    /// Resumen y descripción unidos como mensaje de commit.
+    pub fn message(&self, cx: &App) -> String {
+        let summary = self.summary.read(cx).value().trim().to_owned();
+        let body = self.body.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            summary
+        } else {
+            format!("{summary}\n\n{body}")
+        }
+    }
+
+    fn set_message(&self, summary: &str, body: &str, window: &mut Window, cx: &mut App) {
+        self.summary.update(cx, |state, cx| {
+            state.set_value(summary.to_owned(), window, cx);
+        });
+        self.body.update(cx, |state, cx| {
+            state.set_value(body.to_owned(), window, cx);
+        });
+    }
+}
+
+/// Estado del WIP del repo, o vacío si aún no cargó.
+fn working(repo: &Repository) -> Arc<WorkingStatus> {
+    repo.snapshot()
+        .map_or_else(Arc::default, |s| s.working.clone())
+}
+
+fn side_files(working: &WorkingStatus, side: WipSide) -> &[WipFile] {
+    match side {
+        WipSide::Staged => &working.staged,
+        WipSide::Unstaged => &working.unstaged,
+    }
+}
+
+/// Operación que descarta `paths` del árbol de trabajo.
+fn discard_operation(working: &WorkingStatus, paths: &[PathBuf]) -> Operation {
+    let (untracked, tracked): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| {
+        working
+            .unstaged
+            .iter()
+            .any(|f| &f.path == p && f.status == FileStatus::Untracked)
+    });
+    Operation::Discard { tracked, untracked }
+}
+
+impl Workspace {
+    /// Encola una operación en el repo de la pestaña activa.
+    pub fn run_operation(&mut self, op: Operation, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            let repo = tab.repo.clone();
+            repo.update(cx, |repo, cx| repo.run(op, cx));
+        }
+    }
+
+    /// Ejecuta una operación destructiva tras confirmarla, si las
+    /// preferencias lo piden y la ventana puede mostrar diálogos.
+    pub(crate) fn run_confirmed(
+        &mut self,
+        op: Operation,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let can_ask = window.root::<gpui::base::Root>().flatten().is_some();
+        if !self.settings.git.confirm_discard || !can_ask {
+            self.run_operation(op, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let description = op.label();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let op = op.clone();
+            alert
+                .title(title.clone())
+                .description(description.clone())
+                .show_cancel(true)
+                .ok_text(t("wip.confirm"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(t("wip.cancel"))
+                .on_ok(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.run_operation(op.clone(), cx));
+                    true
+                })
+        });
+    }
+
+    /// Stagea, quita del stage o descarta archivos del WIP.
+    pub fn wip_action(
+        &mut self,
+        paths: Vec<PathBuf>,
+        action: WipAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        match action {
+            WipAction::Stage => self.run_operation(Operation::Stage(paths), cx),
+            WipAction::Unstage => self.run_operation(Operation::Unstage(paths), cx),
+            WipAction::Discard => {
+                let op = discard_operation(&working(tab.repo.read(cx)), &paths);
+                self.run_confirmed(op, t("wip.discard_title"), window, cx);
+            }
+        }
+    }
+
+    /// Descarta todos los cambios sin stagear.
+    pub fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let working = working(tab.repo.read(cx));
+        let paths: Vec<PathBuf> = working.unstaged.iter().map(|f| f.path.clone()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let op = discard_operation(&working, &paths);
+        self.run_confirmed(op, t("wip.discard_title"), window, cx);
+    }
+
+    /// Abre el diff de un archivo del WIP en la pestaña activa.
+    pub fn open_wip_diff(
+        &mut self,
+        path: PathBuf,
+        side: WipSide,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let working = working(tab.repo.read(cx));
+        let files: Arc<[PathBuf]> = side_files(&working, side)
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        let target = DiffTarget {
+            commit: Oid::ZERO,
+            base: None,
+            path,
+            files,
+            wip: Some(side),
+        };
+        let diff = tab.diff.clone();
+        diff.update(cx, |diff, cx| diff.open(target, window, cx));
+        cx.notify();
+    }
+
+    /// Tras recargar el WIP, el diff abierto se recalcula o, si el archivo
+    /// pasó al otro lado (se stageó entero), se sigue allí.
+    pub(crate) fn sync_wip_diff(
+        &mut self,
+        repo: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|t| t.repo == *repo) else {
+            return;
+        };
+        let diff = tab.diff.clone();
+        let Some(target) = diff.read(cx).target().cloned() else {
+            return;
+        };
+        let Some(side) = target.wip else { return };
+        let working = working(repo.read(cx));
+        let in_side = |side| {
+            side_files(&working, side)
+                .iter()
+                .any(|f| f.path == target.path)
+        };
+        let other = match side {
+            WipSide::Staged => WipSide::Unstaged,
+            WipSide::Unstaged => WipSide::Staged,
+        };
+        if in_side(side) {
+            diff.update(cx, |diff, cx| diff.reload(window, cx));
+        } else if in_side(other) {
+            let files: Arc<[PathBuf]> = side_files(&working, other)
+                .iter()
+                .map(|f| f.path.clone())
+                .collect();
+            let next = DiffTarget {
+                files,
+                wip: Some(other),
+                ..target
+            };
+            diff.update(cx, |diff, cx| diff.open(next, window, cx));
+        } else {
+            diff.update(cx, DiffView::close);
+        }
+    }
+
+    /// Crea el commit con lo stageado y el mensaje de la caja.
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let message = tab.commit.message(cx);
+        let amend = tab.commit.amend;
+        if message.is_empty() {
+            crate::view::notify_error(window, t("wip.empty_message"), cx);
+            return;
+        }
+        if working(tab.repo.read(cx)).staged.is_empty() && !amend {
+            crate::view::notify_error(window, t("wip.nothing_staged"), cx);
+            return;
+        }
+        let options = CommitOptions {
+            message,
+            amend,
+            signoff: self.settings.git.sign_off,
+            ..CommitOptions::default()
+        };
+        self.run_operation(Operation::Commit(options), cx);
+    }
+
+    /// Activa o no «enmendar». Al activarlo con la caja vacía, se copia el
+    /// mensaje del último commit.
+    pub fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else { return };
+        let Some(tab) = self.tabs.get_mut(ix) else {
+            return;
+        };
+        tab.commit.amend = amend;
+        let empty = tab.commit.message(cx).is_empty();
+        if amend && empty {
+            let repo = tab.repo.read(cx);
+            let head = repo.snapshot().and_then(|s| s.refs.head.oid());
+            let detail = head.and_then(|oid| repo.reader().commit_detail(oid).ok());
+            if let Some(detail) = detail {
+                let summary = detail.info.summary.clone();
+                tab.commit
+                    .set_message(&summary, detail.body.trim(), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Caja de commit de la pestaña activa (para tests).
+    pub fn set_commit_message(
+        &mut self,
+        summary: &str,
+        body: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_tab() {
+            tab.commit.set_message(summary, body, window, cx);
+        }
+    }
+
+    /// Mensaje que se usará en el próximo commit (para tests).
+    pub fn commit_message(&self, cx: &App) -> Option<String> {
+        self.active_tab().map(|tab| tab.commit.message(cx))
+    }
+
+    /// Anota el resultado de una operación en el Activity Log y la
+    /// auditoría, y avisa si falló.
+    pub(crate) fn on_operation_finished(
+        &mut self,
+        repo: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(outcome) = repo.read(cx).last_outcome().cloned() else {
+            return;
+        };
+        let path = repo.read(cx).path().display().to_string();
+        match &outcome.result {
+            Ok(output) => {
+                tracing::info!(
+                    target: ACTIVITY_TARGET,
+                    "{}",
+                    t_with("ops.done", &[("name", &outcome.label)])
+                );
+                let output = output.trim();
+                if !output.is_empty() {
+                    tracing::info!(target: ACTIVITY_TARGET, "{output}");
+                }
+                if outcome.kind == "commit"
+                    && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
+                {
+                    tab.commit.amend = false;
+                    tab.commit.set_message("", "", window, cx);
+                }
+            }
+            Err(err) => {
+                let title = t_with("ops.failed", &[("name", &outcome.label)]);
+                tracing::error!(target: ACTIVITY_TARGET, "{title}: {err}");
+                crate::view::notify_error(window, format!("{title}\n{err}"), cx);
+            }
+        }
+        self.services.auditor.record(NewAudit {
+            origin: Some(Origin::User),
+            repository_path: Some(path),
+            operation: outcome.kind.to_owned(),
+            exit_code: Some(i32::from(outcome.result.is_err())),
+            ..NewAudit::default()
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn render_wip_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tab) = self.active_tab() else {
+            return div().into_any_element();
+        };
+        let repo = tab.repo.read(cx);
+        let working = working(repo);
+        let busy = repo.running().is_some();
+        let open = tab
+            .diff
+            .read(cx)
+            .target()
+            .and_then(|t| Some((t.wip?, t.path.clone())));
+        let theme = cx.theme().clone();
+        let staged_count = working.staged.len();
+        let can_commit = (staged_count > 0 || tab.commit.amend) && !busy;
+
+        let unstaged_header = h_flex()
+            .gap_1()
+            .child(section_title(
+                &t_with(
+                    "wip.unstaged",
+                    &[("count", &working.unstaged.len().to_string())],
+                ),
+                cx,
+            ))
+            .child(div().flex_1())
+            .when(!working.unstaged.is_empty(), |this| {
+                this.child(
+                    Button::new("wip-discard-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Undo2))
+                        .tooltip(t("wip.discard_all"))
+                        .on_click(cx.listener(|this, _, window, cx| this.discard_all(window, cx))),
+                )
+                .child(
+                    Button::new("wip-stage-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Plus))
+                        .label(t("wip.stage_all"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_operation(Operation::StageAll, cx);
+                        })),
+                )
+            });
+        let staged_header = h_flex()
+            .gap_1()
+            .child(section_title(
+                &t_with("wip.staged", &[("count", &staged_count.to_string())]),
+                cx,
+            ))
+            .child(div().flex_1())
+            .when(staged_count > 0, |this| {
+                this.child(
+                    Button::new("wip-unstage-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Minus))
+                        .label(t("wip.unstage_all"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_operation(Operation::UnstageAll, cx);
+                        })),
+                )
+            });
+
+        let commit = &tab.commit;
+        let commit_box = v_flex()
+            .key_context(COMMIT_CONTEXT)
+            .on_action(cx.listener(|this, _: &CommitChanges, window, cx| this.commit(window, cx)))
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(section_title(&t("wip.commit_title"), cx))
+            .child(Input::new(&commit.summary).small())
+            .child(Textarea::new(&commit.body))
+            .child(
+                Checkbox::new("wip-amend")
+                    .label(t("wip.amend"))
+                    .checked(commit.amend)
+                    .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                        this.set_amend(*checked, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("wip-commit")
+                    .primary()
+                    .small()
+                    .w_full()
+                    .icon(Icon::new(IconName::GitCommitHorizontal))
+                    .label(if commit.amend {
+                        t("wip.amend_button")
+                    } else {
+                        t_with("wip.commit_button", &[("count", &staged_count.to_string())])
+                    })
+                    .disabled(!can_commit)
+                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+            );
+
+        v_flex()
+            .p_3()
+            .gap_3()
+            .text_sm()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(t("right.wip_title")),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(unstaged_header)
+                    .child(self.render_wip_files(
+                        &working.unstaged,
+                        WipSide::Unstaged,
+                        open.as_ref(),
+                        cx,
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(staged_header)
+                    .child(self.render_wip_files(
+                        &working.staged,
+                        WipSide::Staged,
+                        open.as_ref(),
+                        cx,
+                    )),
+            )
+            .child(commit_box)
+            .into_any_element()
+    }
+
+    #[allow(clippy::unused_self, reason = "render que puede necesitar el estado")]
+    fn render_wip_files(
+        &self,
+        files: &[WipFile],
+        side: WipSide,
+        open: Option<&(WipSide, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let prefix = match side {
+            WipSide::Staged => "wip-staged",
+            WipSide::Unstaged => "wip-unstaged",
+        };
+        if files.is_empty() {
+            return v_flex().child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t("wip.none")),
+            );
+        }
+        v_flex().children(files.iter().enumerate().map(|(ix, file)| {
+            let color = status_color(file.status, cx);
+            let path = file.path.display().to_string();
+            let is_open = open.is_some_and(|(s, p)| *s == side && *p == file.path);
+            let tooltip: SharedString = match &file.old_path {
+                Some(old) => format!("{} → {path}", old.display()).into(),
+                None => path.clone().into(),
+            };
+            let click_path = file.path.clone();
+            let action_path = file.path.clone();
+            let discard_path = file.path.clone();
+            let (icon, action, action_tip) = match side {
+                WipSide::Unstaged => (IconName::Plus, WipAction::Stage, t("diff.stage_file")),
+                WipSide::Staged => (IconName::Minus, WipAction::Unstage, t("diff.unstage_file")),
+            };
+            h_flex()
+                .id((prefix, ix))
+                .h(px(24.))
+                .gap_2()
+                .px_1()
+                .rounded(theme.radius)
+                .text_xs()
+                .cursor_pointer()
+                .when(is_open, |this| this.bg(theme.list_active))
+                .hover(|s| s.bg(theme.list_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_wip_diff(click_path.clone(), side, window, cx);
+                }))
+                .tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_shrink_0()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(color)
+                        .child(file.status.letter().to_string()),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(path))
+                .when(side == WipSide::Unstaged, |this| {
+                    this.child(
+                        Button::new((SharedString::from(format!("{prefix}-discard")), ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Undo2))
+                            .tooltip(t("diff.discard_file"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.wip_action(
+                                    vec![discard_path.clone()],
+                                    WipAction::Discard,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                })
+                .child(
+                    Button::new((SharedString::from(format!("{prefix}-action")), ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(icon))
+                        .tooltip(action_tip)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.wip_action(vec![action_path.clone()], action, window, cx);
+                        })),
+                )
+        }))
+    }
+}
+
+fn section_title(text: &str, cx: &App) -> impl IntoElement {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_uppercase())
+}

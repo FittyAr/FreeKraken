@@ -10,6 +10,7 @@ use freekraken_git::{Oid, RepoReader};
 use freekraken_graph_view::{GraphView, GraphViewEvent};
 use freekraken_history_view::{BlameView, FileHistoryView, HistoryEvent};
 use freekraken_i18n::{t, t_with};
+use freekraken_repo_state::Operation;
 use freekraken_repo_state::{CompareState, DetailState, NodeId, RepoEvent, Repository};
 use freekraken_telemetry::{ACTIVITY_TARGET, RepoId, UsageEvent};
 use gpui::{
@@ -35,6 +36,8 @@ pub(crate) struct RepoTab {
     pub blame: Entity<BlameView>,
     pub db_id: Option<i32>,
     pub alias: Option<String>,
+    /// Mensaje y opciones del próximo commit.
+    pub commit: crate::wip::CommitBox,
     _subscriptions: [Subscription; 5],
 }
 
@@ -136,6 +139,10 @@ impl Workspace {
     }
 
     /// Añade una pestaña. Si el repo ya está abierto, la activa.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "crea y conecta las vistas de una pestaña"
+    )]
     pub(crate) fn add_tab(
         &mut self,
         reader: Arc<dyn RepoReader>,
@@ -159,7 +166,18 @@ impl Workspace {
 
         let name = reader.info().display_name();
         let watch = self.services.watch_files;
-        let repo = cx.new(|cx| Repository::new(reader, watch, cx));
+        let git_env = self.services.git_env.clone();
+        let git_trash = self.services.git_trash;
+        let repo = cx.new(|cx| {
+            let mut repo = Repository::new(reader, watch, cx);
+            repo.configure_git(|git| {
+                let git = if git_trash { git } else { git.without_trash() };
+                git_env
+                    .into_iter()
+                    .fold(git, |git, (key, value)| git.with_env(key, value))
+            });
+            repo
+        });
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
         let graph_settings = self.settings.graph.clone();
         let avatars = self.avatars.clone();
@@ -173,14 +191,16 @@ impl Workspace {
                 cx,
             )
         });
+        let row_menu = crate::ref_menu::graph_row_menu(cx.entity());
+        graph.update(cx, |graph, _| graph.set_row_menu(row_menu));
         let diff_settings = self.settings.diff.clone();
         let reader = repo.read(cx).reader().clone();
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
         let blame = cx.new(|cx| BlameView::new(reader, cx));
         let subscriptions = [
-            cx.subscribe(&repo, |this, repo, event, cx| {
-                this.on_repo_event(&repo, *event, cx);
+            cx.subscribe_in(&repo, window, |this, repo, event, window, cx| {
+                this.on_repo_event(repo, *event, window, cx);
             }),
             cx.subscribe_in(&diff, window, |this, _, event, window, cx| {
                 this.on_diff_event(event, window, cx);
@@ -223,6 +243,7 @@ impl Workspace {
             blame,
             db_id,
             alias,
+            commit: crate::wip::CommitBox::new(window, cx),
             _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
@@ -239,21 +260,30 @@ impl Workspace {
         &mut self,
         repo: &Entity<Repository>,
         event: RepoEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event == RepoEvent::SelectionChanged {
-            // Otro commit seleccionado: el diff abierto ya no corresponde.
-            let expected = diff_source(repo.read(cx));
-            if let Some(tab) = self.tabs.iter().find(|t| t.repo == *repo) {
-                let stale = tab
-                    .diff
-                    .read(cx)
-                    .target()
-                    .is_some_and(|target| expected != Some((target.commit, target.base)));
-                if stale {
-                    tab.diff.update(cx, DiffView::close);
+        match event {
+            RepoEvent::SelectionChanged => {
+                // Otro commit seleccionado: el diff abierto ya no corresponde.
+                let wip_selected = repo.read(cx).selected() == Some(NodeId::Wip);
+                let expected = diff_source(repo.read(cx));
+                if let Some(tab) = self.tabs.iter().find(|t| t.repo == *repo) {
+                    let stale = tab.diff.read(cx).target().is_some_and(|target| {
+                        if target.wip.is_some() {
+                            !wip_selected
+                        } else {
+                            expected != Some((target.commit, target.base))
+                        }
+                    });
+                    if stale {
+                        tab.diff.update(cx, DiffView::close);
+                    }
                 }
             }
+            RepoEvent::SnapshotChanged => self.sync_wip_diff(repo, window, cx),
+            RepoEvent::OperationFinished => self.on_operation_finished(repo, window, cx),
+            _ => {}
         }
 
         let is_active = self
@@ -301,6 +331,25 @@ impl Workspace {
             }
             DiffViewEvent::ShowBlame { commit, path } => {
                 self.open_blame(*commit, path.clone(), window, cx);
+            }
+            DiffViewEvent::WipFile { path, action, .. } => {
+                self.wip_action(vec![path.clone()], *action, window, cx);
+            }
+            DiffViewEvent::ApplyPatch {
+                patch,
+                cached,
+                reverse,
+            } => {
+                let op = Operation::ApplyPatch {
+                    patch: patch.clone(),
+                    cached: *cached,
+                    reverse: *reverse,
+                };
+                if *cached {
+                    self.run_operation(op, cx);
+                } else {
+                    self.run_confirmed(op, t("wip.discard_title"), window, cx);
+                }
             }
         }
         cx.notify();
@@ -388,12 +437,14 @@ impl Workspace {
                 base: Some(comparison.base),
                 path,
                 files: comparison.files.iter().map(|f| f.path.clone()).collect(),
+                wip: None,
             },
             (CompareState::None, DetailState::Ready(detail)) => DiffTarget {
                 commit: detail.info.oid,
                 base: None,
                 path,
                 files: detail.files.iter().map(|f| f.path.clone()).collect(),
+                wip: None,
             },
             _ => return,
         };

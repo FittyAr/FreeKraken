@@ -21,6 +21,19 @@ pub enum GitError {
     #[error("error de E/S: {0}")]
     Io(#[from] std::io::Error),
 
+    /// El binario `git` terminó con error.
+    #[error("{stderr}")]
+    Command {
+        /// Subcomando ejecutado (`commit`, `push`…), sin argumentos con datos.
+        command: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+
+    /// No se encontró el binario `git`.
+    #[error("no se encontró el programa git: {0}")]
+    GitNotFound(String),
+
     /// Cualquier otro error del backend, con su mensaje original.
     #[error("{0}")]
     Backend(String),

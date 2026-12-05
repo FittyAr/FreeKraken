@@ -25,6 +25,15 @@ actions!(
         FocusFilter,
         ToggleCommandPalette,
         QuickOpen,
+        CommitChanges,
+        Undo,
+        Redo,
+        Fetch,
+        Pull,
+        Push,
+        StashChanges,
+        PopStash,
+        NewBranch,
     ]
 );
 
@@ -60,6 +69,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
         KeyBinding::new(primary!("shift-p"), ToggleCommandPalette, ctx),
         KeyBinding::new(primary!("p"), QuickOpen, ctx),
+        KeyBinding::new(
+            primary!("enter"),
+            CommitChanges,
+            Some(crate::wip::COMMIT_CONTEXT),
+        ),
+        KeyBinding::new(primary!("z"), Undo, ctx),
+        KeyBinding::new(primary!("shift-z"), Redo, ctx),
+        KeyBinding::new(primary!("y"), Redo, ctx),
+        KeyBinding::new(primary!("shift-l"), Pull, ctx),
+        KeyBinding::new(primary!("shift-k"), Push, ctx),
+        KeyBinding::new(primary!("b"), NewBranch, ctx),
     ]);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);

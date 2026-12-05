@@ -9,6 +9,7 @@ mod error;
 mod history;
 mod oid;
 mod refs;
+mod worktree;
 
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
 pub use error::GitError;
@@ -17,6 +18,10 @@ pub use oid::{Oid, ParseOidError};
 pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
     Worktree,
+};
+pub use worktree::{
+    LineSide, WipFile, WipSide, WorkingStatus, change_blocks, changes_between, partial_patch,
+    partial_patch_picks,
 };
 
 use std::path::{Path, PathBuf};
@@ -151,6 +156,13 @@ pub trait RepoReader: Send + Sync {
     fn blob(&self, id: Oid, max_bytes: u64) -> Result<Option<Vec<u8>>>;
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary>;
+
+    /// Archivos con cambios sin confirmar, preparados y sin preparar.
+    fn working_status(&self, cancel: &AtomicBool) -> Result<WorkingStatus>;
+
+    /// Diff de un archivo del WIP: HEAD → índice (`Staged`) o índice → árbol
+    /// de trabajo (`Unstaged`).
+    fn wip_file_diff(&self, path: &Path, side: WipSide, context: u32) -> Result<FileDiff>;
 
     /// Commits que cambiaron `path` alcanzables desde `start`, del más nuevo
     /// al más antiguo, siguiendo los renombres.

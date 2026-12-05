@@ -1,0 +1,218 @@
+//! Ejecución del binario `git` con un entorno controlado.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use freekraken_git::{GitError, Result};
+
+use crate::progress::{Progress, ProgressParser};
+
+/// Salida de un comando que terminó bien.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CmdOutput {
+    pub stdout: String,
+    /// Mensajes de git y de los hooks (sin las líneas de progreso).
+    pub stderr: String,
+}
+
+impl CmdOutput {
+    /// Texto para el Activity Log: salida estándar y de error juntas.
+    pub fn combined(&self) -> String {
+        let mut text = self.stdout.trim_end().to_owned();
+        let stderr = self.stderr.trim_end();
+        if !stderr.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(stderr);
+        }
+        text
+    }
+}
+
+/// Ejecutor de `git` en un árbol de trabajo.
+#[derive(Debug, Clone)]
+pub struct GitCli {
+    workdir: PathBuf,
+    program: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    pub(crate) use_trash: bool,
+}
+
+impl GitCli {
+    pub fn new(workdir: impl Into<PathBuf>) -> Self {
+        Self {
+            workdir: workdir.into(),
+            program: PathBuf::from("git"),
+            env: Vec::new(),
+            use_trash: true,
+        }
+    }
+
+    /// Variable de entorno extra (askpass, helper de credenciales…).
+    #[must_use]
+    pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Descartar borra los archivos en lugar de enviarlos a la papelera (tests).
+    #[must_use]
+    pub fn without_trash(mut self) -> Self {
+        self.use_trash = false;
+        self
+    }
+
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.current_dir(&self.workdir)
+            .args(args)
+            // Nunca preguntar por la terminal ni abrir un editor.
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Rutas literales, salvo en `stash`: internamente usa la ruta mágica
+        // `:/` para limpiar y dejaría los archivos sin seguir en su sitio
+        // (sus rutas se marcan con `:(literal)` una a una).
+        if args.first().is_none_or(|a| a.as_ref() != "stash") {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+        cmd
+    }
+
+    fn spawn<S: AsRef<OsStr>>(&self, args: &[S], stdin: bool) -> Result<Child> {
+        let mut cmd = self.command(args);
+        if stdin {
+            cmd.stdin(Stdio::piped());
+        }
+        cmd.spawn().map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => {
+                GitError::GitNotFound(self.program.display().to_string())
+            }
+            _ => GitError::Io(err),
+        })
+    }
+
+    /// Ejecuta `git args…`, opcionalmente con `stdin`, y espera.
+    pub fn run<S: AsRef<OsStr>>(&self, args: &[S], stdin: Option<&[u8]>) -> Result<CmdOutput> {
+        let name = subcommand(args);
+        tracing::debug!(command = %name, "git");
+        let mut child = self.spawn(args, stdin.is_some())?;
+        if let Some(input) = stdin
+            && let Some(mut pipe) = child.stdin.take()
+        {
+            pipe.write_all(input)?;
+        }
+        let output = child.wait_with_output()?;
+        finish(&name, output.status, &output.stdout, &output.stderr)
+    }
+
+    /// Como [`Self::run`] pero informa del progreso (`--progress`) y se puede
+    /// cancelar: al marcar `cancel` se mata el proceso.
+    pub fn run_with_progress<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let name = subcommand(args);
+        tracing::debug!(command = %name, "git con progreso");
+        let mut child = self.spawn(args, false)?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| GitError::Backend("sin stdout".into()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| GitError::Backend("sin stderr".into()))?;
+        let out_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let err_thread = std::thread::spawn(move || {
+            let mut parser = ProgressParser::default();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stderr.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        for progress in parser.feed(&chunk[..n]) {
+                            let _ = tx.send(progress);
+                        }
+                    }
+                }
+            }
+            parser.finish()
+        });
+        let status = loop {
+            while let Ok(progress) = rx.try_recv() {
+                on_progress(progress);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError::Cancelled);
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        let stdout = out_thread.join().unwrap_or_default();
+        let messages = err_thread.join().unwrap_or_default();
+        while let Ok(progress) = rx.try_recv() {
+            on_progress(progress);
+        }
+        finish(&name, status, &stdout, messages.as_bytes())
+    }
+}
+
+/// Nombre del subcomando para logs y errores (sin argumentos con datos).
+fn subcommand<S: AsRef<OsStr>>(args: &[S]) -> String {
+    args.iter()
+        .map(|a| a.as_ref().to_string_lossy())
+        .find(|a| !a.starts_with('-'))
+        .map_or_else(|| "git".to_owned(), std::borrow::Cow::into_owned)
+}
+
+fn finish(
+    name: &str,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<CmdOutput> {
+    let stdout = String::from_utf8_lossy(stdout).into_owned();
+    let stderr = String::from_utf8_lossy(stderr).into_owned();
+    if status.success() {
+        Ok(CmdOutput { stdout, stderr })
+    } else {
+        let message = if stderr.trim().is_empty() {
+            stdout.trim().to_owned()
+        } else {
+            stderr.trim().to_owned()
+        };
+        Err(GitError::Command {
+            command: name.to_owned(),
+            code: status.code(),
+            stderr: message,
+        })
+    }
+}

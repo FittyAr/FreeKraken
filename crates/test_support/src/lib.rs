@@ -118,6 +118,20 @@ impl TestRepo {
         self.git(&["rev-parse", "--abbrev-ref", "HEAD"])
     }
 
+    /// Entorno de identidad y configuración aislada que usan los tests para
+    /// que `git` no dependa de la configuración del usuario.
+    pub fn isolated_env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("HOME", self.path().display().to_string()),
+            ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+            ("GIT_AUTHOR_NAME", "Ana Prueba".into()),
+            ("GIT_AUTHOR_EMAIL", "ana@example.com".into()),
+            ("GIT_COMMITTER_NAME", "Ana Prueba".into()),
+            ("GIT_COMMITTER_EMAIL", "ana@example.com".into()),
+        ]
+    }
+
     /// Ejecuta git y devuelve stdout recortado. Falla el test si git falla.
     pub fn git(&self, args: &[&str]) -> String {
         let output = self.git_output(args);

@@ -14,6 +14,12 @@ pub struct Oid {
 pub struct ParseOidError(pub String);
 
 impl Oid {
+    /// Oid nulo (SHA-1 de ceros); marca «sin commit», como en los diffs del WIP.
+    pub const ZERO: Oid = Oid {
+        bytes: [0; 32],
+        len: 20,
+    };
+
     /// Crea un `Oid` desde 20 o 32 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != 20 && bytes.len() != 32 {

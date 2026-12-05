@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 freekraken-git.workspace = true
+freekraken-git-cli.workspace = true
 freekraken-git-gix.workspace = true
 freekraken-graph.workspace = true
+freekraken-i18n.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 notify-debouncer-full.workspace = true

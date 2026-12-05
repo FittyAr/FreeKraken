@@ -19,12 +19,18 @@ struct Harness<'a> {
 }
 
 fn open(cx: &mut TestAppContext) -> Harness<'_> {
+    open_with_env(cx, Vec::new())
+}
+
+/// Como [`open`], con variables extra para `git` (identidad aislada).
+fn open_with_env(cx: &mut TestAppContext, git_env: Vec<(String, String)>) -> Harness<'_> {
     cx.update(|cx| {
         freekraken_ui::init(cx);
         freekraken_workspace::init(cx);
     });
     let dir = tempfile::tempdir().unwrap();
-    let services = Services::for_tests(dir.path()).unwrap();
+    let mut services = Services::for_tests(dir.path()).unwrap();
+    services.git_env = git_env;
     let for_view = services.clone();
     let (workspace, cx) = cx.add_window_view(move |window, cx| {
         Workspace::new(for_view, Settings::default(), window, cx)
@@ -555,4 +561,143 @@ fn opening_a_plain_folder_reports_an_error(cx: &mut TestAppContext) {
     ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
     h.cx.run_until_parked();
     assert!(ws.read_with(h.cx, Workspace::open_repo_paths).is_empty());
+}
+
+fn git_env(repo: &TestRepo) -> Vec<(String, String)> {
+    repo.isolated_env()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
+}
+
+fn staged_paths(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    let repo = ws.read_with(cx, |w, _| w.active_repo()).unwrap();
+    repo.read_with(cx, |r, _| {
+        r.snapshot()
+            .unwrap()
+            .working
+            .staged
+            .iter()
+            .map(|f| f.path.display().to_string())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn wip_changes_are_staged_committed_and_undone(cx: &mut TestAppContext) {
+    use freekraken_diff_view::WipAction;
+    use freekraken_git::WipSide;
+
+    let repo = sample_repo("wip");
+    let first = repo.head();
+    repo.write("README.md", "# wip\n\nmás\ncambio\n");
+    repo.write("nuevo.txt", "hola\n");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.update(h.cx, |r, cx| r.select(NodeId::Wip, cx));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_wip_diff("README.md".into(), WipSide::Unstaged, window, cx);
+    });
+    h.cx.run_until_parked();
+    let diff = ws.read_with(h.cx, |w, _| w.active_diff()).unwrap();
+    diff.read_with(h.cx, |d, _| {
+        assert_eq!(d.wip_side(), Some(WipSide::Unstaged));
+        assert_eq!(d.file_diff().unwrap().additions(), 1);
+    });
+
+    // Stagear desde el diff: el diff sigue al archivo al lado stageado.
+    diff.update(h.cx, |d, cx| d.file_action(WipAction::Stage, cx));
+    h.cx.run_until_parked();
+    diff.read_with(h.cx, |d, _| assert_eq!(d.wip_side(), Some(WipSide::Staged)));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.wip_action(vec!["nuevo.txt".into()], WipAction::Stage, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(staged_paths(&ws, h.cx), ["README.md", "nuevo.txt"]);
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message("Mi commit", "Con detalle", window, cx);
+        w.commit(window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%B"]),
+        "Mi commit\n\nCon detalle"
+    );
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::commit_message),
+        Some(String::new())
+    );
+    assert_eq!(staged_paths(&ws, h.cx), Vec::<String>::new());
+
+    // Deshacer el commit deja los cambios stageados.
+    h.cx.dispatch_action(freekraken_workspace::actions::Undo);
+    h.cx.run_until_parked();
+    assert_eq!(repo.head(), first);
+    assert_eq!(staged_paths(&ws, h.cx), ["README.md", "nuevo.txt"]);
+}
+
+#[gpui::test]
+fn one_block_of_a_file_can_be_staged(cx: &mut TestAppContext) {
+    use freekraken_git::WipSide;
+
+    let repo = TestRepo::new();
+    let lines: Vec<String> = (1..=20).map(|n| format!("línea {n}")).collect();
+    repo.commit("a.txt", &(lines.join("\n") + "\n"), "Crea a");
+    let mut changed = lines.clone();
+    changed[1] = "DOS".into();
+    changed[17] = "DIECIOCHO".into();
+    repo.write("a.txt", &(changed.join("\n") + "\n"));
+
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_wip_diff("a.txt".into(), WipSide::Unstaged, window, cx);
+    });
+    h.cx.run_until_parked();
+    let diff = ws.read_with(h.cx, |w, _| w.active_diff()).unwrap();
+    diff.update(h.cx, |d, cx| d.apply_block(0, cx));
+    h.cx.run_until_parked();
+
+    let index = repo.git(&["show", ":a.txt"]);
+    assert!(index.contains("DOS"));
+    assert!(!index.contains("DIECIOCHO"));
+    // El archivo sigue sin stagear en parte: el diff no cambió de lado.
+    diff.read_with(h.cx, |d, _| {
+        assert_eq!(d.wip_side(), Some(WipSide::Unstaged));
+        assert_eq!(d.file_diff().unwrap().additions(), 1);
+    });
+}
+
+#[gpui::test]
+fn branches_are_created_and_checked_out(cx: &mut TestAppContext) {
+    let repo = sample_repo("ramas");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    ws.update(h.cx, |w, cx| w.create_branch("tema/nuevo", "HEAD", cx));
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "tema/nuevo");
+
+    ws.update(h.cx, |w, cx| w.checkout_branch("feature/x", cx));
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "feature/x");
+
+    // La barra de estado muestra la rama nueva tras recargar.
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.read_with(h.cx, |r, _| {
+        let refs = &r.snapshot().unwrap().refs;
+        assert_eq!(refs.head.branch_name(), Some("feature/x"));
+        assert!(refs.branches.iter().any(|b| b.name == "tema/nuevo"));
+    });
 }

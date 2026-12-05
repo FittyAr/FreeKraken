@@ -3,11 +3,12 @@
 //! No depende de GPUI: se testea con repos reales de `test_support`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use freekraken_git::{
     CommitInfo, LogQuery, Oid, RefLabel, RefsSnapshot, RepoInfo, RepoReader, Result, Stash,
-    StatusSummary,
+    StatusSummary, WorkingStatus,
 };
 use freekraken_graph::{GraphLayout, Node, Row};
 
@@ -53,6 +54,8 @@ pub struct RepoSnapshot {
     pub refs: RefsSnapshot,
     pub labels: HashMap<Oid, Vec<RefLabel>>,
     pub status: StatusSummary,
+    /// Archivos del WIP, preparados y sin preparar.
+    pub working: Arc<WorkingStatus>,
     pub items: Vec<GraphItem>,
     pub rows: Vec<Row>,
     /// Para cada fila, la etiqueta de la rama más cercana desde la que se
@@ -73,7 +76,8 @@ impl RepoSnapshot {
     /// Copia con un status nuevo: añade, actualiza o quita la fila WIP sin
     /// volver a leer el historial.
     #[must_use]
-    pub fn with_status(&self, status: StatusSummary, pinned: Option<Oid>) -> Self {
+    pub fn with_working(&self, working: Arc<WorkingStatus>, pinned: Option<Oid>) -> Self {
+        let status = working.summary();
         let mut items: Vec<GraphItem> = self
             .items
             .iter()
@@ -90,6 +94,7 @@ impl RepoSnapshot {
             refs: self.refs.clone(),
             labels: self.labels.clone(),
             status,
+            working,
             items,
             rows,
             owners,
@@ -139,7 +144,8 @@ pub fn build_snapshot(
 ) -> Result<RepoSnapshot> {
     let info = reader.info();
     let refs = reader.refs()?;
-    let status = reader.status(cancel)?;
+    let working = Arc::new(reader.working_status(cancel)?);
+    let status = working.summary();
 
     let visible = options.filter.apply(&refs);
     let tips = options.filter.tips(&refs);
@@ -167,6 +173,7 @@ pub fn build_snapshot(
         refs,
         labels,
         status,
+        working,
         items,
         rows,
         owners,
@@ -337,16 +344,21 @@ mod tests {
         let repo = TestRepo::new();
         repo.commit("a", "1\n", "Uno");
         let clean = build(&repo);
-        let dirty = clean.with_status(
-            StatusSummary {
-                unstaged: 2,
-                ..StatusSummary::default()
-            },
+        let file = |path: &str| freekraken_git::WipFile {
+            path: path.into(),
+            old_path: None,
+            status: freekraken_git::FileStatus::Modified,
+        };
+        let dirty = clean.with_working(
+            Arc::new(WorkingStatus {
+                staged: vec![],
+                unstaged: vec![file("a"), file("b")],
+            }),
             None,
         );
         assert_eq!(kinds(&dirty), vec!["wip 2", "Uno"]);
         assert_eq!(dirty.rows.len(), 2);
-        let clean_again = dirty.with_status(StatusSummary::default(), None);
+        let clean_again = dirty.with_working(Arc::default(), None);
         assert_eq!(kinds(&clean_again), vec!["Uno"]);
     }
 
