@@ -150,13 +150,10 @@ impl Workspace {
     fn finish_bulk(&mut self, touched: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(job) = self.bulk.take() else { return };
         // Las pestañas abiertas de esos repos ven las ramas nuevas.
-        let touched: Vec<_> = touched
-            .iter()
-            .filter_map(|p| std::fs::canonicalize(p).ok())
-            .collect();
+        let touched: Vec<_> = touched.iter().map(|p| crate::tabs::normalize(p)).collect();
         for tab in &self.tabs {
-            let path = std::fs::canonicalize(tab.repo.read(cx).path()).ok();
-            if path.is_some_and(|p| touched.contains(&p)) {
+            let path = crate::tabs::normalize(tab.repo.read(cx).path());
+            if touched.contains(&path) {
                 tab.repo
                     .update(cx, freekraken_repo_state::Repository::reload);
             }

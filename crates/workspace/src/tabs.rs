@@ -93,7 +93,7 @@ impl Workspace {
                 let target = path.clone();
                 let opened = cx
                     .background_spawn(async move {
-                        let reader = Repository::open(&target)?;
+                        let reader = Repository::open(&normalize(&target))?;
                         let root = repo_root(reader.as_ref());
                         let known = freekraken_db::repositories::touch(&db, &root)
                             .map_err(|err| tracing::warn!(%err, "no se pudo registrar el repo"))
@@ -667,7 +667,8 @@ impl Workspace {
                     saved
                         .into_iter()
                         .map(|tab| {
-                            let reader = Repository::open(Path::new(&tab.repository.path));
+                            let reader =
+                                Repository::open(&normalize(Path::new(&tab.repository.path)));
                             if reader.is_err() {
                                 let _ = freekraken_db::repositories::set_missing(
                                     &db,
@@ -789,6 +790,12 @@ fn diff_source(repo: &Repository) -> Option<(Oid, Option<Oid>)> {
 
 fn repo_root(reader: &dyn RepoReader) -> PathBuf {
     let info = reader.info();
-    let root = info.workdir.unwrap_or(info.git_dir);
-    root.canonicalize().unwrap_or(root)
+    normalize(&info.workdir.unwrap_or(info.git_dir))
+}
+
+/// Ruta absoluta sin enlaces simbólicos, para que un repo abierto por dos
+/// caminos sea la misma pestaña. En Windows evita el prefijo `\\?\` y los
+/// nombres cortos (`RUNNER~1`), que se verían en la interfaz.
+pub(crate) fn normalize(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

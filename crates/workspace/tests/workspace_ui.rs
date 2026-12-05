@@ -134,7 +134,17 @@ fn sample_repo(name: &str) -> TestRepo {
 }
 
 fn canonical(repo: &TestRepo) -> std::path::PathBuf {
-    repo.path().canonicalize().unwrap()
+    dunce::canonicalize(repo.path()).unwrap()
+}
+
+/// Atajo con la tecla principal del sistema (⌘ en macOS, Ctrl en el resto).
+fn primary(keys: &str) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    format!("{modifier}-{keys}")
 }
 
 #[gpui::test]
@@ -460,7 +470,7 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
 
     // Ctrl+Shift+P abre la paleta; la búsqueda difusa ordena los resultados.
-    h.cx.simulate_keystrokes("ctrl-shift-p");
+    h.cx.simulate_keystrokes(&primary("shift-p"));
     h.cx.run_until_parked();
     assert!(ws.read_with(h.cx, |w, _| w.is_palette_open()));
     let toggle_left = freekraken_i18n::t("palette.toggle_left");
@@ -483,7 +493,7 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
     });
 
     // Ctrl+P solo ofrece destinos: elegir una rama selecciona su commit.
-    h.cx.simulate_keystrokes("ctrl-p");
+    h.cx.simulate_keystrokes(&primary("p"));
     h.cx.run_until_parked();
     ws.update_in(h.cx, |w, window, cx| {
         w.set_palette_query("feature/x", window, cx);
@@ -506,7 +516,7 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
     );
 
     // Esc cierra sin ejecutar nada.
-    h.cx.simulate_keystrokes("ctrl-shift-p");
+    h.cx.simulate_keystrokes(&primary("shift-p"));
     h.cx.run_until_parked();
     h.cx.simulate_keystrokes("escape");
     h.cx.run_until_parked();

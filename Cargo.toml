@@ -110,6 +110,7 @@ alacritty_terminal = "0.26"
 
 # Tests
 tempfile = "3"
+dunce = "1"
 insta = { version = "1", features = ["yaml", "redactions"] }
 rstest = "0.29"
 pretty_assertions = "1"

@@ -101,22 +101,25 @@ fn text_diffs_parse_into_one_file_with_the_whole_source() {
     assert_eq!(file.language().as_ref(), "rust");
 }
 
+/// Nombre con espacios y comillas (Windows no admite `"` en un nombre).
+const RENAMED: &str = if cfg!(windows) {
+    "con espacio 'raro'.txt"
+} else {
+    "con espacio \"raro\".txt"
+};
+
 #[test]
 fn renames_and_new_files_keep_their_status() {
     let repo = TestRepo::new();
     let text: String = (1..=20).map(|n| format!("{n}\n")).collect();
     repo.commit("viejo.txt", &text, "Base");
-    repo.git(&["mv", "viejo.txt", "con espacio \"raro\".txt"]);
+    repo.git(&["mv", "viejo.txt", RENAMED]);
     repo.write("otro.txt", "x\n");
     repo.git(&["add", "."]);
     let head = repo.commit_staged("Renombra");
     let reader = reader(&repo);
 
-    let renamed = load(
-        reader.as_ref(),
-        &target(&head, "con espacio \"raro\".txt", &[]),
-    )
-    .unwrap();
+    let renamed = load(reader.as_ref(), &target(&head, RENAMED, &[])).unwrap();
     assert_eq!(renamed.diff.status, FileStatus::Renamed);
     assert_eq!(renamed.files[0].status(), DiffFileStatus::Renamed);
     assert_eq!(
