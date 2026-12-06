@@ -239,13 +239,20 @@ fn apply_startup_theme(services: &Services, settings: &Settings, cx: &mut gpui::
 /// Directorios de la app según `--data-dir` y `--profile`.
 fn app_paths(cli: &Cli) -> anyhow::Result<AppPaths> {
     let paths = match &cli.data_dir {
-        Some(dir) => AppPaths::under(dir),
+        Some(dir) => AppPaths::under(&resolve_data_dir(dir)?),
         None => AppPaths::from_system().context("no se encontró el directorio de usuario")?,
     };
     Ok(match &cli.profile {
         Some(profile) => AppPaths::under(&paths.data_dir.join("profiles").join(profile)),
         None => paths,
     })
+}
+
+/// Ruta canónica de `--data-dir`: la instancia única se identifica por
+/// ella, así que `datos`, `./datos` y la ruta completa deben coincidir.
+fn resolve_data_dir(dir: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {}", dir.display()))?;
+    dunce::canonicalize(dir).with_context(|| format!("no se pudo resolver {}", dir.display()))
 }
 
 /// Aviso antes de que existan los logs.
@@ -375,6 +382,22 @@ fn purge_old_logs(db: &Database, settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La misma carpeta escrita de dos formas da la misma instancia.
+    #[test]
+    fn data_dirs_are_resolved_before_naming_the_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = dir.path().join("datos");
+        let relative = dir.path().join("otra").join("..").join("datos");
+        let a = resolve_data_dir(&full).unwrap();
+        std::fs::create_dir(dir.path().join("otra")).unwrap();
+        let b = resolve_data_dir(&relative).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(
+            freekraken_launcher::socket_name(&AppPaths::under(&a).data_dir),
+            freekraken_launcher::socket_name(&AppPaths::under(&b).data_dir)
+        );
+    }
 
     #[test]
     fn cli_is_well_formed() {

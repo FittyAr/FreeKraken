@@ -20,6 +20,7 @@ freekraken-updater.workspace = true
 freekraken-ai.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+dunce.workspace = true
 freekraken-askpass.workspace = true
 freekraken-hosting.workspace = true
 freekraken-db.workspace = true
