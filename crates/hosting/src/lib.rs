@@ -7,6 +7,7 @@
 
 mod azure;
 mod bitbucket;
+mod credentials;
 mod device;
 mod gitea;
 mod github;
@@ -20,6 +21,7 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+pub use credentials::GitPrompt;
 pub use device::{DeviceCode, DeviceFlow, DevicePoll};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use store::{KeyringStore, MemoryStore, TokenStore};

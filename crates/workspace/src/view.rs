@@ -67,6 +67,8 @@ pub struct Workspace {
     pub(crate) avatars: Entity<AvatarStore>,
     /// Suscripciones a los campos del diálogo de texto abierto.
     pub(crate) prompt_subscriptions: Vec<Subscription>,
+    /// Credenciales de git recordadas en la sesión.
+    pub(crate) credentials: crate::git_actions::GitCredentials,
     /// Bucle del fetch automático.
     pub(crate) auto_fetch_task: Option<gpui::Task<()>>,
     /// Último fetch de cada repo (manual o automático).
@@ -135,6 +137,7 @@ impl Workspace {
             settings,
             avatars,
             prompt_subscriptions: Vec::new(),
+            credentials: crate::git_actions::GitCredentials::default(),
             auto_fetch_task: None,
             last_fetch: std::collections::HashMap::new(),
             background_ops: HashSet::new(),

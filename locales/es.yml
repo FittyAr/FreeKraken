@@ -418,6 +418,7 @@ askpass:
   title: "Git pide credenciales"
   yes: "Sí, confiar"
   no: "No"
+  remember: "Recordar durante esta sesión"
 
 sequence:
   merging: "Fusión en curso"

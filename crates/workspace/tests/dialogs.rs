@@ -15,6 +15,7 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 struct Harness<'a> {
     workspace: Entity<Workspace>,
     cx: &'a mut VisualTestContext,
+    services: Services,
     _dir: tempfile::TempDir,
 }
 
@@ -40,6 +41,7 @@ fn open_rooted_with<'a>(
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
     services.askpass = askpass;
+    let kept = services.clone();
     let mut workspace = None;
     let window = cx.add_window(|window, cx| {
         let ws = cx.new(|cx| Workspace::new(services, Settings::default(), window, cx));
@@ -51,6 +53,7 @@ fn open_rooted_with<'a>(
     Harness {
         workspace: workspace.unwrap(),
         cx,
+        services: kept,
         _dir: dir,
     }
 }
@@ -102,4 +105,48 @@ fn enter_answers_a_credentials_prompt(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
 
     assert_eq!(reply.try_recv().unwrap(), Some("tester".to_owned()));
+
+    // La misma pregunta se responde sola durante la sesión.
+    let (request, reply) = Request::detached("Username for 'http://host': ", PromptKind::Text);
+    tx.unbounded_send(request).unwrap();
+    h.cx.run_until_parked();
+    assert_eq!(reply.try_recv().unwrap(), Some("tester".to_owned()));
+}
+
+/// Las preguntas de HTTPS de un servidor con cuenta se responden con su
+/// token, aunque el remoto use otro puerto.
+#[gpui::test]
+fn the_account_token_answers_https_prompts(cx: &mut TestAppContext) {
+    use freekraken_askpass::{PromptKind, Request};
+    use freekraken_hosting::{Account, ProviderKind};
+
+    let repo = TestRepo::new();
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let h = open_rooted_with(cx, &repo, Some(AskpassRequests::new(rx)));
+    freekraken_db::accounts::add(&h.services.db, "gitea", "git.casa.test:3000", "ana", None)
+        .unwrap();
+    let account = Account {
+        kind: ProviderKind::Gitea,
+        host: "git.casa.test:3000".into(),
+        username: "ana".into(),
+        api_base: None,
+    };
+    h.services.tokens.set(&account, "t0k3n").unwrap();
+    h.workspace.update(h.cx, Workspace::reload_accounts);
+
+    let ask = |prompt: &str, h: &mut Harness<'_>| {
+        let (request, reply) = Request::detached(prompt, PromptKind::Secret);
+        tx.unbounded_send(request).unwrap();
+        h.cx.run_until_parked();
+        reply.try_recv().unwrap()
+    };
+    let mut h = h;
+    assert_eq!(
+        ask("Username for 'http://git.casa.test:3300': ", &mut h),
+        Some("ana".to_owned())
+    );
+    assert_eq!(
+        ask("Password for 'http://ana@git.casa.test:3300': ", &mut h),
+        Some("t0k3n".to_owned())
+    );
 }

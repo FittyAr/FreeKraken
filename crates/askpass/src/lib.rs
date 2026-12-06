@@ -41,12 +41,28 @@ impl PromptKind {
         let lower = prompt.to_lowercase();
         if lower.contains("yes/no") || lower.contains("(yes/no") {
             PromptKind::Confirm
-        } else if lower.starts_with("username") {
+        } else if lower.starts_with("username") || asks_https_username(prompt) {
             PromptKind::Text
         } else {
             PromptKind::Secret
         }
     }
+}
+
+/// Pregunta del usuario de HTTPS de git en cualquier idioma: la URL entre
+/// comillas no lleva usuario (en la de la contraseña, sí).
+fn asks_https_username(prompt: &str) -> bool {
+    let Some((_, rest)) = prompt.split_once('\'') else {
+        return false;
+    };
+    let url = rest.split('\'').next().unwrap_or_default();
+    let Some(after) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !after.split('/').next().unwrap_or_default().contains('@')
 }
 
 /// Pregunta pendiente. Se responde con `Some(texto)` o se cancela con `None`.
@@ -272,6 +288,14 @@ mod tests {
         assert_eq!(
             PromptKind::of("Username for 'https://github.com': "),
             PromptKind::Text
+        );
+        assert_eq!(
+            PromptKind::of("Usuario para 'https://github.com': "),
+            PromptKind::Text
+        );
+        assert_eq!(
+            PromptKind::of("Contraseña para 'https://ana@github.com': "),
+            PromptKind::Secret
         );
         assert_eq!(
             PromptKind::of("Enter passphrase for key '/home/a/.ssh/id_ed25519': "),

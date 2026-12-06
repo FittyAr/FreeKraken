@@ -22,6 +22,38 @@ use gpui::{
 use crate::Workspace;
 use crate::actions::{Fetch, NewBranch, PopStash, Pull, Push, Redo, StashChanges, Undo};
 
+/// Credenciales de git por HTTPS durante la sesión.
+#[derive(Default)]
+pub(crate) struct GitCredentials {
+    /// Respuestas que el usuario pidió recordar, por pregunta.
+    remembered: std::collections::HashMap<String, String>,
+    /// Preguntas respondidas desde la última operación de red.
+    answered: Vec<String>,
+    /// Preguntas cuya respuesta automática no sirvió: se hacen al usuario.
+    rejected: std::collections::HashSet<String>,
+}
+
+impl GitCredentials {
+    /// Al terminar una operación de red: si falló por autenticación, lo
+    /// recordado deja de usarse y el token de la cuenta deja de ofrecerse
+    /// para esas preguntas, así el usuario puede corregirlo.
+    pub(crate) fn operation_finished(&mut self, auth_failed: bool) {
+        for key in std::mem::take(&mut self.answered) {
+            if auth_failed && self.remembered.remove(&key).is_none() {
+                self.rejected.insert(key);
+            }
+        }
+    }
+}
+
+/// El error de git parece de autenticación (en cualquier idioma de git).
+pub(crate) fn is_auth_error(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    ["auth", "401", "403", "credential", "password"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
 /// Lo que se hace con el texto de un diálogo de una línea.
 pub(crate) type Submit = Rc<dyn Fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>)>;
 
@@ -326,6 +358,28 @@ impl Workspace {
         .detach();
     }
 
+    /// Respuesta sin preguntar: lo recordado en la sesión o el token de la
+    /// cuenta del proveedor de ese servidor.
+    fn automatic_answer(&self, prompt: &str) -> Option<String> {
+        let credentials = &self.credentials;
+        if credentials.rejected.contains(prompt) {
+            return None;
+        }
+        if let Some(answer) = credentials.remembered.get(prompt) {
+            return Some(answer.clone());
+        }
+        let parsed = freekraken_hosting::GitPrompt::parse(prompt)?;
+        let host = freekraken_hosting::hostname(parsed.host());
+        self.hosting
+            .accounts
+            .iter()
+            .filter(|(_, account)| account.serves_host(host))
+            .find_map(|(_, account)| {
+                let token = self.services.tokens.get(account).ok()?;
+                account.answer_git_prompt(&parsed, &token)
+            })
+    }
+
     #[allow(clippy::too_many_lines, reason = "diálogo declarativo")]
     fn show_askpass(
         &mut self,
@@ -335,20 +389,45 @@ impl Workspace {
     ) {
         use freekraken_askpass::PromptKind;
 
+        let key = request.prompt.trim().to_owned();
+        if let Some(answer) = self.automatic_answer(&key) {
+            self.credentials.answered.push(key);
+            request.answer(Some(answer));
+            return;
+        }
         if window.root::<gpui::base::Root>().flatten().is_none() {
             request.answer(None);
             return;
         }
         let kind = request.kind;
-        let prompt = request.prompt.trim().to_owned();
+        let prompt = key.clone();
+        // Las preguntas de HTTPS se pueden recordar durante la sesión.
+        let can_remember =
+            kind != PromptKind::Confirm && freekraken_hosting::GitPrompt::parse(&prompt).is_some();
+        let remember = Rc::new(std::cell::Cell::new(true));
+        let workspace = cx.entity().downgrade();
         let pending = Rc::new(std::cell::RefCell::new(Some(request)));
         let input = cx.new(|cx| InputState::new(window, cx).masked(kind == PromptKind::Secret));
         let respond = {
             let pending = pending.clone();
-            Rc::new(move |answer: Option<String>| {
-                if let Some(request) = pending.borrow_mut().take() {
-                    request.answer(answer);
+            let remember = remember.clone();
+            let key = key.clone();
+            Rc::new(move |answer: Option<String>, cx: &mut App| {
+                let Some(request) = pending.borrow_mut().take() else {
+                    return;
+                };
+                if can_remember && let Some(answer) = &answer {
+                    let _ = workspace.update(cx, |this, _| {
+                        if remember.get() {
+                            this.credentials
+                                .remembered
+                                .insert(key.clone(), answer.clone());
+                        }
+                        this.credentials.answered.push(key.clone());
+                        this.credentials.rejected.remove(&key);
+                    });
                 }
+                request.answer(answer);
             })
         };
         // Intro dispara la acción `Confirm` del diálogo, que lo cierra y
@@ -375,7 +454,8 @@ impl Workspace {
                 let respond = respond.clone();
                 let answer = answer.clone();
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    respond(Some(answer(cx)));
+                    let answer = answer(cx);
+                    respond(Some(answer), cx);
                     window.close_dialog(cx);
                 }
             };
@@ -383,24 +463,28 @@ impl Workspace {
                 let respond = respond.clone();
                 let answer = answer.clone();
                 move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                    respond(Some(answer(cx)));
+                    let answer = answer(cx);
+                    respond(Some(answer), cx);
                     true
                 }
             };
             let cancel = {
                 let respond = respond.clone();
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    respond(if kind == PromptKind::Confirm {
-                        Some("no".to_owned())
-                    } else {
-                        None
-                    });
+                    respond(
+                        if kind == PromptKind::Confirm {
+                            Some("no".to_owned())
+                        } else {
+                            None
+                        },
+                        cx,
+                    );
                     window.close_dialog(cx);
                 }
             };
             let on_close = {
                 let respond = respond.clone();
-                move |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| respond(None)
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| respond(None, cx)
             };
             dialog
                 .title(t("askpass.title"))
@@ -413,6 +497,18 @@ impl Workspace {
                         .child(div().text_sm().child(prompt.clone()))
                         .when(kind != PromptKind::Confirm, |this| {
                             this.child(Input::new(&input))
+                        })
+                        .when(can_remember, |this| {
+                            let remember = remember.clone();
+                            this.child(
+                                gpui::component::checkbox::Checkbox::new("askpass-remember")
+                                    .label(t("askpass.remember"))
+                                    .checked(remember.get())
+                                    .on_click(move |checked: &bool, window, _| {
+                                        remember.set(*checked);
+                                        window.refresh();
+                                    }),
+                            )
                         }),
                 )
                 .footer(

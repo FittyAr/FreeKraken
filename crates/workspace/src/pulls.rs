@@ -573,8 +573,17 @@ impl Workspace {
             .branches
             .iter()
             .find(|b| b.name == new.source_branch);
+        // Ya publicada y al día: por su upstream o, si no lo tiene, porque
+        // la rama remota del mismo nombre apunta al mismo commit.
         let published = branch.is_some_and(|b| {
-            b.upstream.is_some() && b.ahead_behind.is_none_or(|(ahead, _)| ahead == 0)
+            let tracked =
+                b.upstream.is_some() && b.ahead_behind.is_none_or(|(ahead, _)| ahead == 0);
+            let same_on_remote = snapshot
+                .refs
+                .remote_branches
+                .iter()
+                .any(|r| r.remote == remote && r.name == b.name && r.target == b.target);
+            tracked || same_on_remote
         });
         if published {
             self.submit_pull(repo, new, window, cx);

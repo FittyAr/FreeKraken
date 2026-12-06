@@ -454,6 +454,13 @@ impl Workspace {
             return;
         };
         self.after_hosting_operation(repo, outcome.kind, outcome.result.is_ok(), window, cx);
+        if outcome.op.as_ref().is_some_and(Operation::is_network) {
+            let auth_failed = outcome
+                .result
+                .as_ref()
+                .is_err_and(|err| crate::git_actions::is_auth_error(err));
+            self.credentials.operation_finished(auth_failed);
+        }
         let path = repo.read(cx).path().display().to_string();
         let background = outcome.kind == "fetch" && self.background_ops.remove(&repo.entity_id());
         if outcome.kind == "fetch" {
