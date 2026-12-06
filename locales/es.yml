@@ -561,6 +561,7 @@ accounts:
   remove_body: "Se quitará la cuenta %{user} de %{host} y se borrará su token guardado. Los repositorios no se tocan."
   remove_ok: "Quitar"
   token: "Token de acceso personal"
+  http_hint: "Parece que el servidor usa http y no https. Escribe la URL de la API, por ejemplo http://servidor:3000/api/v1."
   token_hint: "El token se guarda en el llavero del sistema, nunca en la base de datos ni en los ajustes. En Bitbucket usa «usuario:contraseña de aplicación»."
   user: "Organización (Azure DevOps) o usuario (Bitbucket)"
 

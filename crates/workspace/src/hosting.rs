@@ -700,6 +700,13 @@ impl Workspace {
     }
 }
 
+/// El servidor respondió en http a una conexión https: pasa con servidores
+/// propios sin TLS cuando no se indicó la URL de la API.
+fn speaks_plain_http(err: &freekraken_hosting::HostError) -> bool {
+    matches!(err, freekraken_hosting::HostError::Network(message)
+        if message.contains("InvalidContentType") || message.contains("wrong version number"))
+}
+
 /// Fila de aviso dentro de una sección.
 fn hint_row(id: &'static str, text: String, cx: &App) -> gpui::Stateful<gpui::Div> {
     div()
@@ -796,7 +803,11 @@ impl AccountsForm {
             workspace,
             kind,
             host,
-            token: cx.new(|cx| InputState::new(window, cx).placeholder(t("accounts.token"))),
+            token: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(t("accounts.token"))
+            }),
             user,
             api_base: cx.new(|cx| InputState::new(window, cx).placeholder(t("accounts.api_base"))),
             status: None,
@@ -876,7 +887,13 @@ impl AccountsForm {
                             ws.add_account(&account, &token, window, cx);
                         });
                     }
-                    Err(err) => this.status = Some(err.to_string()),
+                    Err(err) => {
+                        let mut text = err.to_string();
+                        if speaks_plain_http(&err) && account.api_base.is_none() {
+                            text = format!("{text}\n{}", t("accounts.http_hint"));
+                        }
+                        this.status = Some(text);
+                    }
                 }
                 cx.notify();
             });
@@ -1059,7 +1076,7 @@ impl Render for AccountsForm {
             )
             .child(Input::new(&self.host))
             .when(needs_user, |this| this.child(Input::new(&self.user)))
-            .child(Input::new(&self.token))
+            .child(Input::new(&self.token).mask_toggle())
             .child(Input::new(&self.api_base))
             .child(
                 div()

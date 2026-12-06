@@ -13,22 +13,29 @@ Severidades:
 
 ## Estado de las correcciones (2026-12-06)
 
-Todos los hallazgos críticos (C1–C7) y altos (A1–A11) están corregidos, con tests que fallan sin la corrección. De los medios y menores quedan solo los de esta lista:
+Todos los hallazgos críticos (C1–C7) y altos (A1–A11) están corregidos, con tests que fallan sin la corrección. Lo que quedaba de los medios y menores se resolvió así:
 
-- **No se pueden corregir desde la app.** gpui-kit no trae traducción al español y su sistema de traducciones es privado. Siguen en inglés:
-  - «unchanged lines» del diff;
-  - las etiquetas internas de la herramienta de conflictos;
-  - «Search…» de Preferencias.
-- **No reproducidos al volver a probar.** La barra del diff ya no se corta con el tamaño de ventana de la prueba. «Explicar con IA» ahora solo aparece con la IA configurada, y así no se volvió a probar. El tooltip del nombre de archivo ya no tapa el menú contextual. La lista de Recientes muestra todos los repos de la base de datos.
-- **Decisión pendiente.** «Actualizar automáticamente» sigue activado por defecto: hace una petición de red al arrancar, sin datos del usuario.
-- **Sin servidor para volver a probar.** El caso del «OK» del diálogo de fusionar un PR (A1). Ese diálogo usa ahora la confirmación común, que sí se probó.
+- **Textos de gpui-kit en inglés.** gpui-kit no trae español, pero comparte el idioma activo con la app y acepta traducciones externas. `locales/gpui-kit.yml` le da sus 124 textos en español. Entre ellos:
+  - las líneas sin cambios del diff;
+  - las etiquetas de la herramienta de conflictos;
+  - «Buscar…» en Preferencias.
 
+  Un test avisa si una versión nueva de gpui-kit añade o quita textos.
+- **No reproducidos al volver a probar.**
+  - La barra del diff ya no se corta con el tamaño de ventana de la prueba.
+  - «Explicar con IA» ahora solo aparece con la IA configurada, y así no se volvió a probar.
+  - El tooltip del nombre de archivo ya no tapa el menú contextual.
+  - La lista de Recientes muestra todos los repos de la base de datos.
+- **Actualización automática.** Sigue activada por defecto, y ahora la primera instalación pregunta. Lo hacen el instalador de Windows, `install.sh` e `install.ps1`.
+- **«OK» de fusionar un PR (A1).** Se volvió a probar con un Forgejo local: un solo clic fusiona el PR, el panel pasa a «Fusionado» y el fetch trae el commit de merge.
 Además del arreglo directo, se añadió lo siguiente:
 
 - **Recientes:** distinguen «No encontrado» de «No es un repositorio».
 - **Pestañas:** dos pestañas con el mismo nombre añaden la carpeta que las contiene.
 - **Diff del WIP:** menú contextual para stagear, quitar o descartar las líneas seleccionadas o el archivo, y una pista que explica que se eligen líneas en el margen.
 - **Ramas para un issue:** el nombre ya no rompe las tildes («botón» → `boton`).
+- **Cuentas:** el token se escribe oculto, con un botón para mostrarlo. Si un servidor propio usa http y no se indicó la URL de la API, el error lo explica.
+- **Preferencias:** las variables de entorno `FREEKRAKEN_*` que no son preferencias, como las de los instaladores, ya no hacen rechazar la configuración.
 
 ---
 
