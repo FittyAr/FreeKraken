@@ -429,6 +429,7 @@ sequence:
   bisecting: "Bisect in progress"
   conflicts: "%{count} conflicted files"
   no_conflicts: "No conflicts: you can continue"
+  empty_step: "The commit is now empty: its changes are already on the branch. Skip it to go on."
   resolve: "Resolve"
   continue: "Continue"
   skip: "Skip"

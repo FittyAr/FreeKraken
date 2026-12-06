@@ -243,3 +243,41 @@ fn status_requests_during_a_refresh_are_not_lost(cx: &mut TestAppContext) {
         ]
     );
 }
+
+/// Un cherry-pick que queda vacío no es un conflicto: se informa como
+/// fallo y se sale saltando el paso.
+#[gpui::test]
+fn an_empty_cherry_pick_is_a_failure_that_can_be_skipped(cx: &mut TestAppContext) {
+    use crate::Sequence;
+    use freekraken_git::InProgressKind;
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "igual\n", "Main");
+    repo.checkout("tema");
+    let picked = repo.commit("a.txt", "igual\n", "Tema");
+    repo.checkout("main");
+    let before = repo.head();
+    let entity = open(cx, &repo);
+
+    entity.update(cx, |r, cx| {
+        r.run(Operation::CherryPick(vec![picked.parse().unwrap()]), cx)
+    });
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        let outcome = r.last_outcome().unwrap();
+        assert!(outcome.result.is_err());
+        assert!(!outcome.stopped, "sin conflictos no es una parada");
+        let state = r.snapshot().unwrap().in_progress.clone().unwrap();
+        assert_eq!(state.kind, InProgressKind::CherryPick);
+    });
+
+    entity.update(cx, |r, cx| r.run(Operation::Skip(Sequence::CherryPick), cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert!(r.last_outcome().unwrap().result.is_ok());
+        assert_eq!(r.snapshot().unwrap().in_progress, None);
+    });
+    assert_eq!(repo.head(), before);
+}

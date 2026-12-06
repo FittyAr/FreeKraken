@@ -528,7 +528,10 @@ impl Repository {
                 let _ = tx.unbounded_send(progress);
             };
             let outcome = run_job(&job, &git, &cancel, &mut send);
-            (job, outcome)
+            // Un fallo que deja conflictos no es un error para el usuario:
+            // toca resolverlos. Sin conflictos (un paso vacío, un hook…), sí.
+            let conflicts = outcome.0.is_err() && git.has_conflicts().unwrap_or(true);
+            (job, outcome, conflicts)
         });
         cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
@@ -547,8 +550,10 @@ impl Repository {
         })
         .detach();
         self.op_task = Some(cx.spawn(async move |this, cx| {
-            let (job, (result, snapshots)) = task.await;
-            let _ = this.update(cx, |this, cx| this.finish_job(&job, result, snapshots, cx));
+            let (job, (result, snapshots), conflicts) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_job(&job, result, snapshots, conflicts, cx);
+            });
         }));
         cx.emit(RepoEvent::OperationProgress);
         cx.notify();
@@ -559,6 +564,7 @@ impl Repository {
         job: &Job,
         result: freekraken_git::Result<freekraken_git_cli::CmdOutput>,
         snapshots: Option<(freekraken_git_cli::RefState, freekraken_git_cli::RefState)>,
+        conflicts: bool,
         cx: &mut Context<Self>,
     ) {
         self.running = None;
@@ -593,6 +599,7 @@ impl Repository {
             }
         }
         let stopped = !ok
+            && conflicts
             && matches!(job, Job::Run(op) if op.journaled() || matches!(op, Operation::Continue(_) | Operation::Skip(_)))
             && self
                 .snapshot

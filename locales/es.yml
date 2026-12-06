@@ -429,6 +429,7 @@ sequence:
   bisecting: "Bisect en curso"
   conflicts: "%{count} archivos en conflicto"
   no_conflicts: "Sin conflictos: puedes continuar"
+  empty_step: "El commit quedó vacío: sus cambios ya están en la rama. Sáltalo para seguir."
   resolve: "Resolver"
   continue: "Continuar"
   skip: "Saltar"

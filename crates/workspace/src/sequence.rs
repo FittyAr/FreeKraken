@@ -436,8 +436,21 @@ impl Workspace {
             (InProgressKind::ApplyMailbox, _) => t("sequence.applying"),
             (InProgressKind::Bisect, _) => t("sequence.bisecting"),
         };
+        // Un cherry-pick o revert cuyos cambios ya estaban en la rama deja
+        // el paso vacío: «Continuar» fallaría, lo que toca es saltarlo.
+        let empty = conflicts == 0
+            && matches!(
+                state.kind,
+                InProgressKind::CherryPick | InProgressKind::Revert
+            )
+            && self
+                .active_tab()
+                .and_then(|tab| tab.repo.read(cx).snapshot().cloned())
+                .is_some_and(|s| s.working.staged.is_empty());
         let detail = if conflicts > 0 {
             t_with("sequence.conflicts", &[("count", &conflicts.to_string())])
+        } else if empty {
+            t("sequence.empty_step")
         } else {
             t("sequence.no_conflicts")
         };
@@ -505,12 +518,10 @@ impl Workspace {
                 })
                 .when(has_sequence, |this| {
                     this.when(state.can_skip(), |this| {
-                        this.child(step_button(
-                            "sequence-skip",
-                            "sequence.skip",
-                            SequenceStep::Skip,
-                            cx,
-                        ))
+                        this.child(
+                            step_button("sequence-skip", "sequence.skip", SequenceStep::Skip, cx)
+                                .when(empty, ButtonVariants::primary),
+                        )
                     })
                     .child(step_button(
                         "sequence-abort",
@@ -525,8 +536,8 @@ impl Workspace {
                             SequenceStep::Continue,
                             cx,
                         )
-                        .when(conflicts == 0, ButtonVariants::primary)
-                        .disabled(conflicts > 0),
+                        .when(conflicts == 0 && !empty, ButtonVariants::primary)
+                        .disabled(conflicts > 0 || empty),
                     )
                 })
                 .into_any_element(),

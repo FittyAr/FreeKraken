@@ -237,6 +237,12 @@ impl GitCli {
 
     // ── Conflictos ─────────────────────────────────────────────────────────
 
+    /// Hay archivos en conflicto en el índice.
+    pub fn has_conflicts(&self) -> Result<bool> {
+        let out = self.run(&["ls-files", "--unmerged", "-z"], None)?;
+        Ok(!out.stdout.is_empty())
+    }
+
     /// Archivos que darían conflicto al fusionar `theirs` en `ours`, sin
     /// tocar el árbol de trabajo (`git merge-tree`).
     pub fn predict_conflicts(&self, ours: &str, theirs: &str) -> Result<Vec<PathBuf>> {
