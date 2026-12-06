@@ -46,6 +46,7 @@ actions!(
         ToggleLaunchpad,
         RefreshHosting,
         CreatePullRequest,
+        CreateIssue,
         PublishRepository,
         ForkRepository,
         ToggleTerminal,

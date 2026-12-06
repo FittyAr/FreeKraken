@@ -2,12 +2,13 @@
 
 use serde_json::{Value, json};
 
-use crate::github::{comment_of, issue_of, pull_of, repo_of};
+use crate::github::{comment_of, issue_of, issue_patch, pull_of, repo_of};
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Host, Issue, ListState, MergeMethod, NewIssue, NewPullRequest,
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
+use crate::{Comment, IssueUpdate};
 
 pub(crate) struct Gitea {
     http: Http,
@@ -187,6 +188,28 @@ impl Host for Gitea {
             &json!({ "body": body }),
         )?;
         Ok(())
+    }
+
+    fn issue_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("issues/{number}/comments")),
+                &[],
+                Paging::Link,
+            )?
+            .iter()
+            .map(comment_of)
+            .collect())
+    }
+
+    fn update_issue(&self, repo: &RepoRef, number: u64, update: &IssueUpdate) -> Result<Issue> {
+        let v = self.http.send(
+            "PATCH",
+            &Self::repo_path(repo, &format!("issues/{number}")),
+            &issue_patch(update),
+        )?;
+        Ok(issue_of(&v))
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

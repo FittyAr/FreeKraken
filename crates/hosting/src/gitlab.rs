@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::IssueUpdate;
 use crate::http::{Auth, Http, Json as _, Paging, encode_segment};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
@@ -273,6 +274,46 @@ impl Host for GitLab {
             &json!({ "body": body }),
         )?;
         Ok(())
+    }
+
+    fn issue_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::project(repo, &format!("issues/{number}/notes")),
+                &[("sort", "asc"), ("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .filter(|n| !n.bool_at("/system"))
+            .map(|n| Comment {
+                author: n.string("/author/username"),
+                body: n.string("/body"),
+                created: timestamp(n.str_at("/created_at")),
+            })
+            .collect())
+    }
+
+    fn update_issue(&self, repo: &RepoRef, number: u64, update: &IssueUpdate) -> Result<Issue> {
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            body.insert("title".into(), title.clone().into());
+        }
+        if let Some(text) = &update.body {
+            body.insert("description".into(), text.clone().into());
+        }
+        if let Some(open) = update.open {
+            body.insert(
+                "state_event".into(),
+                if open { "reopen" } else { "close" }.into(),
+            );
+        }
+        let v = self.http.send(
+            "PUT",
+            &Self::project(repo, &format!("issues/{number}")),
+            &serde_json::Value::Object(body),
+        )?;
+        Ok(issue_of(&v))
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

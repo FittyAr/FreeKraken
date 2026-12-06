@@ -10,7 +10,9 @@
 use freekraken_git::Oid;
 use freekraken_i18n::t;
 use freekraken_repo_state::{NodeId, RefKey, RepoSnapshot};
+use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::Input;
 use gpui::component::menu::ContextMenuExt as _;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -321,6 +323,17 @@ impl Workspace {
             _ => None,
         };
         let buttons = filter_key.map(|k| self.filter_buttons(&group, &k, cx));
+        let add_issue = (id == "issues").then(|| {
+            Button::new("issues-new")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus))
+                .hint(t("issues.new"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_issue_form(None, None, window, cx);
+                }))
+        });
         let header = h_flex()
             .group(group)
             .id(SharedString::from(key.clone()))
@@ -342,6 +355,7 @@ impl Workspace {
             )
             .child(div().flex_1().child(t(label_key).to_uppercase()))
             .children(buttons)
+            .children(add_issue)
             .child(count.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_collapsed(key.clone(), cx)))
             .into_any_element();

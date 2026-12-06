@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::IssueUpdate;
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
@@ -267,6 +268,45 @@ impl Host for Bitbucket {
             &json!({ "content": { "raw": body } }),
         )?;
         Ok(())
+    }
+
+    fn issue_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("issues/{number}/comments")),
+                &[],
+                Paging::BodyNext,
+            )?
+            .iter()
+            .map(|c| Comment {
+                author: c.string("/user/display_name"),
+                body: c.string("/content/raw"),
+                created: timestamp(c.str_at("/created_on")),
+            })
+            .collect())
+    }
+
+    fn update_issue(&self, repo: &RepoRef, number: u64, update: &IssueUpdate) -> Result<Issue> {
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            body.insert("title".into(), title.clone().into());
+        }
+        if let Some(text) = &update.body {
+            body.insert("content".into(), serde_json::json!({ "raw": text }));
+        }
+        if let Some(open) = update.open {
+            body.insert(
+                "state".into(),
+                if open { "open" } else { "resolved" }.into(),
+            );
+        }
+        let v = self.http.send(
+            "PUT",
+            &Self::repo_path(repo, &format!("issues/{number}")),
+            &serde_json::Value::Object(body),
+        )?;
+        Ok(issue_of(&v))
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

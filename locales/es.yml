@@ -241,6 +241,7 @@ palette:
   lfs_pull: "Descargar archivos LFS"
   accounts: "Cuentas de hosting"
   create_pull: "Crear pull request de la rama actual"
+  create_issue: "Crear una issue…"
   fork: "Hacer fork del repositorio"
   launchpad: "Abrir o cerrar el Launchpad"
   publish: "Publicar repositorio en una cuenta"
@@ -536,6 +537,17 @@ hosting:
 
 issues:
   create_branch: "Crear rama para la issue"
+  state_closed: "Cerrada"
+  edit: "Editar"
+  close: "Cerrar issue"
+  reopen: "Reabrir"
+  updated: "Issue #%{number} actualizada"
+  created: "Issue #%{number} creada"
+  save: "Guardar"
+  create: "Crear issue"
+  edit_title: "Editar la issue"
+  create_title: "Nueva issue"
+  new: "Nueva issue"
 
 pulls:
   body: "Descripción"

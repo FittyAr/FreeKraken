@@ -359,6 +359,23 @@ pub trait Host: Send + Sync {
     fn rerun_checks(&self, _repo: &RepoRef, _number: u64) -> Result<()> {
         Err(HostError::Unsupported)
     }
+    /// Comentarios de una issue, del más antiguo al más nuevo.
+    fn issue_comments(&self, _repo: &RepoRef, _number: u64) -> Result<Vec<Comment>> {
+        Err(HostError::Unsupported)
+    }
+    /// Cambia el título, la descripción o el estado de una issue.
+    fn update_issue(&self, _repo: &RepoRef, _number: u64, _update: &IssueUpdate) -> Result<Issue> {
+        Err(HostError::Unsupported)
+    }
+}
+
+/// Cambios de una issue: solo se envían los campos con valor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueUpdate {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    /// `Some(false)` la cierra; `Some(true)` la reabre.
+    pub open: Option<bool>,
 }
 
 /// Cliente del proveedor de `account` con `token`.

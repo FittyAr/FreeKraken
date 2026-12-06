@@ -395,3 +395,89 @@ fn memory_store_keeps_tokens_per_account() {
     store.delete(&acc).unwrap();
     assert_eq!(store.get(&acc), Err(HostError::MissingToken));
 }
+
+#[test]
+fn issues_show_their_comments_and_can_be_edited_and_closed() {
+    use crate::{IssueState, IssueUpdate};
+
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/repos/org/app/issues/4/comments",
+        200,
+        r#"[{"user":{"login":"luis"},"body":"Me pasa también","created_at":"2026-01-02T03:04:05Z"}]"#,
+    );
+    server.route(
+        "PATCH",
+        "/repos/org/app/issues/4",
+        200,
+        r#"{"number":4,"title":"Nuevo título","body":"","state":"closed","user":{"login":"ana"},
+            "labels":[],"html_url":"w","updated_at":"2026-01-02T03:04:05Z"}"#,
+    );
+    let host = connect(&account(ProviderKind::GitHub, &server), "x");
+    let target = repo(ProviderKind::GitHub, "org", "app");
+    let comments = host.issue_comments(&target, 4).unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].author, "luis");
+    let closed = host
+        .update_issue(
+            &target,
+            4,
+            &IssueUpdate {
+                title: Some("Nuevo título".into()),
+                open: Some(false),
+                ..IssueUpdate::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(closed.state, IssueState::Closed);
+    let patch = server
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&patch.body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({ "state": "closed", "title": "Nuevo título" })
+    );
+
+    // GitLab cierra con `state_event` y no muestra las notas del sistema.
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/projects/g%2Fapp/issues/7/notes",
+        200,
+        r#"[{"system":true,"author":{"username":"bot"},"body":"cerró","created_at":"2026-01-02T03:04:05Z"},
+            {"system":false,"author":{"username":"ana"},"body":"hola","created_at":"2026-01-02T03:04:05Z"}]"#,
+    );
+    server.route(
+        "PUT",
+        "/projects/g%2Fapp/issues/7",
+        200,
+        r#"{"iid":7,"title":"t","description":"","state":"opened","author":{"username":"ana"},
+            "labels":[],"web_url":"w","updated_at":"2026-01-02T03:04:05Z"}"#,
+    );
+    let host = connect(&account(ProviderKind::GitLab, &server), "glpat");
+    let target = repo(ProviderKind::GitLab, "g", "app");
+    let notes = host.issue_comments(&target, 7).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "hola");
+    let reopened = host
+        .update_issue(
+            &target,
+            7,
+            &IssueUpdate {
+                open: Some(true),
+                ..IssueUpdate::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(reopened.state, IssueState::Open);
+    let put = server
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PUT")
+        .unwrap();
+    assert_eq!(put.body, r#"{"state_event":"reopen"}"#);
+}

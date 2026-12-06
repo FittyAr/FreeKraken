@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use freekraken_hosting::{
-    CheckStatus, Issue, MergeMethod, NewPullRequest, PullRequest, PullRequestDetail, Thread,
+    CheckStatus, Comment, HostError, Issue, IssueState, IssueUpdate, MergeMethod, NewIssue,
+    NewPullRequest, PullRequest, PullRequestDetail, Thread,
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, Repository};
@@ -41,6 +42,11 @@ pub(crate) struct ItemView {
     pub repo: EntityId,
     pub item: Item,
     pub detail: Remote<PullRequestDetail>,
+    /// La issue tal como la devolvió el proveedor tras editarla o cerrarla
+    /// (la lista solo trae las abiertas).
+    pub issue: Option<Issue>,
+    /// Comentarios de la issue.
+    pub comments: Remote<Vec<Comment>>,
     pub comment: Entity<TextareaState>,
     pub busy: bool,
 }
@@ -123,10 +129,16 @@ impl Workspace {
                 .auto_grow(2, 8)
                 .placeholder(t("pulls.comment_placeholder"))
         });
+        let issue = match item {
+            Item::Issue(number) => self.find_issue(number),
+            Item::Pull(_) => None,
+        };
         self.hosting.view = Some(ItemView {
             repo,
             item,
             detail: Remote::Idle,
+            issue,
+            comments: Remote::Idle,
             comment,
             busy: false,
         });
@@ -151,13 +163,10 @@ impl Workspace {
     }
 
     fn load_item(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.hosting.view else {
+        let Some(view) = &self.hosting.view else {
             return;
         };
-        let Item::Pull(number) = view.item else {
-            cx.notify();
-            return;
-        };
+        let item = view.item;
         let Some(hosting) = self.hosting.repos.get(&view.repo) else {
             return;
         };
@@ -165,22 +174,50 @@ impl Workspace {
             return;
         };
         let repo = hosting.repo.clone();
-        view.detail = Remote::Loading;
         let host = self.host_for(&account);
-        let task = cx.background_spawn(async move { host?.pull_request(&repo, number) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(view) = &mut this.hosting.view
-                    && view.item == Item::Pull(number)
-                {
-                    view.detail =
-                        result.map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let Some(view) = &mut self.hosting.view else {
+            return;
+        };
+        match item {
+            Item::Pull(number) => {
+                view.detail = Remote::Loading;
+                let task = cx.background_spawn(async move { host?.pull_request(&repo, number) });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(view) = &mut this.hosting.view
+                            && view.item == item
+                        {
+                            view.detail = result
+                                .map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Item::Issue(number) => {
+                view.comments = Remote::Loading;
+                let task = cx.background_spawn(async move { host?.issue_comments(&repo, number) });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(view) = &mut this.hosting.view
+                            && view.item == item
+                        {
+                            view.comments = match result {
+                                Ok(comments) => Remote::Ready(comments),
+                                // Proveedores sin esta API: sin comentarios.
+                                Err(HostError::Unsupported) => Remote::Ready(Vec::new()),
+                                Err(err) => Remote::Failed(err.to_string()),
+                            };
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
         cx.notify();
     }
 
@@ -661,7 +698,7 @@ impl Workspace {
                 Some(self.render_pull(number, pr.as_ref(), view, cx))
             }
             Item::Issue(number) => {
-                let issue = self.find_issue(number)?;
+                let issue = view.issue.clone().or_else(|| self.find_issue(number))?;
                 Some(self.render_issue(&issue, view, cx))
             }
         }
@@ -873,27 +910,84 @@ impl Workspace {
         );
     }
 
+    #[allow(clippy::too_many_lines, reason = "vista declarativa")]
     fn render_issue(&self, issue: &Issue, view: &ItemView, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let number = issue.number;
         let url = issue.web_url.clone();
+        let open = issue.state == IssueState::Open;
+        let busy = view.busy;
         let mut body = v_flex()
             .p_3()
             .gap_3()
             .child(item_header(format!("#{number}"), issue.title.clone(), cx))
             .child(muted(issue.author.clone(), cx));
+        if !open {
+            body = body.child(
+                h_flex().child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.danger)
+                        .text_color(theme.danger)
+                        .text_xs()
+                        .child(t("issues.state_closed")),
+                ),
+            );
+        }
         if !issue.labels.is_empty() {
             body = body.child(tags(&issue.labels, cx));
         }
+        let edit_issue = issue.clone();
         body = body.child(
             h_flex()
                 .gap_1()
+                .flex_wrap()
+                .when(open, |this| {
+                    this.child(
+                        Button::new("issue-branch")
+                            .small()
+                            .icon(Icon::new(IconName::GitBranch))
+                            .label(t("issues.create_branch"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.branch_from_issue(number, window, cx);
+                            })),
+                    )
+                })
                 .child(
-                    Button::new("issue-branch")
+                    Button::new("issue-edit")
                         .small()
-                        .icon(Icon::new(IconName::GitBranch))
-                        .label(t("issues.create_branch"))
+                        .ghost()
+                        .icon(Icon::new(IconName::Pencil))
+                        .label(t("issues.edit"))
+                        .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.branch_from_issue(number, window, cx);
+                            this.open_issue_form(Some(&edit_issue), None, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("issue-state")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(if open {
+                            IconName::CircleCheck
+                        } else {
+                            IconName::RotateCcw
+                        }))
+                        .label(if open {
+                            t("issues.close")
+                        } else {
+                            t("issues.reopen")
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let update = IssueUpdate {
+                                open: Some(!open),
+                                ..IssueUpdate::default()
+                            };
+                            this.update_issue(number, update, window, cx);
                         })),
                 )
                 .child(
@@ -908,7 +1002,219 @@ impl Workspace {
         if !issue.body.trim().is_empty() {
             body = body.child(text_block(&issue.body, cx));
         }
+        match &view.comments {
+            Remote::Loading | Remote::Idle => body = body.child(muted(t("right.loading"), cx)),
+            Remote::Failed(err) => body = body.child(muted(err.clone(), cx)),
+            Remote::Ready(comments) => {
+                body = body.child(section_title(
+                    &t_with("pulls.comments", &[("count", &comments.len().to_string())]),
+                    cx,
+                ));
+                body = body.children(comments.iter().map(|c| comment_block(c, cx)));
+            }
+        }
         body.child(self.comment_box(view, cx)).into_any_element()
+    }
+
+    /// Edita o cierra una issue en el proveedor y muestra el resultado.
+    fn update_issue(
+        &mut self,
+        number: u64,
+        update: IssueUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &mut self.hosting.view else {
+            return;
+        };
+        let Some(hosting) = self.hosting.repos.get(&view.repo) else {
+            return;
+        };
+        let Some(account) = hosting.account.clone() else {
+            return;
+        };
+        let repo = hosting.repo.clone();
+        view.busy = true;
+        let host = self.host_for(&account);
+        let task = cx.background_spawn(async move { host?.update_issue(&repo, number, &update) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(view) = &mut this.hosting.view {
+                    view.busy = false;
+                }
+                match result {
+                    Ok(issue) => {
+                        tracing::info!(
+                            target: ACTIVITY_TARGET,
+                            "{}",
+                            t_with("issues.updated", &[("number", &number.to_string())])
+                        );
+                        if let Some(view) = &mut this.hosting.view
+                            && view.item == Item::Issue(number)
+                        {
+                            view.issue = Some(issue);
+                        }
+                        if let Some(tab) = this.active_tab() {
+                            let repo = tab.repo.clone();
+                            this.sync_hosting(&repo, true, cx);
+                        }
+                    }
+                    Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Formulario para crear una issue o editar `editing`. `prefill`
+    /// devuelve lo escrito si el proveedor rechazó el envío.
+    pub(crate) fn open_issue_form(
+        &mut self,
+        editing: Option<&Issue>,
+        prefill: Option<&NewIssue>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.clone();
+        let Some(hosting) = self.active_hosting() else {
+            return;
+        };
+        if hosting.account.is_none() {
+            self.open_accounts(window, cx);
+            return;
+        }
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let initial = prefill.cloned().unwrap_or_else(|| NewIssue {
+            title: editing.map_or_default(|i| i.title.clone()),
+            body: editing.map_or_default(|i| i.body.clone()),
+            labels: editing.map_or_default(|i| i.labels.clone()),
+        });
+        let number = editing.map(|i| i.number);
+        let form = cx.new(|cx| IssueForm::new(&initial, number.is_none(), window, cx));
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let submit = {
+                let (this, form, repo) = (this.clone(), form.clone(), repo.clone());
+                Button::new("issue-submit")
+                    .primary()
+                    .label(if number.is_some() {
+                        t("issues.save")
+                    } else {
+                        t("issues.create")
+                    })
+                    .on_click(move |_, window, cx| {
+                        let new = form.read(cx).build(cx);
+                        if new.title.trim().is_empty() {
+                            return;
+                        }
+                        let _ = this.update(cx, |this, cx| {
+                            this.submit_issue(&repo, number, new, window, cx);
+                        });
+                        window.close_dialog(cx);
+                    })
+            };
+            dialog
+                .title(if number.is_some() {
+                    t("issues.edit_title")
+                } else {
+                    t("issues.create_title")
+                })
+                .w(px(600.))
+                .child(form.clone())
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("issue-cancel")
+                                .label(t("wip.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(submit),
+                )
+        });
+    }
+
+    /// Crea la issue (o guarda la edición de `number`) y la abre.
+    fn submit_issue(
+        &mut self,
+        repo: &Entity<Repository>,
+        number: Option<u64>,
+        new: NewIssue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hosting) = self.hosting.repos.get(&repo.entity_id()) else {
+            return;
+        };
+        let Some(account) = hosting.account.clone() else {
+            return;
+        };
+        let target = hosting.repo.clone();
+        let host = self.host_for(&account);
+        let attempt = new.clone();
+        let task = cx.background_spawn(async move {
+            let host = host?;
+            match number {
+                Some(number) => host.update_issue(
+                    &target,
+                    number,
+                    &IssueUpdate {
+                        title: Some(new.title),
+                        body: Some(new.body),
+                        open: None,
+                    },
+                ),
+                None => host.create_issue(&target, &new),
+            }
+        });
+        let repo = repo.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(issue) => {
+                    let key = if number.is_some() {
+                        "issues.updated"
+                    } else {
+                        "issues.created"
+                    };
+                    tracing::info!(
+                        target: ACTIVITY_TARGET,
+                        "{}",
+                        t_with(key, &[("number", &issue.number.to_string())])
+                    );
+                    this.sync_hosting(&repo, true, cx);
+                    if this.active_tab().is_some_and(|tab| tab.repo == repo) {
+                        let number = issue.number;
+                        this.open_issue(number, window, cx);
+                        if let Some(view) = &mut this.hosting.view {
+                            view.issue = Some(issue);
+                        }
+                    }
+                }
+                Err(err) => {
+                    crate::view::notify_error(window, err.to_string(), cx);
+                    if this.active_tab().is_some_and(|tab| tab.repo == repo) {
+                        let editing = number.and_then(|n| {
+                            this.hosting
+                                .view
+                                .as_ref()
+                                .and_then(|v| v.issue.clone())
+                                .filter(|i| i.number == n)
+                        });
+                        this.open_issue_form(editing.as_ref(), Some(&attempt), window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     #[allow(clippy::unused_self, reason = "parte de la vista")]
@@ -1203,6 +1509,75 @@ fn strip_remote<'a>(branch: &'a str, remote: &str) -> &'a str {
         .and_then(|rest| rest.strip_prefix('/'))
         .filter(|rest| !rest.is_empty())
         .unwrap_or(branch)
+}
+
+/// Campos del formulario de una issue.
+pub(crate) struct IssueForm {
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+    labels: Entity<InputState>,
+    /// Las etiquetas solo se eligen al crearla.
+    with_labels: bool,
+}
+
+impl IssueForm {
+    fn new(
+        initial: &NewIssue,
+        with_labels: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input =
+            |placeholder: &str, value: String, window: &mut Window, cx: &mut Context<Self>| {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder(t(placeholder)));
+                state.update(cx, |input, cx| input.set_value(value, window, cx));
+                state
+            };
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(6, 16)
+                .placeholder(t("pulls.body"))
+        });
+        let text = initial.body.clone();
+        body.update(cx, |input, cx| input.set_value(text, window, cx));
+        let title = input("pulls.title", initial.title.clone(), window, cx);
+        let handle = gpui::Focusable::focus_handle(title.read(cx), cx);
+        window.focus(&handle, cx);
+        Self {
+            title,
+            body,
+            labels: input("pulls.labels", initial.labels.join(", "), window, cx),
+            with_labels,
+        }
+    }
+
+    fn build(&self, cx: &App) -> NewIssue {
+        NewIssue {
+            title: self.title.read(cx).value().trim().to_owned(),
+            body: self.body.read(cx).value().trim().to_owned(),
+            labels: self
+                .labels
+                .read(cx)
+                .value()
+                .split(',')
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
+
+impl Render for IssueForm {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_2()
+            .child(Input::new(&self.title))
+            .child(Textarea::new(&self.body))
+            .when(self.with_labels, |this| {
+                this.child(Input::new(&self.labels))
+            })
+    }
 }
 
 #[cfg(test)]

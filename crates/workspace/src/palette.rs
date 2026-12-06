@@ -266,6 +266,11 @@ impl Workspace {
                     Box::new(crate::actions::CreatePullRequest),
                 ),
                 action(
+                    "palette.create_issue",
+                    IconName::CircleAlert,
+                    Box::new(crate::actions::CreateIssue),
+                ),
+                action(
                     "palette.publish",
                     IconName::Cloud,
                     Box::new(crate::actions::PublishRepository),

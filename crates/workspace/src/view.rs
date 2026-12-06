@@ -1202,6 +1202,11 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &crate::actions::CreateIssue, window, cx| {
+                    this.open_issue_form(None, None, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::actions::PublishRepository, window, cx| {
                     this.open_publish(window, cx);
                 }),

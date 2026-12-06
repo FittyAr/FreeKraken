@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::IssueUpdate;
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
@@ -100,6 +101,21 @@ pub(crate) fn issue_of(v: &Value) -> Issue {
         web_url: v.string("/html_url"),
         updated: timestamp(v.str_at("/updated_at")),
     }
+}
+
+/// Cuerpo de `PATCH issues/N` (GitHub y Gitea).
+pub(crate) fn issue_patch(update: &IssueUpdate) -> Value {
+    let mut body = serde_json::Map::new();
+    if let Some(title) = &update.title {
+        body.insert("title".into(), title.clone().into());
+    }
+    if let Some(text) = &update.body {
+        body.insert("body".into(), text.clone().into());
+    }
+    if let Some(open) = update.open {
+        body.insert("state".into(), if open { "open" } else { "closed" }.into());
+    }
+    Value::Object(body)
 }
 
 pub(crate) fn comment_of(v: &Value) -> Comment {
@@ -279,6 +295,28 @@ impl Host for GitHub {
             &json!({ "body": body }),
         )?;
         Ok(())
+    }
+
+    fn issue_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("issues/{number}/comments")),
+                &[("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .map(comment_of)
+            .collect())
+    }
+
+    fn update_issue(&self, repo: &RepoRef, number: u64, update: &IssueUpdate) -> Result<Issue> {
+        let v = self.http.send(
+            "PATCH",
+            &Self::repo_path(repo, &format!("issues/{number}")),
+            &issue_patch(update),
+        )?;
+        Ok(issue_of(&v))
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
