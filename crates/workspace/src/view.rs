@@ -114,6 +114,24 @@ impl Workspace {
                     cx.notify();
                 }
             }),
+            // Si lo enfocado desaparece (un diálogo cerrado, un panel que se
+            // oculta), el foco vuelve al workspace: sin él, los atajos salen
+            // de la raíz de la ventana y no llegan a ningún manejador. Se
+            // espera a que el diálogo termine de cerrarse, porque él mismo
+            // devuelve el foco a lo que lo tenía antes.
+            cx.on_focus_lost(window, |_, window, cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(400))
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if window.focused(cx).is_none() {
+                            window.focus(&this.focus_handle, cx);
+                        }
+                    });
+                })
+                .detach();
+            }),
             // Al volver a la ventana se refresca el status (PLAN §4.3).
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active()
@@ -575,6 +593,7 @@ impl Workspace {
         let dirty = active
             .and_then(|r| r.snapshot())
             .is_some_and(|s| !s.working.is_clean());
+        let focus = self.focus_handle.clone();
         let tool = |id: &'static str,
                     icon: IconName,
                     label: &str,
@@ -582,13 +601,17 @@ impl Workspace {
                     enabled: bool,
                     action: Box<dyn gpui::Action>| {
             Button::new(id)
+                .debug_selector(move || format!("toolbar-{id}"))
                 .ghost()
                 .small()
                 .icon(Icon::new(icon))
                 .label(t(label))
                 .disabled(!enabled)
                 .when_some(tooltip, Button::tooltip)
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+                .on_click({
+                    let focus = focus.clone();
+                    move |_, window, cx| dispatch_from(&focus, action.as_ref(), window, cx)
+                })
         };
         let undo_tip = undo.as_ref().map(|l| t_with("ops.undo", &[("name", l)]));
         let redo_tip = redo.as_ref().map(|l| t_with("ops.redo", &[("name", l)]));
@@ -1081,6 +1104,24 @@ pub(crate) fn notify_error(window: &mut Window, message: String, cx: &mut App) {
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// Despacha `action` desde lo enfocado si está dentro del workspace y, si
+/// no, desde el propio workspace. Tras cerrar un diálogo la ventana puede
+/// quedar sin foco: la acción saldría de la raíz y no llegaría a ningún
+/// manejador, y el botón parecería no responder.
+fn dispatch_from(
+    focus: &FocusHandle,
+    action: &dyn gpui::Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if focus.contains_focused(window, cx) {
+        window.dispatch_action(action.boxed_clone(), cx);
+    } else {
+        window.focus(focus, cx);
+        focus.dispatch_action(action, window, cx);
     }
 }
 

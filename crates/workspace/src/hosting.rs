@@ -58,6 +58,9 @@ pub(crate) struct RepoHosting {
     pub prs: Remote<Vec<PullRequest>>,
     pub issues: Remote<Vec<Issue>>,
     pub loaded_at: Option<Instant>,
+    /// Hay una recarga en curso. Mientras tanto se siguen mostrando (y
+    /// usando) las listas anteriores.
+    pub refreshing: bool,
 }
 
 /// Estado de las integraciones en la ventana.
@@ -185,6 +188,7 @@ impl Workspace {
             prs: Remote::Idle,
             issues: Remote::Idle,
             loaded_at: None,
+            refreshing: false,
         });
         let changed = entry.repo != repo_ref || entry.account != account;
         entry.repo = repo_ref.clone();
@@ -193,7 +197,7 @@ impl Workspace {
         let stale = entry
             .loaded_at
             .is_none_or(|at| !refresh.is_zero() && at.elapsed() >= refresh);
-        let loading = matches!(entry.prs, Remote::Loading);
+        let loading = entry.refreshing;
         let Some(account) = account else {
             entry.prs = Remote::Idle;
             entry.issues = Remote::Idle;
@@ -202,8 +206,15 @@ impl Workspace {
         if loading || !(force || changed || stale) {
             return;
         }
-        entry.prs = Remote::Loading;
-        entry.issues = Remote::Loading;
+        // Las listas ya cargadas se conservan durante la recarga: así los
+        // botones del PR o la issue abiertos siguen encontrándolos.
+        if changed || entry.prs.ready().is_none() {
+            entry.prs = Remote::Loading;
+        }
+        if changed || entry.issues.ready().is_none() {
+            entry.issues = Remote::Loading;
+        }
+        entry.refreshing = true;
         entry.loaded_at = Some(Instant::now());
         let host = self.host_for(&account);
         let task = cx.background_spawn(async move {
@@ -221,6 +232,7 @@ impl Workspace {
                 let Some(entry) = this.hosting.repos.get_mut(&id) else {
                     return;
                 };
+                entry.refreshing = false;
                 match result {
                     Ok((prs, issues)) => {
                         entry.prs =

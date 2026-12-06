@@ -9,7 +9,7 @@ use freekraken_workspace::actions::{
     ToggleActivityLog, ToggleLeftPanel, ToggleRightPanel, ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
 use freekraken_workspace::{Services, Workspace};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, Window};
 
 struct Harness<'a> {
     workspace: Entity<Workspace>,
@@ -1067,4 +1067,33 @@ fn the_wip_panel_copes_with_many_untracked_files(cx: &mut TestAppContext) {
         "cinco frames tardaron {:?}",
         started.elapsed()
     );
+}
+
+/// Tras cerrar un diálogo la ventana puede quedar sin foco. Los botones de
+/// la barra tienen que seguir respondiendo al primer clic.
+#[gpui::test]
+fn toolbar_buttons_work_when_nothing_has_focus(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Crea a");
+    repo.write("a.txt", "dos\n");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    h.cx.update(Window::blur);
+    h.cx.run_until_parked();
+    let bounds = h.cx.debug_bounds("toolbar-stash").unwrap();
+    h.cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["stash", "list", "--format=%gd"]), "stash@{0}");
+
+    // Y el foco vuelve al workspace para que funcionen los atajos.
+    h.cx.update(Window::blur);
+    h.cx.run_until_parked();
+    h.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    h.cx.run_until_parked();
+    assert!(h.cx.update(|window, cx| window.focused(cx).is_some()));
 }

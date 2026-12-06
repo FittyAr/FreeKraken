@@ -105,21 +105,31 @@ fn split_list(text: &str) -> Vec<String> {
 }
 
 impl Workspace {
+    /// El PR `number` de la lista o, si no está, el del panel derecho.
     fn find_pull(&self, number: u64) -> Option<PullRequest> {
-        self.active_hosting()?
-            .prs
-            .ready()?
-            .iter()
-            .find(|p| p.number == number)
+        self.active_hosting()
+            .and_then(|h| h.prs.ready())
+            .and_then(|prs| prs.iter().find(|p| p.number == number))
+            .or_else(|| match self.hosting.view.as_ref().map(|v| &v.detail) {
+                Some(Remote::Ready(detail)) if detail.pr.number == number => Some(&detail.pr),
+                _ => None,
+            })
             .cloned()
     }
 
+    /// La issue `number` de la lista o, si no está (cerrada o la lista se
+    /// está cargando), la del panel derecho.
     fn find_issue(&self, number: u64) -> Option<Issue> {
-        self.active_hosting()?
-            .issues
-            .ready()?
-            .iter()
-            .find(|i| i.number == number)
+        self.active_hosting()
+            .and_then(|h| h.issues.ready())
+            .and_then(|issues| issues.iter().find(|i| i.number == number))
+            .or_else(|| {
+                self.hosting
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.issue.as_ref())
+                    .filter(|i| i.number == number)
+            })
             .cloned()
     }
 
