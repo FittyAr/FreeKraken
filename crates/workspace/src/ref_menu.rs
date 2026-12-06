@@ -376,7 +376,7 @@ impl Workspace {
                                 t("ops.new_branch_placeholder"),
                                 old.clone(),
                                 Rc::new(move |this, new, _, cx| {
-                                    let new = new.trim().to_owned();
+                                    let new = freekraken_git::sanitize_branch_name(&new);
                                     if !new.is_empty() && new != old {
                                         this.run_operation(
                                             Operation::RenameBranch {
@@ -403,15 +403,54 @@ impl Workspace {
                     )));
                 }
                 if !current {
-                    entries.push(Some((
-                        t_with("menu.delete_branch", &[("name", name)]),
+                    // Si sus commits no están en la rama actual, Git no la
+                    // borra sin forzar: se avisa antes de que se pierdan.
+                    let merged = refs.as_ref().is_some_and(|s| {
+                        s.refs
+                            .branches
+                            .iter()
+                            .find(|b| b.name == *name)
+                            .and_then(|b| s.head_contains(b.target))
+                            == Some(true)
+                    });
+                    let action = if merged {
                         confirmed(
                             Operation::DeleteBranch {
                                 name: name.clone(),
                                 force: false,
                             },
                             t("menu.delete_title"),
-                        ),
+                        )
+                    } else {
+                        let n = name.clone();
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  window: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                let n = n.clone();
+                                this.confirm(
+                                    t("menu.delete_title"),
+                                    t_with("menu.delete_unmerged", &[("name", &n)]),
+                                    t("menu.delete_anyway"),
+                                    true,
+                                    Rc::new(move |this, _, cx| {
+                                        this.run_operation(
+                                            Operation::DeleteBranch {
+                                                name: n.clone(),
+                                                force: true,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )
+                    };
+                    entries.push(Some((
+                        t_with("menu.delete_branch", &[("name", name)]),
+                        action,
                     )));
                 }
                 entries.push(None);
@@ -483,6 +522,21 @@ impl Workspace {
             }
             RefMenu::Stash(index) => {
                 let index = *index;
+                let current_message = refs
+                    .as_ref()
+                    .and_then(|s| s.refs.stashes.iter().find(|st| st.index == index))
+                    .map_or_default(|st| {
+                        // Git guarda «On rama: mensaje»; se edita el mensaje.
+                        let message = st.message.as_str();
+                        match message.split_once(": ") {
+                            Some((prefix, rest))
+                                if prefix.starts_with("On ") || prefix.starts_with("WIP on ") =>
+                            {
+                                rest.to_owned()
+                            }
+                            _ => message.to_owned(),
+                        }
+                    });
                 entries.push(Some((
                     t("menu.stash_apply"),
                     op(Operation::StashApply(index)),
@@ -494,13 +548,14 @@ impl Workspace {
                         move |this: &mut Workspace,
                               window: &mut Window,
                               cx: &mut Context<Workspace>| {
+                            let current = current_message.clone();
                             this.prompt_text(
                                 t("menu.stash_rename_title"),
                                 t("menu.stash_message"),
-                                String::new(),
+                                current_message.clone(),
                                 Rc::new(move |this, message, _, cx| {
                                     let message = message.trim().to_owned();
-                                    if !message.is_empty() {
+                                    if !message.is_empty() && message != current {
                                         this.run_operation(
                                             Operation::StashRename { index, message },
                                             cx,

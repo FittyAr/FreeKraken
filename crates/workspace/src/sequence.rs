@@ -222,16 +222,36 @@ impl Workspace {
         let rebase = |onto: String| -> MenuAction {
             Rc::new(move |this, window, cx| this.rebase_current_onto(onto.clone(), window, cx))
         };
+        let refs = &snapshot.refs;
         let target = match menu {
             RefMenu::Local {
                 name,
                 current: false,
                 ..
-            }
-            | RefMenu::Tag(name) => Some(name.clone()),
-            RefMenu::Remote { remote, name } => Some(format!("{remote}/{name}")),
+            } => Some((
+                name.clone(),
+                refs.branches
+                    .iter()
+                    .find(|b| b.name == *name)
+                    .map(|b| b.target),
+            )),
+            RefMenu::Tag(name) => Some((
+                name.clone(),
+                refs.tags.iter().find(|t| t.name == *name).map(|t| t.target),
+            )),
+            RefMenu::Remote { remote, name } => Some((
+                format!("{remote}/{name}"),
+                refs.remote_branches
+                    .iter()
+                    .find(|b| b.remote == *remote && b.name == *name)
+                    .map(|b| b.target),
+            )),
             _ => None,
         };
+        // Lo que ya está en la rama actual no se fusiona, ni se aplica, ni
+        // sirve de base para un rebase: no haría nada.
+        let in_current =
+            |oid: Option<Oid>| oid.and_then(|oid| snapshot.head_contains(oid)) == Some(true);
         let mut entries = Vec::new();
         if busy {
             return entries;
@@ -256,7 +276,9 @@ impl Workspace {
                 rebase(default),
             )));
         }
-        if let Some(target) = target {
+        if let Some((target, tip)) = target
+            && !in_current(tip)
+        {
             let names = [("name", target.as_str()), ("current", current.as_str())];
             entries.push(None);
             entries.push(Some((
@@ -272,9 +294,10 @@ impl Workspace {
         if let RefMenu::Commit(oid) = menu {
             let oid = *oid;
             let is_head = head == Some(oid);
+            let contained = snapshot.head_contains(oid);
             let names = [("current", current.as_str())];
             entries.push(None);
-            if !is_head {
+            if contained != Some(true) {
                 entries.push(Some((
                     t_with(
                         "menu.merge_into",
@@ -315,7 +338,8 @@ impl Workspace {
                     },
                 ),
             )));
-            if !is_head {
+            // El rebase interactivo reescribe desde un antecesor de HEAD.
+            if !is_head && contained != Some(false) {
                 entries.push(Some((
                     t_with("menu.interactive_rebase", &names),
                     Rc::new(
@@ -326,6 +350,8 @@ impl Workspace {
                         },
                     ),
                 )));
+            }
+            if !is_head {
                 for (key, mode) in [
                     ("menu.reset_soft", ResetMode::Soft),
                     ("menu.reset_mixed", ResetMode::Mixed),

@@ -209,13 +209,13 @@ impl Workspace {
 
     /// Crea la rama `name` en `start` y cambia a ella.
     pub fn create_branch(&mut self, name: &str, start: &str, cx: &mut Context<Self>) {
-        let name = name.trim();
+        let name = freekraken_git::sanitize_branch_name(name);
         if name.is_empty() {
             return;
         }
         self.run_operation(
             Operation::CreateBranch {
-                name: name.to_owned(),
+                name,
                 start: start.to_owned(),
                 checkout: true,
             },

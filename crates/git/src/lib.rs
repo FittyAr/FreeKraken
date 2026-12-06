@@ -19,7 +19,7 @@ pub use oid::{Oid, ParseOidError};
 pub use progress_state::{InProgress, InProgressKind};
 pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
-    Worktree,
+    Worktree, sanitize_branch_name,
 };
 pub use worktree::{
     LineSide, WipFile, WipSide, WorkingStatus, change_blocks, changes_between, partial_patch,
@@ -214,6 +214,23 @@ pub fn split_message(message: &str) -> (&str, &str) {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn branch_names_are_sanitized() {
+        assert_eq!(
+            sanitize_branch_name("  arreglar el login "),
+            "arreglar-el-login"
+        );
+        assert_eq!(
+            sanitize_branch_name("feature//nueva  cosa"),
+            "feature/nueva-cosa"
+        );
+        assert_eq!(sanitize_branch_name("a..b~1^2:c?*[d\\"), "a.b12cd");
+        assert_eq!(sanitize_branch_name("-/.oculta/x."), "oculta/x");
+        assert_eq!(sanitize_branch_name("rama.lock"), "rama");
+        assert_eq!(sanitize_branch_name("v@{1}"), "v@1}");
+        assert_eq!(sanitize_branch_name("ñandú/acción"), "ñandú/acción");
+    }
 
     #[test]
     fn parses_co_authors() {

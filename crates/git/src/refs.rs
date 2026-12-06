@@ -217,6 +217,42 @@ impl RefsSnapshot {
     }
 }
 
+/// Arregla lo que Git no acepta en un nombre de rama y que alguien escribe
+/// sin querer: los espacios pasan a guiones, se quitan los caracteres
+/// prohibidos (`~ ^ : ? * [ \` y de control), las barras y puntos repetidos
+/// o en los extremos y el `.lock` final. Lo que siga siendo inválido lo
+/// rechaza Git al crear la rama.
+pub fn sanitize_branch_name(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.trim().chars() {
+        let c = if c.is_whitespace() { '-' } else { c };
+        if c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\') {
+            continue;
+        }
+        // Sin «..», «//», «--» seguidos ni «@{».
+        let repeated = matches!(c, '.' | '/' | '-') && out.ends_with(c);
+        if repeated || (c == '{' && out.ends_with('@')) {
+            continue;
+        }
+        // Ningún componente empieza por punto.
+        if c == '.' && (out.is_empty() || out.ends_with('/')) {
+            continue;
+        }
+        out.push(c);
+    }
+    loop {
+        let trimmed = out
+            .trim_start_matches(['-', '/'])
+            .trim_end_matches(['/', '.'])
+            .trim_end_matches(".lock");
+        if trimmed.len() == out.len() {
+            break;
+        }
+        out = trimmed.to_owned();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

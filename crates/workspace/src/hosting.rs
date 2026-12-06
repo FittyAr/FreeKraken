@@ -765,6 +765,8 @@ pub(crate) struct AccountsForm {
     client_ids: (Option<String>, Option<String>),
     /// Sondeo del inicio de sesión en el navegador.
     device: Option<gpui::Task<()>>,
+    /// Redibuja la lista de cuentas al añadir o quitar una.
+    _accounts_changed: Option<gpui::Subscription>,
 }
 
 impl AccountsForm {
@@ -787,6 +789,9 @@ impl AccountsForm {
             let org = repo.owner.split('/').next().unwrap_or_default().to_owned();
             user.update(cx, |input, cx| input.set_value(org, window, cx));
         }
+        let accounts_changed = workspace
+            .upgrade()
+            .map(|ws| cx.observe(&ws, |_, _, cx| cx.notify()));
         Self {
             workspace,
             kind,
@@ -798,6 +803,7 @@ impl AccountsForm {
             busy: false,
             client_ids: (github, gitlab),
             device: None,
+            _accounts_changed: accounts_changed,
         }
     }
 
@@ -851,9 +857,21 @@ impl AccountsForm {
                         {
                             account.username = user.login;
                         }
-                        this.status = None;
-                        this.token
-                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        this.status = Some(t_with(
+                            "accounts.added",
+                            &[
+                                ("provider", account.kind.name()),
+                                ("user", &account.username),
+                            ],
+                        ));
+                        // El formulario queda listo para otra cuenta.
+                        let kind = this.kind;
+                        this.host.update(cx, |input, cx| {
+                            input.set_value(kind.default_host(), window, cx);
+                        });
+                        for input in [&this.token, &this.user, &this.api_base] {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
                         let _ = this.workspace.update(cx, |ws, cx| {
                             ws.add_account(&account, &token, window, cx);
                         });
@@ -987,9 +1005,27 @@ impl Render for AccountsForm {
                                     .xsmall()
                                     .icon(Icon::new(IconName::Trash))
                                     .hint(t("accounts.remove"))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = workspace
-                                            .update(cx, |ws, cx| ws.remove_account(id, cx));
+                                    .on_click({
+                                        let body = t_with(
+                                            "accounts.remove_body",
+                                            &[("user", &account.username), ("host", &account.host)],
+                                        );
+                                        move |_, window, cx| {
+                                            let body = body.clone();
+                                            let _ = workspace.update(cx, |ws, cx| {
+                                                ws.confirm(
+                                                    t("accounts.remove_title"),
+                                                    body,
+                                                    t("accounts.remove_ok"),
+                                                    true,
+                                                    std::rc::Rc::new(move |ws, _, cx| {
+                                                        ws.remove_account(id, cx);
+                                                    }),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }
                                     }),
                             )
                     })),
@@ -1012,6 +1048,10 @@ impl Render for AccountsForm {
                             .small()
                             .label(kind.name())
                             .selected(self.kind == kind)
+                            .when(
+                                self.kind == kind,
+                                gpui::component::button::ButtonVariants::primary,
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_kind(kind, window, cx);
                             }))

@@ -112,6 +112,37 @@ impl RepoSnapshot {
         self.owner_labels.get(owner as usize)
     }
 
+    /// Si `oid` ya está en la rama actual (es HEAD o uno de sus
+    /// antecesores), mirando solo los commits cargados. `None` si no se
+    /// puede saber: HEAD no está cargado o el camino sale de lo cargado.
+    pub fn head_contains(&self, oid: Oid) -> Option<bool> {
+        let head = self.refs.head.oid()?;
+        let parents: HashMap<Oid, &[Oid]> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                GraphItem::Commit(c) => Some((c.oid, c.parents.as_slice())),
+                _ => None,
+            })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![head];
+        let mut complete = true;
+        while let Some(current) = pending.pop() {
+            if current == oid {
+                return Some(true);
+            }
+            if !seen.insert(current) {
+                continue;
+            }
+            match parents.get(&current) {
+                Some(list) => pending.extend_from_slice(list),
+                None => complete = false,
+            }
+        }
+        complete.then_some(false)
+    }
+
     /// Carriles máximos entre las filas cargadas.
     pub fn max_width(&self) -> u16 {
         self.rows.iter().map(|r| r.width).max().unwrap_or(0)

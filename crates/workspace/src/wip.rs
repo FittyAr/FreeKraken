@@ -251,7 +251,25 @@ impl Workspace {
             return;
         }
         let this = cx.entity().downgrade();
-        let description = op.label();
+        let mut description = op.label();
+        // Al descartar se nombran los archivos (los primeros, si son muchos).
+        if let Operation::Discard { tracked, untracked } = &op {
+            const SHOWN: usize = 8;
+            let paths: Vec<_> = tracked.iter().chain(untracked).collect();
+            description.push_str(":\n");
+            for path in paths.iter().take(SHOWN) {
+                description.push('\n');
+                description.push_str(&path.display().to_string());
+            }
+            if paths.len() > SHOWN {
+                description.push('\n');
+                description.push_str(&freekraken_i18n::t_count(
+                    "wip.and_more",
+                    paths.len() - SHOWN,
+                    &[],
+                ));
+            }
+        }
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             let op = op.clone();

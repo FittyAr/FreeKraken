@@ -281,3 +281,22 @@ fn an_empty_cherry_pick_is_a_failure_that_can_be_skipped(cx: &mut TestAppContext
     });
     assert_eq!(repo.head(), before);
 }
+
+/// La rama actual contiene sus antecesores, no los de otras ramas.
+#[gpui::test]
+fn head_contains_its_ancestors_only(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let base = repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    let main = repo.commit("a.txt", "main\n", "Main");
+    repo.checkout("tema");
+    let tema = repo.commit("b.txt", "tema\n", "Tema");
+    repo.checkout("main");
+    let entity = open(cx, &repo);
+    entity.read_with(cx, |r, _| {
+        let snapshot = r.snapshot().unwrap();
+        assert_eq!(snapshot.head_contains(main.parse().unwrap()), Some(true));
+        assert_eq!(snapshot.head_contains(base.parse().unwrap()), Some(true));
+        assert_eq!(snapshot.head_contains(tema.parse().unwrap()), Some(false));
+    });
+}
