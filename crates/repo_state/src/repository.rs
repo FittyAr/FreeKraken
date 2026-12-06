@@ -91,6 +91,9 @@ pub struct Repository {
     cancel: Arc<AtomicBool>,
     load_task: Option<Task<()>>,
     status_task: Option<Task<()>>,
+    /// Llegaron cambios mientras se calculaba el status: hay que repetirlo
+    /// al terminar.
+    status_again: bool,
     selected: Option<NodeId>,
     detail: DetailState,
     /// Firma del último commit cuyo detalle se cargó.
@@ -148,6 +151,7 @@ impl Repository {
             cancel: Arc::new(AtomicBool::new(false)),
             load_task: None,
             status_task: None,
+            status_again: false,
             selected: None,
             detail: DetailState::None,
             signature: None,
@@ -370,6 +374,7 @@ impl Repository {
                         this.snapshot = Some(Arc::new(snapshot));
                         this.state = LoadState::Ready;
                         this.status_task = None;
+                        this.status_again = false;
                     }
                     Err(GitError::Cancelled) => return,
                     Err(err) => {
@@ -388,12 +393,24 @@ impl Repository {
         if self.snapshot.is_none() || self.load_task_running() {
             return;
         }
+        // En árboles enormes que cambian sin parar (una carpeta personal),
+        // empezar de nuevo con cada cambio no dejaría terminar nunca: se
+        // espera al status en curso y luego se repite una sola vez.
+        if self.status_task.is_some() {
+            self.status_again = true;
+            return;
+        }
         let reader = self.reader.clone();
         let cancel = self.cancel.clone();
         let task = cx.background_spawn(async move { reader.working_status(&cancel) });
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(working) = task.await else { return };
+            let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.status_task = None;
+                if std::mem::take(&mut this.status_again) {
+                    this.refresh_status(cx);
+                }
+                let Ok(working) = result else { return };
                 let Some(current) = this.snapshot.as_ref() else {
                     return;
                 };

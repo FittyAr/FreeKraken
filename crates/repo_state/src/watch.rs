@@ -1,6 +1,7 @@
 //! Vigilancia de cambios en el repo (docs/PLAN.md §4.3).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use notify_debouncer_full::notify::RecursiveMode;
@@ -37,8 +38,12 @@ pub fn classify(path: &Path, git_dir: &Path, common_dir: &Path) -> Option<Change
 
 /// Vigila la carpeta `.git` y el árbol de trabajo. Al soltarlo deja de vigilar.
 pub struct RepoWatcher {
-    _debouncer: Debouncer<notify_debouncer_full::notify::RecommendedWatcher, RecommendedCache>,
+    _debouncer: Arc<Mutex<FileDebouncer>>,
+    /// Hilo que registra el árbol de trabajo.
+    watching: Option<std::thread::JoinHandle<()>>,
 }
+
+type FileDebouncer = Debouncer<notify_debouncer_full::notify::RecommendedWatcher, RecommendedCache>;
 
 impl std::fmt::Debug for RepoWatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -71,16 +76,39 @@ impl RepoWatcher {
         if common_dir != git_dir {
             debouncer.watch(common_dir, RecursiveMode::Recursive)?;
         }
-        if let Some(workdir) = workdir
-            && let Err(err) = debouncer.watch(workdir, RecursiveMode::Recursive)
-        {
-            // Árboles enormes pueden agotar los watches del SO: seguimos
-            // vigilando `.git` y refrescamos el status al recuperar el foco.
-            tracing::warn!(%err, "no se pudo vigilar el árbol de trabajo");
+        let debouncer = Arc::new(Mutex::new(debouncer));
+        let mut watching = None;
+        if let Some(workdir) = workdir {
+            // Vigilar un árbol recursivamente lo recorre entero: en carpetas
+            // enormes tarda segundos, así que se hace en otro hilo. Si el
+            // vigilante se suelta antes, se descarta al terminar.
+            let workdir = workdir.to_owned();
+            let shared = Arc::clone(&debouncer);
+            let thread = std::thread::Builder::new()
+                .name("watch-workdir".into())
+                .spawn(move || {
+                    let mut debouncer = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Err(err) = debouncer.watch(&workdir, RecursiveMode::Recursive) {
+                        // Árboles enormes pueden agotar los watches del SO:
+                        // seguimos vigilando `.git` y refrescamos el status al
+                        // recuperar el foco.
+                        tracing::warn!(%err, "no se pudo vigilar el árbol de trabajo");
+                    }
+                })
+                .map_err(notify_debouncer_full::notify::Error::io)?;
+            watching = Some(thread);
         }
         Ok(Self {
             _debouncer: debouncer,
+            watching,
         })
+    }
+
+    /// Espera a que el árbol de trabajo quede vigilado.
+    pub fn wait_until_watching(&mut self) {
+        if let Some(thread) = self.watching.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -111,10 +139,11 @@ mod tests {
         let root = repo.path().canonicalize().unwrap();
         let git = root.join(".git");
         let (tx, rx) = mpsc::channel();
-        let _watcher = RepoWatcher::spawn(Some(&root), &git, &git, move |change| {
+        let mut watcher = RepoWatcher::spawn(Some(&root), &git, &git, move |change| {
             let _ = tx.send(change);
         })
         .unwrap();
+        watcher.wait_until_watching();
 
         let wait_for = |want: Change| {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);

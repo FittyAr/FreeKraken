@@ -1029,3 +1029,38 @@ fn groups_run_bulk_actions(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), 2);
 }
+
+/// Miles de archivos sin seguir no bloquean el panel del WIP: solo se
+/// construyen las filas visibles.
+#[gpui::test]
+fn the_wip_panel_copes_with_many_untracked_files(cx: &mut TestAppContext) {
+    let repo = sample_repo("muchos");
+    for dir in 0..40 {
+        let dir = repo.path().join(format!("d{dir}"));
+        std::fs::create_dir(&dir).unwrap();
+        for file in 0..500 {
+            std::fs::write(dir.join(format!("f{file}.txt")), "").unwrap();
+        }
+    }
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.update(h.cx, |r, cx| r.select(NodeId::Wip, cx));
+    let started = std::time::Instant::now();
+    for _ in 0..5 {
+        h.cx.update(|window, _| window.refresh());
+        h.cx.run_until_parked();
+    }
+    let untracked = active.read_with(h.cx, |r, _| {
+        r.snapshot().map_or(0, |s| s.working.unstaged.len())
+    });
+    assert_eq!(untracked, 20_000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "cinco frames tardaron {:?}",
+        started.elapsed()
+    );
+}

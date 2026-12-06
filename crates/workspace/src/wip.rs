@@ -26,7 +26,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    px, uniform_list,
 };
 
 use crate::Workspace;
@@ -52,6 +52,42 @@ pub(crate) struct CommitBox {
     /// Plantilla del repo (`commit.template`), para volver a ponerla tras
     /// cada commit.
     pub template: Option<String>,
+    /// Última aplicación del filtro: con miles de archivos no se repite en
+    /// cada frame.
+    filtered: std::cell::RefCell<Option<Filtered>>,
+}
+
+/// Índices de los archivos que pasan el filtro para un status dado.
+struct Filtered {
+    working: Arc<WorkingStatus>,
+    filter: String,
+    unstaged: Arc<[usize]>,
+    staged: Arc<[usize]>,
+}
+
+/// Archivos de un lado del WIP que se muestran: todos o los filtrados.
+#[derive(Clone)]
+struct FileRows {
+    working: Arc<WorkingStatus>,
+    side: WipSide,
+    shown: Option<Arc<[usize]>>,
+}
+
+impl FileRows {
+    fn all(&self) -> &[WipFile] {
+        side_files(&self.working, self.side)
+    }
+
+    fn len(&self) -> usize {
+        self.shown.as_ref().map_or(self.all().len(), |s| s.len())
+    }
+
+    fn get(&self, ix: usize) -> Option<&WipFile> {
+        match &self.shown {
+            Some(shown) => self.all().get(*shown.get(ix)?),
+            None => self.all().get(ix),
+        }
+    }
 }
 
 impl CommitBox {
@@ -69,6 +105,7 @@ impl CommitBox {
             allow_empty: false,
             filter: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.filter"))),
             template: None,
+            filtered: std::cell::RefCell::default(),
         }
     }
 
@@ -95,9 +132,44 @@ impl CommitBox {
         }
     }
 
-    fn matches(&self, path: &std::path::Path, cx: &App) -> bool {
+    /// Archivos de cada lado que pasan el filtro (sin filtro, todos).
+    fn rows(&self, working: &Arc<WorkingStatus>, cx: &App) -> (FileRows, FileRows) {
         let filter = self.filter.read(cx).value().trim().to_lowercase();
-        filter.is_empty() || path.to_string_lossy().to_lowercase().contains(&filter)
+        let rows = |side, shown| FileRows {
+            working: working.clone(),
+            side,
+            shown,
+        };
+        if filter.is_empty() {
+            return (rows(WipSide::Unstaged, None), rows(WipSide::Staged, None));
+        }
+        let mut cache = self.filtered.borrow_mut();
+        let fresh = cache
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.working, working) && c.filter == filter);
+        if !fresh {
+            let pick = |files: &[WipFile]| -> Arc<[usize]> {
+                files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| path_matches(&f.path, &filter))
+                    .map(|(ix, _)| ix)
+                    .collect()
+            };
+            *cache = Some(Filtered {
+                working: working.clone(),
+                unstaged: pick(&working.unstaged),
+                staged: pick(&working.staged),
+                filter,
+            });
+        }
+        let Some(cache) = cache.as_ref() else {
+            return (rows(WipSide::Unstaged, None), rows(WipSide::Staged, None));
+        };
+        (
+            rows(WipSide::Unstaged, Some(cache.unstaged.clone())),
+            rows(WipSide::Staged, Some(cache.staged.clone())),
+        )
     }
 
     /// Resumen y descripción unidos como mensaje de commit.
@@ -494,19 +566,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let staged_count = working.staged.len();
         let can_commit = (staged_count > 0 || tab.commit.amend || tab.commit.allow_empty) && !busy;
-        let commit_box_state = &tab.commit;
-        let unstaged: Vec<WipFile> = working
-            .unstaged
-            .iter()
-            .filter(|f| commit_box_state.matches(&f.path, cx))
-            .cloned()
-            .collect();
-        let staged: Vec<WipFile> = working
-            .staged
-            .iter()
-            .filter(|f| commit_box_state.matches(&f.path, cx))
-            .cloned()
-            .collect();
+        let (unstaged, staged) = tab.commit.rows(&working, cx);
 
         let unstaged_header = h_flex()
             .gap_1()
@@ -666,13 +726,13 @@ impl Workspace {
                 v_flex()
                     .gap_1()
                     .child(unstaged_header)
-                    .child(self.render_wip_files(&unstaged, WipSide::Unstaged, open.as_ref(), cx)),
+                    .child(self.render_wip_files(unstaged, open.clone(), cx)),
             )
             .child(
                 v_flex()
                     .gap_1()
                     .child(staged_header)
-                    .child(self.render_wip_files(&staged, WipSide::Staged, open.as_ref(), cx)),
+                    .child(self.render_wip_files(staged, open, cx)),
             )
             .child(commit_box)
             .into_any_element()
@@ -681,102 +741,152 @@ impl Workspace {
     #[allow(clippy::unused_self, reason = "render que puede necesitar el estado")]
     fn render_wip_files(
         &self,
-        files: &[WipFile],
-        side: WipSide,
-        open: Option<&(WipSide, PathBuf)>,
+        files: FileRows,
+        open: Option<(WipSide, PathBuf)>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
+    ) -> AnyElement {
+        let side = files.side;
         let prefix = match side {
             WipSide::Staged => "wip-staged",
             WipSide::Unstaged => "wip-unstaged",
         };
-        if files.is_empty() {
-            return v_flex().child(
-                div()
-                    .px_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t("wip.none")),
-            );
-        }
-        v_flex().children(files.iter().enumerate().map(|(ix, file)| {
-            let color = status_color(file.status, cx);
-            let path = file.path.display().to_string();
-            let is_open = open.is_some_and(|(s, p)| *s == side && *p == file.path);
-            let tooltip: SharedString = match &file.old_path {
-                Some(old) => format!("{} → {path}", old.display()).into(),
-                None => path.clone().into(),
-            };
-            let click_path = file.path.clone();
-            let menu_path = file.path.clone();
-            let menu_status = file.status;
-            let view = cx.entity();
-            let action_path = file.path.clone();
-            let discard_path = file.path.clone();
-            let (icon, action, action_tip) = match side {
-                WipSide::Unstaged => (IconName::Plus, WipAction::Stage, t("diff.stage_file")),
-                WipSide::Staged => (IconName::Minus, WipAction::Unstage, t("diff.unstage_file")),
-            };
-            h_flex()
-                .id((prefix, ix))
-                .h(px(24.))
-                .gap_2()
-                .px_1()
-                .rounded(theme.radius)
-                .text_xs()
-                .cursor_pointer()
-                .when(is_open, |this| this.bg(theme.list_active))
-                .hover(|s| s.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_wip_diff(click_path.clone(), side, window, cx);
-                }))
-                .tooltip(move |window, cx| {
-                    gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                })
+        let count = files.len();
+        if count == 0 {
+            return v_flex()
                 .child(
                     div()
-                        .w(px(12.))
-                        .flex_shrink_0()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(color)
-                        .child(file.status.letter().to_string()),
+                        .px_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t("wip.none")),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(path))
-                .when(side == WipSide::Unstaged, |this| {
-                    this.child(
-                        Button::new((SharedString::from(format!("{prefix}-discard")), ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Undo2))
-                            .hint(t("diff.discard_file"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.wip_action(
-                                    vec![discard_path.clone()],
-                                    WipAction::Discard,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
+                .into_any_element();
+        }
+        // Lista virtual: solo se construyen las filas visibles, así que miles
+        // de archivos sin seguir no bloquean la ventana.
+        #[allow(clippy::cast_precision_loss, reason = "pocas filas visibles")]
+        let height = count.min(MAX_VISIBLE_FILES) as f32 * FILE_ROW_HEIGHT;
+        let view = cx.entity();
+        uniform_list(prefix, count, move |range, _, cx| {
+            range
+                .filter_map(|ix| {
+                    let file = files.get(ix)?;
+                    Some(wip_file_row(
+                        &view,
+                        prefix,
+                        ix,
+                        file,
+                        side,
+                        open.as_ref(),
+                        cx,
+                    ))
                 })
-                .child(
-                    Button::new((SharedString::from(format!("{prefix}-action")), ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(icon))
-                        .hint(action_tip)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.wip_action(vec![action_path.clone()], action, window, cx);
-                        })),
-                )
-                .context_menu(move |menu, _, _| {
-                    wip_file_menu(&view, menu, &menu_path, side, menu_status)
-                })
-        }))
+                .collect()
+        })
+        .w_full()
+        .h(px(height))
+        .into_any_element()
     }
+}
+
+/// Filas visibles de cada lista de archivos antes de desplazarse.
+const MAX_VISIBLE_FILES: usize = 20;
+const FILE_ROW_HEIGHT: f32 = 24.0;
+
+fn path_matches(path: &std::path::Path, filter: &str) -> bool {
+    path.to_string_lossy().to_lowercase().contains(filter)
+}
+
+/// Una fila de las listas de archivos del WIP.
+fn wip_file_row(
+    view: &Entity<Workspace>,
+    prefix: &'static str,
+    ix: usize,
+    file: &WipFile,
+    side: WipSide,
+    open: Option<&(WipSide, PathBuf)>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let color = status_color(file.status, cx);
+    let path = file.path.display().to_string();
+    let is_open = open.is_some_and(|(s, p)| *s == side && *p == file.path);
+    let tooltip: SharedString = match &file.old_path {
+        Some(old) => format!("{} → {path}", old.display()).into(),
+        None => path.clone().into(),
+    };
+    let menu_path = file.path.clone();
+    let menu_status = file.status;
+    let menu_view = view.clone();
+    let (icon, action, action_tip) = match side {
+        WipSide::Unstaged => (IconName::Plus, WipAction::Stage, t("diff.stage_file")),
+        WipSide::Staged => (IconName::Minus, WipAction::Unstage, t("diff.unstage_file")),
+    };
+    let on_click = {
+        let view = view.clone();
+        let path = file.path.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.open_wip_diff(path.clone(), side, window, cx);
+            });
+        }
+    };
+    let run = |action: WipAction| {
+        let view = view.clone();
+        let path = file.path.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            view.update(cx, |this, cx| {
+                this.wip_action(vec![path.clone()], action, window, cx);
+            });
+        }
+    };
+    h_flex()
+        .id((prefix, ix))
+        .h(px(FILE_ROW_HEIGHT))
+        .w_full()
+        .gap_2()
+        .px_1()
+        .rounded(theme.radius)
+        .text_xs()
+        .cursor_pointer()
+        .when(is_open, |this| this.bg(theme.list_active))
+        .hover(|s| s.bg(theme.list_hover))
+        .on_click(on_click)
+        .tooltip(move |window, cx| {
+            gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .child(
+            div()
+                .w(px(12.))
+                .flex_shrink_0()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(color)
+                .child(file.status.letter().to_string()),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(path))
+        .when(side == WipSide::Unstaged, |this| {
+            this.child(
+                Button::new((SharedString::from(format!("{prefix}-discard")), ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Undo2))
+                    .hint(t("diff.discard_file"))
+                    .on_click(run(WipAction::Discard)),
+            )
+        })
+        .child(
+            Button::new((SharedString::from(format!("{prefix}-action")), ix))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .hint(action_tip)
+                .on_click(run(action)),
+        )
+        .context_menu(move |menu, _, _| {
+            wip_file_menu(&menu_view, menu, &menu_path, side, menu_status)
+        })
+        .into_any_element()
 }
 
 /// Si git rechazó el push porque el remoto tiene commits que no están aquí.

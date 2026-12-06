@@ -222,3 +222,24 @@ fn merge_conflicts_stop_and_continue(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(repo.head(), before);
 }
+
+/// Los cambios que llegan mientras se calcula el status no se pierden: el
+/// status se repite al terminar.
+#[gpui::test]
+fn status_requests_during_a_refresh_are_not_lost(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Crea a");
+    let entity = open(cx, &repo);
+    repo.write("b.txt", "nuevo\n");
+    entity.update(cx, Repository::refresh_status);
+    repo.write("c.txt", "otro\n");
+    entity.update(cx, Repository::refresh_status);
+    cx.run_until_parked();
+    assert_eq!(
+        unstaged(cx, &entity),
+        vec![
+            ("b.txt".into(), FileStatus::Untracked),
+            ("c.txt".into(), FileStatus::Untracked)
+        ]
+    );
+}
