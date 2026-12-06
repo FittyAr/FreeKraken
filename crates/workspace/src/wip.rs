@@ -118,6 +118,16 @@ impl CommitBox {
         self.template = Some(template);
     }
 
+    /// La caja está vacía o solo tiene la plantilla.
+    fn is_untouched(&self, cx: &App) -> bool {
+        let message = self.message(cx);
+        message.is_empty()
+            || self
+                .template
+                .as_deref()
+                .is_some_and(|t| t.trim() == message)
+    }
+
     /// Vacía la caja tras un commit (o deja la plantilla).
     fn reset(&mut self, window: &mut Window, cx: &mut App) {
         self.amend = false;
@@ -479,6 +489,15 @@ impl Workspace {
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
                 {
                     tab.commit.reset(window, cx);
+                }
+                // Al deshacer un commit su mensaje vuelve a la caja, salvo
+                // que ya se haya escrito otro.
+                if let Some(message) = &outcome.restored_message
+                    && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
+                    && tab.commit.is_untouched(cx)
+                {
+                    let (summary, body) = freekraken_git::split_message(message);
+                    tab.commit.set_message(summary, body.trim(), window, cx);
                 }
             }
             Err(err) if outcome.stopped => {

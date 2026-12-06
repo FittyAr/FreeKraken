@@ -475,6 +475,9 @@ pub struct JournalEntry {
     pub label: String,
     pub before: RefState,
     pub after: RefState,
+    /// Mensaje del commit que creó la operación, para devolverlo a la caja
+    /// de commit si se deshace.
+    pub message: Option<String>,
 }
 
 /// Resultado de la última operación terminada.
@@ -490,6 +493,8 @@ pub struct OpOutcome {
     /// Falló pero dejó una operación a medias (conflictos por resolver):
     /// no es un error para el usuario, toca resolver y continuar.
     pub stopped: bool,
+    /// Se deshizo un commit: su mensaje.
+    pub restored_message: Option<String>,
 }
 
 /// Operación en curso.

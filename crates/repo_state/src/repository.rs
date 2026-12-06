@@ -575,13 +575,20 @@ impl Repository {
             Job::Run(op) => op.kind(),
             Job::Restore { .. } => "restore",
         };
+        let mut restored_message = None;
         match job {
-            Job::Run(_) => {
+            Job::Run(op) => {
                 if let Some((before, after)) = snapshots {
                     self.undo.push(JournalEntry {
                         label: label.clone(),
                         before,
                         after,
+                        message: match op {
+                            Operation::Commit(options) if !options.amend => {
+                                Some(options.message.clone())
+                            }
+                            _ => None,
+                        },
                     });
                     self.redo.clear();
                 }
@@ -591,6 +598,7 @@ impl Repository {
                     && ok
                 {
                     if undo {
+                        restored_message.clone_from(&entry.message);
                         self.redo.push(entry);
                     } else {
                         self.undo.push(entry);
@@ -608,6 +616,7 @@ impl Repository {
                 .is_some();
         self.last_outcome = Some(OpOutcome {
             stopped,
+            restored_message,
             label,
             op: match job {
                 Job::Run(op) => Some(op.clone()),

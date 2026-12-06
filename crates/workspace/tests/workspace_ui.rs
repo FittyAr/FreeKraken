@@ -690,11 +690,15 @@ fn wip_changes_are_staged_committed_and_undone(cx: &mut TestAppContext) {
     );
     assert_eq!(staged_paths(&ws, h.cx), Vec::<String>::new());
 
-    // Deshacer el commit deja los cambios stageados.
+    // Deshacer el commit deja los cambios stageados y devuelve el mensaje.
     h.cx.dispatch_action(freekraken_workspace::actions::Undo);
     h.cx.run_until_parked();
     assert_eq!(repo.head(), first);
     assert_eq!(staged_paths(&ws, h.cx), ["README.md", "nuevo.txt"]);
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::commit_message),
+        Some("Mi commit\n\nCon detalle".to_owned())
+    );
 }
 
 #[gpui::test]
