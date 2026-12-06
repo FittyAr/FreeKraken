@@ -18,7 +18,7 @@ use gpui::component::notification::Notification;
 use gpui::component::status_bar::StatusBar;
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar,
-    WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex, v_resizable, window_border,
+    WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -1278,6 +1278,8 @@ impl Render for Workspace {
             .children(activity)
             .child(self.render_status_bar(cx))
             .children(self.render_palette(cx));
-        window_border().child(content)
+        // El marco de la ventana lo pone `Root` (gpui::open_window): otro
+        // `window_border()` aquí dibujaría un segundo marco dentro.
+        content
     }
 }

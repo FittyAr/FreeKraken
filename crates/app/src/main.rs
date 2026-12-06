@@ -20,7 +20,10 @@ use freekraken_telemetry::{
 };
 use freekraken_workspace::{Services, Workspace};
 use gpui::component::TitleBar;
-use gpui::{AppContext as _, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
+use gpui::{
+    AppContext as _, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions, px, size,
+};
 
 mod updates;
 
@@ -74,6 +77,26 @@ struct Bootstrap {
     telemetry: TelemetryGuard,
 }
 
+/// Ventana principal: barra de título propia y, en Linux, fondo transparente
+/// para la franja de sombra y redimensionado que deja el marco.
+fn window_options(cx: &gpui::App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(800.), px(500.))),
+        app_id: Some("dev.freekraken.FreeKraken".into()),
+        // La barra de título la dibuja la app (pestañas, menú).
+        window_decorations: Some(WindowDecorations::Client),
+        // Con la ventana opaca, la franja de 20 px se vería negra.
+        window_background: if cfg!(target_os = "linux") {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        ..TitleBar::window_options()
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // Lanzado por git o ssh como askpass: responder y salir.
     if let Some(code) = freekraken_askpass::client_main() {
@@ -124,15 +147,7 @@ fn main() -> anyhow::Result<()> {
         freekraken_workspace::init(cx);
         apply_startup_theme(&services, &settings, cx);
 
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(800.), px(500.))),
-            app_id: Some("dev.freekraken.FreeKraken".into()),
-            // La barra de título la dibuja la app (pestañas, menú).
-            window_decorations: Some(WindowDecorations::Client),
-            ..TitleBar::window_options()
-        };
+        let options = window_options(cx);
         let services = services.clone();
         let settings = settings.clone();
         let requests = requests.clone();

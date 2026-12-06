@@ -24,7 +24,7 @@ Cliente Git de escritorio en Rust + GPUI (vía `gpui-kit`). Leer `docs/PLAN.md` 
 
 - En crates que usan macros de GPUI: `extern crate gpui_kit as gpui;` en la raíz.
 - `KeyBinding::new` no acepta `secondary-`: usar la macro `primary!` de `workspace::actions`.
-- Ventana: `window_decorations: Some(WindowDecorations::Client)` y la raíz envuelta en `window_border()`.
+- Ventana: `window_decorations: Some(WindowDecorations::Client)` y, en Linux, `window_background: Transparent` (la franja de sombra se vería negra). `gpui::open_window` ya envuelve la vista en `Root`, que pone `window_border()`: no añadir otro.
 - Iconos: añadir el nombre Lucide a `icon_assets!` en `crates/ui/src/assets.rs`.
 - Tests con `#[gpui::test]`: ningún hilo externo puede despertar tareas GPUI (el planificador de test aborta). Por eso `Services::for_tests` pone `watch_files: false`.
 - Fuentes: no usar `"monospace"`; usar `cx.theme().mono_font_family`.
