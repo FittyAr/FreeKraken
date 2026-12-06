@@ -1,0 +1,6 @@
+# robots.txt de FreeKraken
+User-agent: *
+Allow: /
+Disallow: /tools/
+
+Sitemap: https://freekraken.fitty.ar/sitemap.xml

@@ -1,0 +1,13 @@
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Editores
+.vscode/
+.idea/
+*.swp
+
+# Salida de las herramientas de capturas (ver tools/showcase/README.md)
+tools/showcase/out/
+__pycache__/
+*.log
