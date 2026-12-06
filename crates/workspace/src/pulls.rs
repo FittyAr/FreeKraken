@@ -315,35 +315,47 @@ impl Workspace {
             root.with_file_name(format!("{name}-pr-{number}"))
         });
         let repo_id = tab.repo.entity_id();
-        // Rama del mismo repo ya traída: basta con cambiar a ella.
-        let on_remote = !pr.from_fork
-            && snapshot
+        // PR del mismo repo: se trabaja en su rama de origen con su
+        // upstream, así un push actualiza el PR en vez de publicar otra rama.
+        if !pr.from_fork {
+            let source = pr.source_branch.clone();
+            let fetched = snapshot
                 .refs
                 .remote_branches
                 .iter()
-                .any(|b| b.remote == remote && b.name == pr.source_branch);
-        if on_remote && worktree_path.is_none() {
-            let local = snapshot
-                .refs
-                .branches
-                .iter()
-                .any(|b| b.name == pr.source_branch);
-            let op = if local {
-                Operation::Checkout {
-                    target: pr.source_branch.clone(),
+                .any(|b| b.remote == remote && b.name == source);
+            let local = snapshot.refs.branches.iter().any(|b| b.name == source);
+            let op = match worktree_path {
+                // `git worktree add` crea la rama local siguiendo la remota.
+                Some(path) => Operation::AddWorktree {
+                    path,
+                    branch: source.clone(),
+                    new_branch: false,
+                },
+                None if local => Operation::Checkout {
+                    target: source.clone(),
                     detach: false,
                     changes: freekraken_git_cli::LocalChanges::Keep,
-                }
-            } else {
-                Operation::CheckoutRemote {
-                    remote_branch: format!("{remote}/{}", pr.source_branch),
+                },
+                None => Operation::CheckoutRemote {
+                    remote_branch: format!("{remote}/{source}"),
                     changes: freekraken_git_cli::LocalChanges::Keep,
-                }
+                },
             };
-            self.run_operation(op, cx);
+            if fetched {
+                self.run_operation(op, cx);
+            } else {
+                self.hosting.next_op = Some(crate::hosting::NextOp {
+                    repo: repo_id,
+                    after: "fetch_ref",
+                    op,
+                });
+                let refspec = format!("+refs/heads/{source}:refs/remotes/{remote}/{source}");
+                self.run_operation(Operation::FetchRefspec { remote, refspec }, cx);
+            }
             return;
         }
-        // Si no, se trae la ref del PR a una rama local `pr/N`.
+        // De un fork: se trae la ref del PR a una rama local `pr/N`.
         let branch = pull_branch(number);
         let (source, refspec) = match (kind.pull_ref(number), &pr.source_clone_url) {
             (Some(pull_ref), _) => (remote, format!("+{pull_ref}:refs/heads/{branch}")),
