@@ -123,10 +123,6 @@ impl Workspace {
         .detach();
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "método para mantener el acceso al estado"
-    )]
     fn report_open_error(
         &mut self,
         path: &Path,
@@ -134,6 +130,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Una carpeta que no es un repo: se ofrece crear uno ahí.
+        if matches!(err, freekraken_git::GitError::NotARepo(_))
+            && path.is_dir()
+            && window.root::<gpui::base::Root>().flatten().is_some()
+        {
+            self.offer_init(path.to_path_buf(), window, cx);
+            return;
+        }
         let message = match err {
             freekraken_git::GitError::NotARepo(_) => t_with(
                 "errors.not_a_repo",
@@ -367,8 +371,14 @@ impl Workspace {
                     && self.logged_loads.insert(repo.entity_id())
                 {
                     let name = repo.read(cx).display_name();
+                    let repo_id = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.repo == *repo)
+                        .and_then(|t| t.db_id);
                     tracing::info!(
                         target: ACTIVITY_TARGET,
+                        repo_id,
                         duration_ms = ms,
                         "{}",
                         t_with("activity.repo_loaded", &[("name", &name)])
@@ -544,9 +554,28 @@ impl Workspace {
         self.activate_tab(ix, window, cx);
     }
 
-    /// Títulos de las pestañas, en orden.
+    /// Títulos de las pestañas, en orden. Si dos se llaman igual, se añade
+    /// la carpeta que las contiene para distinguirlas.
     pub fn tab_titles(&self, cx: &gpui::App) -> Vec<String> {
-        self.tabs.iter().map(|tab| tab.title(cx)).collect()
+        let titles: Vec<String> = self.tabs.iter().map(|tab| tab.title(cx)).collect();
+        titles
+            .iter()
+            .zip(&self.tabs)
+            .map(|(title, tab)| {
+                let repeated = titles.iter().filter(|t| *t == title).count() > 1;
+                let parent = tab
+                    .repo
+                    .read(cx)
+                    .path()
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|p| p.to_string_lossy().into_owned());
+                match parent {
+                    Some(parent) if repeated => format!("{title} · {parent}"),
+                    _ => title.clone(),
+                }
+            })
+            .collect()
     }
 
     pub fn tab_count(&self) -> usize {

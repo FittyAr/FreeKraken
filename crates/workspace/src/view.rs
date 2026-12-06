@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use freekraken_db::activity::{ActivityEntry, Scope};
+use freekraken_db::activity::ActivityEntry;
 use freekraken_graph_view::AvatarStore;
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::{Appearance, AvatarStyle, Settings, SettingsWatcher};
@@ -360,7 +360,7 @@ impl Workspace {
         let db = self.services.db.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { freekraken_db::activity::latest(&db, Scope::App, ACTIVITY_LIMIT) });
+            .spawn(async move { freekraken_db::activity::latest_all(&db, ACTIVITY_LIMIT) });
         cx.spawn(async move |this, cx| {
             let entries = task.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -459,10 +459,11 @@ impl Workspace {
             IconName::Moon
         };
         let view = cx.entity();
+        let titles = self.tab_titles(cx);
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let tab_path = tab.repo.read(cx).path().to_path_buf();
             let active = self.active == Some(ix) && !self.home.open;
-            let title = tab.title(cx);
+            let title = titles[ix].clone();
             let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
             h_flex()
                 .id(("repo-tab", ix))
@@ -894,6 +895,19 @@ impl Workspace {
                                 div()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format_time(entry.at_ms)),
+                            )
+                            .when_some(
+                                entry
+                                    .repository_id
+                                    .and_then(|id| self.home.repos.iter().find(|r| r.id == id)),
+                                |this, repo| {
+                                    this.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(repo.display_name().to_owned()),
+                                    )
+                                },
                             )
                             .child(div().text_color(color).child(entry.message.clone()))
                             .when_some(entry.duration_ms, |this, ms| {

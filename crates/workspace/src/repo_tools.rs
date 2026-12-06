@@ -411,6 +411,53 @@ impl Workspace {
         .detach();
     }
 
+    /// Se intentó abrir `path` y no es un repo: ofrece crear uno ahí, con
+    /// las mismas comprobaciones que «Crear un repositorio».
+    #[allow(clippy::unused_self)]
+    pub(crate) fn offer_init(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = path.clone();
+        let check = cx.background_spawn(async move { check_init_target(&target, &home_dir()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let check = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let not_a_repo = t_with(
+                    "errors.not_a_repo",
+                    &[("path", &path.display().to_string())],
+                );
+                let detail = match check {
+                    InitCheck::Ready => t("init.empty_folder"),
+                    InitCheck::Confirm { home: true, .. } => t("init.confirm_home"),
+                    InitCheck::Confirm { entries, .. } => {
+                        t_count("init.confirm_body", entries, &[])
+                    }
+                    InitCheck::Refused | InitCheck::InsideRepo(_) => {
+                        crate::view::notify_error(window, not_a_repo, cx);
+                        return;
+                    }
+                };
+                let home = matches!(check, InitCheck::Confirm { home: true, .. });
+                let create: MenuAction = Rc::new(move |this, window, cx| {
+                    this.create_repository(path.clone(), window, cx);
+                });
+                this.confirm(
+                    t("init.not_a_repo_title"),
+                    format!("{not_a_repo}\n\n{detail}"),
+                    t("init.here"),
+                    home,
+                    create,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     fn init_after_check(
         &mut self,
         path: PathBuf,

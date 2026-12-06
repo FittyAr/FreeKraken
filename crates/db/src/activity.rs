@@ -107,6 +107,19 @@ pub fn latest(db: &Database, scope: Scope, limit: i64) -> Result<Vec<ActivityEnt
     })
 }
 
+/// Últimas entradas de la app y de todos los repos, de la más nueva a la
+/// más vieja.
+pub fn latest_all(db: &Database, limit: i64) -> Result<Vec<ActivityEntry>> {
+    db.with(|conn| {
+        activity_log::table
+            .order((activity_log::at_ms.desc(), activity_log::id.desc()))
+            .limit(limit)
+            .select(ActivityEntry::as_select())
+            .load(conn)
+            .map_err(Into::into)
+    })
+}
+
 /// Borra entradas anteriores a `cutoff_ms`. Devuelve cuántas se borraron.
 pub fn purge_older_than(db: &Database, cutoff_ms: i64) -> Result<usize> {
     db.with(|conn| {
@@ -145,5 +158,20 @@ mod tests {
 
         assert_eq!(purge_older_than(&db, 1_500).unwrap(), 1);
         assert_eq!(latest(&db, Scope::App, 10).unwrap().len(), 1);
+
+        // Las de un repo salen junto a las de la app, en orden.
+        let repo = crate::repositories::touch(&db, std::path::Path::new("/tmp/r")).unwrap();
+        insert(
+            &db,
+            &NewActivity {
+                scope: Scope::Repo,
+                repository_id: Some(repo.id),
+                ..entry(3_000, "fetch")
+            },
+        )
+        .unwrap();
+        let mixed = latest_all(&db, 10).unwrap();
+        assert_eq!(mixed.len(), 2);
+        assert_eq!(mixed[0].repository_id, Some(repo.id));
     }
 }

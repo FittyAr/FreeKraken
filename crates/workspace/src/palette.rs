@@ -449,10 +449,11 @@ impl Workspace {
             ]);
             entries.retain(|entry| entry.key.is_none_or(|key| self.palette_offers(key, cx)));
         }
-        for (ix, tab) in self.tabs.iter().enumerate() {
+        let titles = self.tab_titles(cx);
+        for (ix, title) in titles.into_iter().enumerate() {
             entries.push(Entry {
                 key: None,
-                label: tab.title(cx),
+                label: title,
                 detail: Some(t("palette.kind_tab")),
                 icon: IconName::FolderGit2,
                 target: Target::Tab(ix),

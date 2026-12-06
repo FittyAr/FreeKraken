@@ -532,6 +532,9 @@ init:
   confirm_body_one: "La carpeta tiene %{count} elemento. Git empezará a seguir los cambios de todo lo que contiene."
   confirm_body_other: "La carpeta tiene %{count} elementos. Git empezará a seguir los cambios de todo lo que contiene."
   create: "Crear repositorio"
+  not_a_repo_title: "No es un repositorio"
+  here: "Inicializar aquí"
+  empty_folder: "La carpeta está vacía."
 
 patch:
   saved: "Parche guardado en %{path}"

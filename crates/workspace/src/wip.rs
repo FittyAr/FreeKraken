@@ -485,6 +485,12 @@ impl Workspace {
         let Some(outcome) = repo.read(cx).last_outcome().cloned() else {
             return;
         };
+        // Para saber en el Activity Log de qué repo es cada entrada.
+        let repo_id = self
+            .tabs
+            .iter()
+            .find(|t| t.repo == *repo)
+            .and_then(|t| t.db_id);
         self.after_hosting_operation(repo, outcome.kind, outcome.result.is_ok(), window, cx);
         if outcome.op.as_ref().is_some_and(Operation::is_network) {
             let auth_failed = outcome
@@ -517,12 +523,14 @@ impl Workspace {
             Ok(output) => {
                 tracing::info!(
                     target: ACTIVITY_TARGET,
+                    repo_id,
                     "{}",
                     t_with("ops.done", &[("name", &outcome.label)])
                 );
                 let output = output.trim();
                 if !output.is_empty() {
-                    tracing::info!(target: ACTIVITY_TARGET, "{output}");
+                    tracing::info!(target: ACTIVITY_TARGET,
+                    repo_id, "{output}");
                 }
                 if outcome.kind == "commit"
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
@@ -543,6 +551,7 @@ impl Workspace {
                 // Conflictos: no es un fallo; el aviso de arriba guía al usuario.
                 tracing::warn!(
                     target: ACTIVITY_TARGET,
+                    repo_id,
                     "{}",
                     t_with("ops.stopped", &[("name", &outcome.label)])
                 );
@@ -550,7 +559,8 @@ impl Workspace {
             }
             Err(err) => {
                 let title = t_with("ops.failed", &[("name", &outcome.label)]);
-                tracing::error!(target: ACTIVITY_TARGET, "{title}: {err}");
+                tracing::error!(target: ACTIVITY_TARGET,
+                    repo_id, "{title}: {err}");
                 match &outcome.op {
                     Some(Operation::Push(options))
                         if !options.force_with_lease && push_rejected(err) =>

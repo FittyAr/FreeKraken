@@ -487,6 +487,37 @@ fn home_page_manages_known_repos(cx: &mut TestAppContext) {
     assert!(ws.read_with(h.cx, |w, _| !w.is_home_open()));
 }
 
+/// Dos repos con la misma carpeta final se distinguen por la carpeta que
+/// los contiene.
+#[gpui::test]
+fn tabs_with_the_same_name_show_their_parent_folder(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let origin = sample_repo("demo");
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = ["uno", "dos"]
+        .iter()
+        .map(|parent| {
+            let target = dir.path().join(parent).join("demo");
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let status = std::process::Command::new("git")
+                .args(["clone", "-q"])
+                .arg(origin.path())
+                .arg(&target)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            target
+        })
+        .collect();
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(paths, window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::tab_titles),
+        ["demo · uno", "demo · dos"]
+    );
+}
+
 #[gpui::test]
 fn tabs_reorder_and_close_from_the_menu(cx: &mut TestAppContext) {
     let h = open(cx);

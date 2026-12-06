@@ -532,6 +532,9 @@ init:
   confirm_body_one: "The folder has %{count} item. Git will start tracking everything in it."
   confirm_body_other: "The folder has %{count} items. Git will start tracking everything in it."
   create: "Create repository"
+  not_a_repo_title: "Not a repository"
+  here: "Initialize here"
+  empty_folder: "The folder is empty."
 
 patch:
   saved: "Patch saved to %{path}"
