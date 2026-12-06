@@ -261,7 +261,8 @@ impl FileHistoryView {
                     let renamed = revision.status == freekraken_git::FileStatus::Renamed;
                     v_flex()
                         .id(("revision", ix))
-                        .h(px(ROW_HEIGHT))
+                        .h(gpui::rems(ROW_HEIGHT / 16.0))
+                        .w_full()
                         .px_2()
                         .justify_center()
                         .gap_0p5()

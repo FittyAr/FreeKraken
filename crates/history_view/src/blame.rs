@@ -268,7 +268,7 @@ impl BlameView {
                         format!("{} · {}", commit.oid.short(10), commit.summary).into();
                     h_flex()
                         .id(("blame-line", ix))
-                        .h(px(ROW_HEIGHT))
+                        .h(gpui::rems(ROW_HEIGHT / 16.0))
                         .text_xs()
                         .when(row.first && ix > 0, |this| {
                             this.border_t_1().border_color(theme.border)

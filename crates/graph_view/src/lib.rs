@@ -66,6 +66,11 @@ const REFS_WIDTH: f32 = 180.0;
 const AUTHOR_WIDTH: f32 = 140.0;
 const DATE_WIDTH: f32 = 90.0;
 const SHA_WIDTH: f32 = 72.0;
+
+/// Ancho de una columna de texto: crece con el zoom igual que la letra.
+fn column(width_at_100: f32) -> gpui::Rems {
+    gpui::rems(width_at_100 / 16.0)
+}
 /// Opacidad de las filas que no cumplen la búsqueda, el autor o el resaltado.
 const DIMMED: f32 = 0.35;
 /// Autores que se ofrecen en el filtro.
@@ -569,10 +574,10 @@ impl GraphView {
     }
 
     fn render_header(&self, graph_width: Pixels, cx: &App) -> impl IntoElement {
-        let cell = |w: Option<f32>, key: &str| {
+        let cell = |w: Option<gpui::Length>, key: &str| {
             let d = div().px_2().truncate().child(t(key));
             match w {
-                Some(w) => d.w(px(w)).flex_shrink_0(),
+                Some(w) => d.w(w).flex_shrink_0(),
                 None => d.flex_1().min_w_0(),
             }
         };
@@ -586,7 +591,7 @@ impl GraphView {
             .border_b_1()
             .border_color(cx.theme().border)
             .when(s.show_refs, |this| {
-                this.child(cell(Some(REFS_WIDTH), "graph.col.refs"))
+                this.child(cell(Some(px(REFS_WIDTH).into()), "graph.col.refs"))
             })
             .child(
                 div()
@@ -598,13 +603,13 @@ impl GraphView {
             )
             .child(cell(None, "graph.col.message"))
             .when(s.show_author, |this| {
-                this.child(cell(Some(AUTHOR_WIDTH), "graph.col.author"))
+                this.child(cell(Some(column(AUTHOR_WIDTH).into()), "graph.col.author"))
             })
             .when(s.show_date, |this| {
-                this.child(cell(Some(DATE_WIDTH), "graph.col.date"))
+                this.child(cell(Some(column(DATE_WIDTH).into()), "graph.col.date"))
             })
             .when(s.show_sha, |this| {
-                this.child(cell(Some(SHA_WIDTH), "graph.col.sha"))
+                this.child(cell(Some(column(SHA_WIDTH).into()), "graph.col.sha"))
             })
     }
 
@@ -888,7 +893,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .when(s.show_author, |this| {
             this.child(
                 div()
-                    .w(px(AUTHOR_WIDTH))
+                    .w(column(AUTHOR_WIDTH))
                     .flex_shrink_0()
                     .px_2()
                     .truncate()
@@ -899,7 +904,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .when(s.show_date, |this| {
             this.child(
                 div()
-                    .w(px(DATE_WIDTH))
+                    .w(column(DATE_WIDTH))
                     .flex_shrink_0()
                     .px_2()
                     .truncate()
@@ -910,9 +915,10 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .when(s.show_sha, |this| {
             this.child(
                 div()
-                    .w(px(SHA_WIDTH))
+                    .w(column(SHA_WIDTH))
                     .flex_shrink_0()
                     .px_2()
+                    .truncate()
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)

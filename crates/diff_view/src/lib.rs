@@ -147,6 +147,9 @@ pub struct DiffView {
     history_button: bool,
     /// Enfocar el diff al abrirlo. Dentro del historial el foco sigue en la lista.
     autofocus: bool,
+    /// El diff se vuelve a medir tras pintarse (el ancho de las columnas en
+    /// «Dividido»); hay que redibujar cuando lo pide.
+    _state_changed: gpui::Subscription,
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -180,6 +183,7 @@ impl DiffView {
                 .with_mode(mode(settings.layout))
                 .with_context_lines(context_lines(&settings))
         });
+        let state_changed = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             reader,
             target: None,
@@ -190,6 +194,7 @@ impl DiffView {
             load_task: None,
             history_button: true,
             autofocus: true,
+            _state_changed: state_changed,
         }
     }
 
@@ -565,10 +570,14 @@ impl DiffView {
             .target
             .as_ref()
             .map_or_default(|t| t.path.display().to_string());
+        // En paneles estrechos (historial, zoom alto) los controles pasan a
+        // una segunda línea en vez de quedar cortados.
         h_flex()
-            .h(px(36.))
+            .min_h(px(36.))
+            .py_1()
             .px_2()
             .gap_2()
+            .flex_wrap()
             .flex_shrink_0()
             .border_b_1()
             .border_color(theme.border)
@@ -667,6 +676,7 @@ impl DiffView {
 
         h_flex()
             .gap_2()
+            .flex_wrap()
             .when_some(
                 position.filter(|(_, total)| *total > 1),
                 |this, (ix, total)| {
