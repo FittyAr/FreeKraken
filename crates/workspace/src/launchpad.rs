@@ -62,6 +62,16 @@ pub(crate) fn item_key(repo: &freekraken_hosting::RepoRef, item: Item) -> String
     format!("{}/{}#{kind}{number}", repo.host, repo.full_name())
 }
 
+/// Deja un elemento por clave: el de la pestaña con menor `rank`.
+pub(crate) fn dedup_items<R: Ord>(items: &mut Vec<LaunchItem>, rank: impl Fn(EntityId) -> R) {
+    items.sort_by(|a, b| {
+        a.key
+            .cmp(&b.key)
+            .then_with(|| rank(a.repo).cmp(&rank(b.repo)))
+    });
+    items.dedup_by(|later, first| later.key == first.key);
+}
+
 /// Ordena: fijados primero y luego lo más reciente.
 pub(crate) fn sort_items(items: &mut [LaunchItem]) {
     items.sort_by(|a, b| {
@@ -159,6 +169,20 @@ impl Workspace {
             }
         }
         items.retain(|i| launchpad.show_snoozed || !i.snoozed);
+        // Un clon y un worktree del mismo remoto traen los mismos elementos:
+        // se muestran una vez, desde la pestaña activa o la primera.
+        let rank = |repo: EntityId| {
+            let active = self
+                .active_tab()
+                .is_some_and(|t| t.repo.entity_id() == repo);
+            let position = self
+                .tabs
+                .iter()
+                .position(|t| t.repo.entity_id() == repo)
+                .unwrap_or(usize::MAX);
+            (!active, position)
+        };
+        dedup_items(&mut items, rank);
         sort_items(&mut items);
         items
     }
@@ -418,6 +442,20 @@ mod tests {
         sort_items(&mut items);
         let keys: Vec<_> = items.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(keys, ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn items_shared_by_several_tabs_appear_once() {
+        let mut other = item("a", false, 5);
+        other.repo = EntityId::from(2u64);
+        let mut items = vec![item("a", false, 5), other, item("b", false, 1)];
+        // La pestaña 2 es la activa: gana.
+        dedup_items(&mut items, |repo| repo != EntityId::from(2u64));
+        let kept: Vec<_> = items.iter().map(|i| (i.key.as_str(), i.repo)).collect();
+        assert_eq!(
+            kept,
+            [("a", EntityId::from(2u64)), ("b", EntityId::from(1u64))]
+        );
     }
 
     #[test]
