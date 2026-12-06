@@ -474,6 +474,9 @@ rebase:
   no_head: "La rama no tiene commits"
   not_ancestor: "El commit no está en la historia de la rama actual (o no está cargado)"
   merges: "El rebase interactivo no admite commits de merge en el tramo"
+  published_one: "El commit más antiguo ya está publicado en el remoto: después habrá que forzar el push y quien lo haya descargado tendrá que adaptarse."
+  published_other: "%{count} de estos commits ya están publicados en el remoto: después habrá que forzar el push y quien los haya descargado tendrá que adaptarse."
+  autostash: "Hay cambios sin commitear: se guardan en un stash antes de empezar y se restauran al terminar."
 
 clone:
   title: "Clonar un repositorio"

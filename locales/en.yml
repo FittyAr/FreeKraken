@@ -474,6 +474,9 @@ rebase:
   no_head: "The branch has no commits"
   not_ancestor: "The commit is not in the current branch history (or is not loaded)"
   merges: "Interactive rebase does not support merge commits in the range"
+  published_one: "The oldest commit is already published on the remote: you will need to force push, and anyone who fetched it will have to adapt."
+  published_other: "%{count} of these commits are already published on the remote: you will need to force push, and anyone who fetched them will have to adapt."
+  autostash: "There are uncommitted changes: they are stashed before starting and restored at the end."
 
 clone:
   title: "Clone a repository"

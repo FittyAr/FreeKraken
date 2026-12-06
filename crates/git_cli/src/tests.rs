@@ -655,6 +655,8 @@ fn interactive_rebase_follows_the_todo() {
     let one = repo.commit("b.txt", "b\n", "Uno");
     let two = repo.commit("c.txt", "c\n", "Dos");
     let three = repo.commit("d.txt", "d\n", "Tres");
+    // Un cambio sin commitear no impide el rebase y sigue ahí al terminar.
+    repo.write("a.txt", "a editado\n");
     let git = cli(&repo);
     let step = |action, commit: &str, message: Option<&str>| crate::RebaseStep {
         action,
@@ -677,6 +679,10 @@ fn interactive_rebase_follows_the_todo() {
     );
     assert_eq!(repo.git(&["log", "--format=%b", "-1", "HEAD~1"]), "Cuerpo");
     assert!(repo.path().join("c.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a editado\n"
+    );
     assert!(
         !git.git_dir()
             .unwrap()

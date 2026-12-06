@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use freekraken_git::{Oid, RepoReader};
-use freekraken_i18n::{t, t_with};
+use freekraken_i18n::{t, t_count, t_with};
 use freekraken_repo_state::{GraphItem, Operation, RebaseAction, RebaseStep, RepoSnapshot};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
@@ -45,6 +45,28 @@ const ACTIONS: [(RebaseAction, &str); 5] = [
     (RebaseAction::Fixup, "rebase.fixup"),
     (RebaseAction::Drop, "rebase.drop"),
 ];
+
+/// Cuántos de los `count` commits del tramo (los más antiguos) ya están en
+/// el upstream de la rama actual: reescribirlos obliga a forzar el push.
+pub(crate) fn published_commits(snapshot: &RepoSnapshot, count: usize) -> usize {
+    let Some(branch) = snapshot.refs.branches.iter().find(|b| b.is_head) else {
+        return 0;
+    };
+    match (&branch.upstream, branch.ahead_behind) {
+        (Some(_), Some((ahead, _))) => count.saturating_sub(ahead as usize),
+        _ => 0,
+    }
+}
+
+/// Hay cambios en archivos seguidos (los que `--autostash` guarda).
+fn has_tracked_changes(snapshot: &RepoSnapshot) -> bool {
+    !snapshot.working.staged.is_empty()
+        || snapshot
+            .working
+            .unstaged
+            .iter()
+            .any(|f| f.status != freekraken_git::FileStatus::Untracked)
+}
 
 /// Commits de `base` (excluido) a HEAD por primeros padres, del más
 /// antiguo al más nuevo.
@@ -290,7 +312,15 @@ impl Workspace {
         }
         let this = cx.entity().downgrade();
         let count = snapshot_count(&editor, cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        let mut notes = Vec::new();
+        let published = published_commits(&snapshot, count);
+        if published > 0 {
+            notes.push(t_count("rebase.published", published, &[]));
+        }
+        if has_tracked_changes(&snapshot) {
+            notes.push(t("rebase.autostash"));
+        }
+        window.open_dialog(cx, move |dialog, _, cx| {
             let start = {
                 let this = this.clone();
                 let editor = editor.clone();
@@ -317,6 +347,12 @@ impl Workspace {
                     &[("count", &count.to_string()), ("base", &base.short(7))],
                 ))
                 .w(px(760.))
+                .children(notes.iter().map(|note| {
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .child(note.clone())
+                }))
                 .child(editor.clone())
                 .footer(
                     h_flex()

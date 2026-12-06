@@ -186,17 +186,18 @@ impl GitCli {
     }
 
     /// Rebase interactivo desde `base` siguiendo `steps` (del más antiguo al
-    /// más nuevo).
+    /// más nuevo). Los cambios sin commitear se guardan en un stash y se
+    /// restauran al terminar (`--autostash`).
     pub fn rebase_interactive(&self, base: &str, steps: &[RebaseStep]) -> Result<CmdOutput> {
         let dir = self.git_dir()?;
         let todo = rebase_todo(steps, &dir)?;
         let file = dir.join("freekraken-rebase-todo");
         std::fs::write(&file, todo)?;
         let editor = format!("cp {}", sh_quote(&file));
-        let result = self
-            .clone()
-            .with_env("GIT_SEQUENCE_EDITOR", editor)
-            .run(&["rebase", "-i", "--end-of-options", base], None);
+        let result = self.clone().with_env("GIT_SEQUENCE_EDITOR", editor).run(
+            &["rebase", "-i", "--autostash", "--end-of-options", base],
+            None,
+        );
         let _ = std::fs::remove_file(&file);
         result
     }
