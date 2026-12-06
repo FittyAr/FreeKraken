@@ -48,7 +48,13 @@ pub type Result<T, E = SettingsError> = std::result::Result<T, E>;
 ///
 /// Si el archivo no existe se usan los valores por defecto.
 pub fn load(path: &Path) -> Result<Settings> {
-    load_with_env(path, Env::prefixed(ENV_PREFIX).split("__"))
+    // Solo `FREEKRAKEN_SECCION__CAMPO`: otras variables con el mismo prefijo
+    // (las de los instaladores, como `FREEKRAKEN_VERSION`) no son
+    // preferencias y harían rechazar toda la configuración.
+    let env = Env::prefixed(ENV_PREFIX)
+        .filter(|key| key.as_str().contains("__"))
+        .split("__");
+    load_with_env(path, env)
 }
 
 fn load_with_env(path: &Path, env: Env) -> Result<Settings> {

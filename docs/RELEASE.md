@@ -11,6 +11,14 @@
 
 Volver a ejecutar `install.sh` o `install.ps1` actualiza a la última versión estable.
 
+### Actualización automática
+
+La primera instalación pregunta si la app debe buscar e instalar sola la última versión estable al arrancar. Por defecto, sí. Al reinstalar se conserva lo elegido.
+
+- **Instalador de Windows:** una casilla marcada por defecto. En modo silencioso se desmarca con `/MERGETASKS="!autoupdate"`.
+- **`install.sh` e `install.ps1`:** preguntan en la terminal, y Enter es «sí». Con `FREEKRAKEN_AUTO_UPDATE=1` o `0` no preguntan. Sin terminal, o en CI, no preguntan y queda el valor por defecto.
+- Los instaladores guardan la elección con `freekraken --auto-update on|off`, que escribe `updates.check` en `settings.toml` y termina sin abrir la ventana. Después se cambia en Preferencias.
+
 ## Firmas
 
 Cada archivo de una release lleva su firma minisign (`archivo.minisig`). El comentario firmado es `file:<archivo> version:<versión>`, así no se puede hacer pasar el paquete de otra versión o de otro sistema por el bueno. También se publica `SHA256SUMS`, firmado igual.

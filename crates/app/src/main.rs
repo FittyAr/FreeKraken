@@ -50,11 +50,36 @@ struct Cli {
     #[arg(long)]
     print_settings_schema: bool,
 
+    /// Activa o desactiva la actualización automática y termina. La usan
+    /// los instaladores para guardar lo que eligió el usuario.
+    #[arg(long, value_name = "on|off")]
+    auto_update: Option<Switch>,
+
     /// Repos a abrir en pestañas o enlaces `freekraken://`. Sin argumentos
     /// se restaura la sesión anterior (o se trae al frente la ventana
     /// abierta).
     #[arg(value_name = "RUTA|ENLACE")]
     paths: Vec<String>,
+}
+
+/// Valor de una opción que se enciende o se apaga.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+/// Guarda `updates.check` en las preferencias, sin tocar el resto.
+fn set_auto_update(paths: &AppPaths, on: bool) -> anyhow::Result<()> {
+    paths
+        .ensure()
+        .context("no se pudieron crear los directorios de la aplicación")?;
+    let file = paths.settings_file();
+    let mut settings = freekraken_settings::load(&file)
+        .with_context(|| format!("{} no es válido", file.display()))?;
+    settings.updates.check = on;
+    freekraken_settings::save(&file, &settings)
+        .with_context(|| format!("no se pudo guardar {}", file.display()))
 }
 
 /// Nombre de perfil: letras, números, `-` y `_`.
@@ -114,6 +139,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     let paths = app_paths(&cli)?;
+    if let Some(switch) = cli.auto_update {
+        return set_auto_update(&paths, switch == Switch::On);
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let requests = freekraken_launcher::parse_args(&cli.paths, &cwd);
     // Instancia única: si ya hay una ventana para estos datos, se le pasan

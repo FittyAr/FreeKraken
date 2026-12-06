@@ -11,6 +11,8 @@
 #   FREEKRAKEN_VERSION   versión concreta (por defecto, la última estable)
 #   FREEKRAKEN_PREFIX    prefijo de instalación (por defecto ~/.local)
 #   FREEKRAKEN_REQUIRE_SIGNATURE=1  falla si no se puede verificar la firma
+#   FREEKRAKEN_AUTO_UPDATE=1|0  actualización automática sin preguntar (si no,
+#                        se pregunta en la primera instalación; por defecto, sí)
 #   FREEKRAKEN_DIST      carpeta local con los paquetes (pruebas del CI)
 #   FREEKRAKEN_PUBKEY    otra clave pública (pruebas del CI)
 set -eu
@@ -93,6 +95,21 @@ else
   say "aviso: SHA256 comprobado pero no la firma (instala minisign para verificarla)"
 fi
 
+# Actualización automática: la variable manda; si no, se pregunta solo en la
+# primera instalación (al actualizar se conserva lo elegido). Se lee de la
+# terminal porque con `curl | sh` la entrada estándar es el propio script.
+auto_update="${FREEKRAKEN_AUTO_UPDATE:-}"
+if [ -z "$auto_update" ] && [ ! -e "$PREFIX/bin/freekraken" ] \
+  && { : </dev/tty; } 2>/dev/null; then
+  printf '%s' "freekraken: ¿buscar e instalar actualizaciones automáticamente al abrir FreeKraken? (solo descarga, no envía datos) [S/n] " >/dev/tty
+  answer=""
+  read -r answer </dev/tty || answer=""
+  case "$answer" in
+    n* | N*) auto_update=0 ;;
+    *) auto_update=1 ;;
+  esac
+fi
+
 mkdir -p "$tmp/pkg" "$PREFIX/bin"
 tar -xzf "$tmp/$name" -C "$tmp/pkg"
 
@@ -119,6 +136,12 @@ else
     && xdg-mime default dev.freekraken.FreeKraken.desktop x-scheme-handler/freekraken >/dev/null 2>&1 || true
   say "instalado en $PREFIX/bin/freekraken"
 fi
+
+case "$auto_update" in
+  0) "$PREFIX/bin/freekraken" --auto-update off && say "actualización automática desactivada" ;;
+  1) "$PREFIX/bin/freekraken" --auto-update on && say "actualización automática activada" ;;
+  *) ;;
+esac
 
 case ":$PATH:" in
   *":$PREFIX/bin:"*) ;;

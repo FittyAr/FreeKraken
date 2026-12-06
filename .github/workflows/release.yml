@@ -203,8 +203,12 @@ jobs:
           FREEKRAKEN_DIST="$PWD/release/dist" \
           FREEKRAKEN_VERSION="${{ needs.version.outputs.value }}" \
           FREEKRAKEN_PUBKEY="$(cat release/pubkey.txt)" \
-          FREEKRAKEN_REQUIRE_SIGNATURE=1 sh scripts/install.sh
+          FREEKRAKEN_REQUIRE_SIGNATURE=1 FREEKRAKEN_AUTO_UPDATE=0 sh scripts/install.sh
           "$HOME/.local/bin/freekraken" --version | grep -q "${{ needs.version.outputs.value }}"
+          # La elección de la actualización automática llegó a las preferencias.
+          cfg="$HOME/.config/freekraken/settings.toml"
+          [ "$(uname -s)" = Darwin ] && cfg="$HOME/Library/Application Support/dev.FreeKraken.FreeKraken/settings.toml"
+          grep -A1 '^\[updates\]' "$cfg" | grep -q 'check = false'
       - name: Rechaza paquetes alterados
         run: |
           printf 'x' >> "release/dist/freekraken-${{ needs.version.outputs.value }}-${{ matrix.target }}.tar.gz"
@@ -231,7 +235,13 @@ jobs:
         run: |
           $env:FREEKRAKEN_DIST = "$PWD\release\dist"
           $env:FREEKRAKEN_VERSION = '${{ needs.version.outputs.value }}'
+          $env:FREEKRAKEN_AUTO_UPDATE = '0'
           ./scripts/install.ps1
+          # La elección de la actualización automática llegó a las preferencias.
+          $settings = Join-Path $env:APPDATA 'FreeKraken\FreeKraken\config\settings.toml'
+          if (-not ((Get-Content -Raw $settings) -match '\[updates\]\s*\r?\ncheck = false')) {
+            throw "La actualización automática no quedó desactivada en $settings"
+          }
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\FreeKraken\freekraken.exe'
           if (-not (Test-Path $exe)) { throw "No se instaló $exe" }
           $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\freekraken\shell\open\command').'(default)'

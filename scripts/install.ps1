@@ -10,6 +10,9 @@
 # Variables de entorno opcionales:
 #   FREEKRAKEN_VERSION   versión concreta (por defecto, la última estable)
 #   FREEKRAKEN_REQUIRE_SIGNATURE=1  falla si no se puede verificar la firma
+#   FREEKRAKEN_AUTO_UPDATE=1|0  actualización automática sin preguntar
+#                        (si no, se pregunta en la primera instalación; por
+#                        defecto, sí)
 #   FREEKRAKEN_DIST      carpeta local con los paquetes (pruebas del CI)
 #   FREEKRAKEN_PUBKEY    otra clave pública (pruebas del CI)
 
@@ -74,9 +77,21 @@ try {
         Say 'aviso: SHA256 comprobado pero no la firma (instala minisign para verificarla)'
     }
 
+    # Actualización automática: la variable manda; si no, se pregunta solo
+    # en la primera instalación (al reinstalar, el instalador recuerda lo
+    # elegido). Enter o cualquier cosa que no sea «n» es que sí.
+    $Installed = Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\FreeKraken\freekraken.exe')
+    $AutoUpdate = $env:FREEKRAKEN_AUTO_UPDATE
+    if (-not $AutoUpdate -and -not $Installed -and [Environment]::UserInteractive -and -not $env:CI) {
+        $Answer = Read-Host 'freekraken: ¿buscar e instalar actualizaciones automáticamente al abrir FreeKraken? (solo descarga, no envía datos) [S/n]'
+        $AutoUpdate = if ($Answer -match '^\s*[nN]') { '0' } else { '1' }
+    }
+    $SetupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER')
+    if ($AutoUpdate -eq '0') { $SetupArgs += '/MERGETASKS=!autoupdate' }
+    elseif ($AutoUpdate) { $SetupArgs += '/MERGETASKS=autoupdate' }
+
     Say 'instalando'
-    $Process = Start-Process -Wait -PassThru -FilePath $Setup `
-        -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER'
+    $Process = Start-Process -Wait -PassThru -FilePath $Setup -ArgumentList $SetupArgs
     if ($Process.ExitCode -ne 0) { Fail "el instalador terminó con código $($Process.ExitCode)" }
     Say "listo: FreeKraken $Version"
 } finally {

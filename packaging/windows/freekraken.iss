@@ -44,8 +44,17 @@ CloseApplications=yes
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[CustomMessages]
+spanish.UpdatesGroup=Actualizaciones:
+spanish.AutoUpdate=Buscar e instalar la última versión estable al abrir FreeKraken (solo descarga, no envía datos)
+english.UpdatesGroup=Updates:
+english.AutoUpdate=Check for and install the latest stable version when FreeKraken starts (download only, sends no data)
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+; Marcada por defecto. Al reinstalar, Inno Setup recuerda lo elegido la vez
+; anterior. En modo silencioso se cambia con /MERGETASKS="!autoupdate".
+Name: "autoupdate"; Description: "{cm:AutoUpdate}"; GroupDescription: "{cm:UpdatesGroup}"
 
 [Files]
 Source: "{#SourceDir}\freekraken.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,4 +74,7 @@ Root: HKA; Subkey: "Software\Classes\freekraken\DefaultIcon"; ValueType: string;
 Root: HKA; Subkey: "Software\Classes\freekraken\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\freekraken.exe"" ""%1"""
 
 [Run]
+; Guarda la elección en las preferencias del usuario (sin abrir la ventana).
+Filename: "{app}\freekraken.exe"; Parameters: "--auto-update on"; Tasks: autoupdate; Flags: runhidden waituntilterminated
+Filename: "{app}\freekraken.exe"; Parameters: "--auto-update off"; Tasks: not autoupdate; Flags: runhidden waituntilterminated
 Filename: "{app}\freekraken.exe"; Description: "{cm:LaunchProgram,FreeKraken}"; Flags: nowait postinstall skipifsilent
