@@ -9,6 +9,12 @@ use gpui_kit::{App, Pixels, SharedString, Window, px};
 /// Temas de alto contraste incluidos.
 const HIGH_CONTRAST: &str = include_str!("../themes/high-contrast.json");
 
+/// Tema claro por defecto: grises suaves en lugar del blanco puro, para que
+/// no deslumbre.
+const LIGHT: &str = include_str!("../themes/light.json");
+
+/// Nombre del tema claro por defecto.
+pub const LIGHT_THEME: &str = "FreeKraken Light";
 /// Nombre del tema de alto contraste oscuro.
 pub const HIGH_CONTRAST_DARK: &str = "FreeKraken High Contrast Dark";
 /// Nombre del tema de alto contraste claro.
@@ -16,8 +22,11 @@ pub const HIGH_CONTRAST_LIGHT: &str = "FreeKraken High Contrast Light";
 
 /// Registra los temas incluidos. Se llama desde [`crate::init`].
 pub(crate) fn register_builtin_themes(cx: &mut App) {
-    if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(HIGH_CONTRAST) {
-        tracing::error!(%err, "tema de alto contraste inválido");
+    let registry = ThemeRegistry::global_mut(cx);
+    for (json, label) in [(LIGHT, "claro"), (HIGH_CONTRAST, "de alto contraste")] {
+        if let Err(err) = registry.load_themes_from_str(json) {
+            tracing::error!(%err, "tema {label} inválido");
+        }
     }
 }
 
@@ -27,7 +36,13 @@ pub fn watch_user_themes(dir: PathBuf, cx: &mut App, on_load: impl Fn(&mut App) 
     if let Err(err) = std::fs::create_dir_all(&dir) {
         tracing::warn!(%err, "no se pudo crear la carpeta de temas");
     }
-    if let Err(err) = ThemeRegistry::watch_dir(dir, cx, on_load) {
+    // Recargar la carpeta vacía el registro: se vuelven a añadir los
+    // temas incluidos antes de avisar.
+    let reload = move |cx: &mut App| {
+        register_builtin_themes(cx);
+        on_load(cx);
+    };
+    if let Err(err) = ThemeRegistry::watch_dir(dir, cx, reload) {
         tracing::warn!(%err, "no se pudo vigilar la carpeta de temas");
     }
 }
@@ -78,12 +93,15 @@ pub fn apply_appearance(
 
 /// Aplica la elección de tema del usuario.
 pub fn apply_theme(choice: ThemeChoice, window: Option<&mut Window>, cx: &mut App) {
-    // Vuelven los temas por defecto (por si había uno por nombre).
+    // Vuelven los temas por defecto (por si había uno por nombre). El claro
+    // es el propio; el de gpui-component queda de respaldo.
     let registry = ThemeRegistry::global(cx);
-    let (light, dark) = (
-        registry.default_light_theme().clone(),
-        registry.default_dark_theme().clone(),
-    );
+    let light = registry
+        .themes()
+        .get(LIGHT_THEME)
+        .cloned()
+        .unwrap_or_else(|| registry.default_light_theme().clone());
+    let dark = registry.default_dark_theme().clone();
     if cx.has_global::<Theme>() {
         Theme::update(cx, |theme| {
             theme.light_theme = light;

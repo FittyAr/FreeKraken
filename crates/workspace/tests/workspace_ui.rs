@@ -104,6 +104,19 @@ fn zoom_is_clamped_and_persisted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_light_theme_is_the_soft_one(cx: &mut TestAppContext) {
+    let h = open(cx);
+    h.cx.update(|window, cx| {
+        freekraken_ui::apply_theme(ThemeChoice::Light, Some(window), cx);
+    });
+    h.cx.update(|_, cx| {
+        let theme = gpui::component::Theme::global(cx);
+        assert!(!theme.is_dark());
+        assert_eq!(theme.theme_name().as_ref(), freekraken_ui::LIGHT_THEME);
+    });
+}
+
+#[gpui::test]
 fn theme_toggle_is_persisted(cx: &mut TestAppContext) {
     let h = open(cx);
     h.cx.dispatch_action(ToggleTheme);

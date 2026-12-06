@@ -2818,6 +2818,7 @@ version = "1.0.0"
 dependencies = [
  "freekraken-settings",
  "gpui-kit",
+ "serde_json",
  "tracing",
 ]
 

@@ -15,8 +15,8 @@ pub use gpui_kit;
 pub use gpui_kit::assets::IconName;
 pub use palette::{LANE_COUNT, lane_color};
 pub use theme::{
-    HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT, apply_appearance, apply_named_theme, apply_theme,
-    named_themes, row_height, toggle_theme, watch_user_themes,
+    HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT, LIGHT_THEME, apply_appearance, apply_named_theme,
+    apply_theme, named_themes, row_height, toggle_theme, watch_user_themes,
 };
 
 /// Inicializa gpui-kit. Llamar una vez, antes de abrir ventanas.

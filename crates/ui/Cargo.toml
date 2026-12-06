@@ -12,5 +12,8 @@ tracing.workspace = true
 freekraken-settings.workspace = true
 gpui-kit.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
