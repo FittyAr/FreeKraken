@@ -425,6 +425,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_pull_form(branch, None, window, cx);
+    }
+
+    /// Formulario de PR desde `branch`, relleno con `prefill` si viene de un
+    /// intento que falló.
+    fn open_pull_form(
+        &mut self,
+        branch: &str,
+        prefill: Option<&NewPullRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.active_tab() else { return };
         let repo = tab.repo.clone();
         let Some(hosting) = self.active_hosting() else {
@@ -441,7 +453,11 @@ impl Workspace {
         let Some(snapshot) = state.snapshot().cloned() else {
             return;
         };
-        let target = crate::sequence::default_branch(&snapshot).unwrap_or_else(|| "main".into());
+        // La API quiere el nombre de la rama en el servidor, sin el remoto.
+        let target = crate::sequence::default_branch(&snapshot).map_or_else(
+            || "main".to_owned(),
+            |name| strip_remote(&name, &hosting.remote).to_owned(),
+        );
         let title = snapshot
             .refs
             .branches
@@ -460,7 +476,7 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let remote = hosting.remote.clone();
         let form = cx.new(|cx| {
-            PullForm::new(
+            let mut form = PullForm::new(
                 workspace,
                 remote,
                 branch.to_owned(),
@@ -469,7 +485,11 @@ impl Workspace {
                 &template,
                 window,
                 cx,
-            )
+            );
+            if let Some(prefill) = prefill {
+                form.fill(prefill, window, cx);
+            }
+            form
         });
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -561,6 +581,7 @@ impl Workspace {
         };
         let target = hosting.repo.clone();
         let host = self.host_for(&account);
+        let attempt = new.clone();
         let task = cx.background_spawn(async move { host?.create_pull_request(&target, &new) });
         let repo = repo.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -575,7 +596,14 @@ impl Workspace {
                     this.sync_hosting(&repo, true, cx);
                     this.open_pull(pr.number, window, cx);
                 }
-                Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+                Err(err) => {
+                    crate::view::notify_error(window, err.to_string(), cx);
+                    // Lo escrito no se pierde: el formulario vuelve a abrirse.
+                    if this.active_tab().is_some_and(|tab| tab.repo == repo) {
+                        let branch = attempt.source_branch.clone();
+                        this.open_pull_form(&branch, Some(&attempt), window, cx);
+                    }
+                }
             });
         })
         .detach();
@@ -988,6 +1016,24 @@ impl PullForm {
         }
     }
 
+    /// Recupera lo escrito en un intento anterior.
+    fn fill(&mut self, new: &NewPullRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let set = |input: &Entity<InputState>,
+                   value: String,
+                   window: &mut Window,
+                   cx: &mut Context<Self>| {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        };
+        set(&self.title, new.title.clone(), window, cx);
+        set(&self.target, new.target_branch.clone(), window, cx);
+        set(&self.reviewers, new.reviewers.join(", "), window, cx);
+        set(&self.labels, new.labels.join(", "), window, cx);
+        let body = new.body.clone();
+        self.body
+            .update(cx, |input, cx| input.set_value(body, window, cx));
+        self.draft = new.draft;
+    }
+
     /// Rellena título y descripción con lo que generó la IA.
     pub(crate) fn set_generated(
         &mut self,
@@ -1024,7 +1070,7 @@ impl PullForm {
             title: text(&self.title),
             body: self.body.read(cx).value().to_string(),
             source_branch: self.branch.clone(),
-            target_branch: text(&self.target),
+            target_branch: strip_remote(&text(&self.target), &self.remote).to_owned(),
             draft: self.draft,
             reviewers: split_list(&text(&self.reviewers)),
             labels: split_list(&text(&self.labels)),
@@ -1092,6 +1138,15 @@ impl Render for PullForm {
     }
 }
 
+/// `origin/main` → `main` si `origin` es el remoto del PR; el resto, igual.
+fn strip_remote<'a>(branch: &'a str, remote: &str) -> &'a str {
+    branch
+        .strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(branch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1103,6 +1158,16 @@ mod tests {
             "12-arreglar-el-bot-n-guardar"
         );
         assert_eq!(issue_branch(3, "¿?"), "issue-3");
+    }
+
+    #[test]
+    fn target_branches_lose_the_remote() {
+        assert_eq!(strip_remote("origin/main", "origin"), "main");
+        assert_eq!(strip_remote("origin/feature/x", "origin"), "feature/x");
+        assert_eq!(strip_remote("main", "origin"), "main");
+        assert_eq!(strip_remote("upstream/main", "origin"), "upstream/main");
+        assert_eq!(strip_remote("originales/x", "origin"), "originales/x");
+        assert_eq!(strip_remote("origin/", "origin"), "origin/");
     }
 
     #[test]
