@@ -12,7 +12,7 @@ use freekraken_history_view::{BlameView, FileHistoryView, HistoryEvent};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Operation;
 use freekraken_repo_state::{CompareState, DetailState, NodeId, RepoEvent, Repository};
-use freekraken_telemetry::{ACTIVITY_TARGET, RepoId, UsageEvent};
+use freekraken_telemetry::{ACTIVITY_TARGET, UsageEvent};
 use gpui::component::input::InputEvent;
 use gpui::{
     AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable as _, PathPromptOptions,
@@ -284,9 +284,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
-        self.services.usage.record(&UsageEvent::RepoOpened {
-            repo: RepoId::new(&self.services.paths.install_salt(), &root.to_string_lossy()),
-        });
+        self.services.usage.record(&UsageEvent::RepoOpened);
         if activate || self.active.is_none() {
             self.activate_tab(self.tabs.len() - 1, window, cx);
         }

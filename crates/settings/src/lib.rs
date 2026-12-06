@@ -195,6 +195,19 @@ mod tests {
     }
 
     #[test]
+    fn old_telemetry_fields_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "[privacy]\notlp_endpoint = \"http://x\"\ncrash_dsn = \"https://k@h/1\"\n",
+        )
+        .unwrap();
+        let privacy = load_with_env(&path, no_env()).unwrap().privacy;
+        assert_eq!(privacy.collector_dsn.as_deref(), Some("https://k@h/1"));
+    }
+
+    #[test]
     fn save_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/settings.toml");

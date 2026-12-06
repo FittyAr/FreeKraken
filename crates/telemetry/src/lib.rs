@@ -5,15 +5,23 @@
 //! | Logs técnicos | stderr + archivo rotativo diario | activos |
 //! | Activity Log | tabla `activity_log` ([`ACTIVITY_TARGET`]) | activo |
 //! | Auditoría | tabla `audit_log` ([`Auditor`]) | activa |
-//! | Telemetría de uso | cola local ([`UsageRecorder`]) | **opt-in** |
-//! | Trazas OTLP | endpoint configurado | **opt-in** |
-//! | Reportes de errores | DSN configurado | **opt-in** |
+//! | Telemetría de uso | cola local ([`UsageRecorder`]) → logs OTLP al [`Collector`] | **opt-in** |
+//! | Reportes de errores | panics depurados → [`Collector`] (protocolo de Sentry) | **opt-in** |
+//!
+//! Los logs técnicos, el Activity Log y la auditoría nunca salen del equipo.
+//! `docs/TELEMETRIA.md` detalla qué se envía.
 
 mod activity;
 pub mod audit;
+mod collector;
+pub mod crash;
 pub mod events;
+#[cfg(feature = "otlp")]
+mod upload;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -21,7 +29,26 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
 pub use activity::{ACTIVITY_TARGET, ActivityLayer, ActivitySink};
 pub use audit::Auditor;
-pub use events::{RepoId, UsageEvent, UsageRecorder};
+pub use collector::Collector;
+pub use events::{OperationResult, UsageEvent, UsageRecorder};
+
+/// Consentimiento que se puede cambiar en caliente desde la interfaz.
+#[derive(Debug, Clone, Default)]
+pub struct ConsentFlag(Arc<AtomicBool>);
+
+impl ConsentFlag {
+    pub fn new(enabled: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(enabled)))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn set(&self, enabled: bool) {
+        self.0.store(enabled, Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TelemetryError {
@@ -33,18 +60,18 @@ pub enum TelemetryError {
     Install(String),
 }
 
-/// Configuración de arranque. Los destinos remotos se pasan solo si el
-/// usuario dio su consentimiento.
+/// Configuración de arranque.
 pub struct TelemetryConfig {
     pub logs_dir: PathBuf,
     pub filter: String,
     pub json: bool,
     pub retention_days: u32,
     pub release: &'static str,
-    /// Endpoint OTLP/HTTP; `None` si no hay consentimiento.
-    pub otlp_endpoint: Option<String>,
-    /// DSN de reportes de errores; `None` si no hay consentimiento.
-    pub crash_dsn: Option<String>,
+    /// Servidor de telemetría; `None` en las compilaciones que no lo traen.
+    pub collector: Option<Collector>,
+    /// Consentimiento para los reportes de errores. Se consulta en cada
+    /// panic, así que retirarlo tiene efecto inmediato.
+    pub crash_reports: ConsentFlag,
     /// Destino del Activity Log.
     pub activity_sink: Option<Box<dyn ActivitySink>>,
 }
@@ -54,8 +81,8 @@ impl std::fmt::Debug for TelemetryConfig {
         f.debug_struct("TelemetryConfig")
             .field("logs_dir", &self.logs_dir)
             .field("filter", &self.filter)
-            .field("otlp", &self.otlp_endpoint.is_some())
-            .field("crash_reports", &self.crash_dsn.is_some())
+            .field("collector", &self.collector)
+            .field("crash_reports", &self.crash_reports.is_enabled())
             .finish_non_exhaustive()
     }
 }
@@ -75,8 +102,6 @@ type BoxedLayer = Box<dyn Layer<Base> + Send + Sync>;
 pub struct TelemetryGuard {
     reload: reload::Handle<EnvFilter, Registry>,
     _file: tracing_appender::non_blocking::WorkerGuard,
-    #[cfg(feature = "otlp")]
-    otel: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
     #[cfg(feature = "crash-reporting")]
     _sentry: Option<sentry::ClientInitGuard>,
 }
@@ -97,17 +122,6 @@ impl TelemetryGuard {
     }
 }
 
-impl Drop for TelemetryGuard {
-    fn drop(&mut self) {
-        #[cfg(feature = "otlp")]
-        if let Some(provider) = self.otel.take()
-            && let Err(err) = provider.shutdown()
-        {
-            eprintln!("freekraken: error al cerrar el exportador OTLP: {err}");
-        }
-    }
-}
-
 fn parse_filter(filter: &str) -> Result<EnvFilter, TelemetryError> {
     EnvFilter::try_new(filter).map_err(|_| TelemetryError::Filter(filter.to_owned()))
 }
@@ -123,15 +137,10 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
 
     // Reportes de errores: se inicializa antes que nada para capturar panics.
     #[cfg(feature = "crash-reporting")]
-    let sentry_guard = config.crash_dsn.as_deref().map(|dsn| {
-        sentry::init((
-            dsn,
-            sentry::ClientOptions::new()
-                .release(config.release)
-                .send_default_pii(false)
-                .attach_stacktrace(true),
-        ))
-    });
+    let sentry_guard = config
+        .collector
+        .as_ref()
+        .map(|collector| init_crash_reports(collector, config.release, config.crash_reports));
 
     let appender = tracing_appender::rolling::Builder::new()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
@@ -161,23 +170,6 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
         layers.push(ActivityLayer::new(BoxedSink(sink)).boxed());
     }
 
-    #[cfg(feature = "otlp")]
-    let otel = match config.otlp_endpoint.as_deref() {
-        Some(endpoint) => {
-            let (provider, layer) = otlp_layer(endpoint, config.release)?;
-            layers.push(layer);
-            Some(provider)
-        }
-        None => None,
-    };
-
-    #[cfg(feature = "crash-reporting")]
-    if sentry_guard.is_some() {
-        // Los avisos quedan como migas de pan; los errores se reportan.
-        layers.push(sentry::integrations::tracing::BreadcrumbLayer::new().boxed());
-        layers.push(sentry::integrations::tracing::ErrorLayer::new().boxed());
-    }
-
     tracing_subscriber::registry()
         .with(filter_layer)
         .with(layers)
@@ -187,37 +179,41 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
     Ok(TelemetryGuard {
         reload,
         _file: file_guard,
-        #[cfg(feature = "otlp")]
-        otel,
         #[cfg(feature = "crash-reporting")]
         _sentry: sentry_guard,
     })
 }
 
-#[cfg(feature = "otlp")]
-fn otlp_layer(
-    endpoint: &str,
+/// Cliente de reportes de errores. Solo captura panics (no los errores de
+/// los logs, que pueden nombrar rutas o ramas) y cada evento pasa por
+/// [`crash::sanitize_event`]. Sin consentimiento, el evento se descarta antes
+/// de salir.
+#[cfg(feature = "crash-reporting")]
+fn init_crash_reports(
+    collector: &Collector,
     release: &'static str,
-) -> Result<(opentelemetry_sdk::trace::SdkTracerProvider, BoxedLayer), TelemetryError> {
-    use opentelemetry::trace::TracerProvider as _;
-    use opentelemetry_otlp::WithExportConfig as _;
+    consent: ConsentFlag,
+) -> sentry::ClientInitGuard {
+    let before_send = move |event| consent.is_enabled().then(|| crash::sanitize_event(event));
+    let mut options = sentry::ClientOptions::new()
+        .release(release)
+        .send_default_pii(false)
+        .before_send(before_send)
+        .before_breadcrumb(|_| None)
+        .max_breadcrumbs(0);
+    // Sin nombre del equipo (el cliente pondría el hostname).
+    options.server_name = Some("".into());
+    options.in_app_include = vec!["freekraken"];
+    sentry::init((collector.dsn(), options))
+}
 
-    let exporter = opentelemetry_otlp::SpanExporter::builder()
-        .with_http()
-        .with_endpoint(endpoint)
-        .build()
-        .map_err(|e| TelemetryError::Install(e.to_string()))?;
-    let resource = opentelemetry_sdk::Resource::builder()
-        .with_service_name("freekraken")
-        .with_attribute(opentelemetry::KeyValue::new("service.version", release))
-        .build();
-    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
-        .with_batch_exporter(exporter)
-        .with_resource(resource)
-        .build();
-    let tracer = provider.tracer("freekraken");
-    let layer = tracing_opentelemetry::layer().with_tracer(tracer).boxed();
-    Ok((provider, layer))
+/// Empieza a enviar la cola de uso al servidor (si la compilación lo trae).
+/// Solo se envía mientras `recorder` tenga el consentimiento activo.
+pub fn start_uploads(recorder: &UsageRecorder, collector: &Collector, release: &'static str) {
+    #[cfg(feature = "otlp")]
+    upload::spawn(recorder.clone(), collector, release);
+    #[cfg(not(feature = "otlp"))]
+    let _ = (recorder, collector, release);
 }
 
 #[cfg(test)]

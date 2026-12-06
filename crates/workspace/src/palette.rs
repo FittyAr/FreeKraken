@@ -133,7 +133,14 @@ impl Workspace {
         };
         window.focus(&self.focus_handle, cx);
         match entry.target {
-            Target::Action(action) => window.dispatch_action(action, cx),
+            Target::Action(action) => {
+                self.services
+                    .usage
+                    .record(&freekraken_telemetry::UsageEvent::CommandInvoked {
+                        command: action.name(),
+                    });
+                window.dispatch_action(action, cx);
+            }
             Target::Home => self.show_home(window, cx),
             Target::Tab(ix) => self.activate_tab(ix, window, cx),
             Target::Repo(path) => self.open_paths(vec![path], window, cx),

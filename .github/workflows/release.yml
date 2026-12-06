@@ -59,7 +59,12 @@ jobs:
         with:
           toolchain: "1.100"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p freekraken
+      - name: Compilar
+        # Servidor de telemetría del proyecto (Atalaya). Solo se usa si el
+        # usuario lo acepta; sin el secreto, el binario no envía nada.
+        env:
+          FREEKRAKEN_TELEMETRY_DSN: ${{ secrets.FREEKRAKEN_TELEMETRY_DSN }}
+        run: cargo build --release --locked -p freekraken
 
       - name: Empaquetar (Linux)
         if: runner.os == 'Linux'

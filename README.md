@@ -75,7 +75,7 @@ typos
 
 ## Privacidad
 
-La telemetría de uso y los reportes de errores están **desactivados** hasta que se aceptan explícitamente. Nunca incluyen rutas, URLs, nombres de ramas ni contenido de los repositorios.
+La telemetría de uso y los reportes de errores están **desactivados** hasta que se aceptan explícitamente. Van a Atalaya, el servidor del proyecto, y nunca incluyen rutas, URLs, nombres de ramas, contenido de los repositorios ni identificadores. [docs/TELEMETRIA.md](docs/TELEMETRIA.md) detalla qué se envía y qué no.
 
 ## Licencia
 

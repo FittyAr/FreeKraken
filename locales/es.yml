@@ -90,7 +90,7 @@ empty:
   no_recent: "Todavía no abriste ningún repositorio"
 consent:
   title: "¿Nos ayudas a mejorar FreeKraken?"
-  body: "Puedes enviar estadísticas de uso anónimas y reportes de errores. Nunca incluyen rutas, URLs, nombres de ramas ni contenido. Puedes cambiarlo cuando quieras en Preferencias."
+  body: "Puedes enviar al servidor del proyecto (atalaya.fitty.ar) estadísticas de uso anónimas (qué funciones se usan y si fallan) y reportes de cierres inesperados. No llevan rutas, URLs, nombres de ramas, contenido ni ningún identificador tuyo o del equipo. Puedes cambiarlo cuando quieras en Preferencias."
   accept: "Compartir datos anónimos"
   decline: "No, gracias"
 status:
@@ -846,9 +846,9 @@ prefs:
   privacy:
     title: "Privacidad"
     telemetry: "Telemetría anónima"
-    telemetry_hint: "Métricas de uso sin rutas, URLs, ramas ni contenido."
+    telemetry_hint: "Qué funciones y operaciones se usan y si fallan, sin rutas, URLs, ramas, contenido ni identificadores. Se envía a atalaya.fitty.ar."
     crash_reports: "Informes de errores"
-    crash_reports_hint: "Se envían sin rutas, URLs, ramas ni contenido."
+    crash_reports_hint: "Si FreeKraken se cierra por un fallo, se envía dónde ocurrió en el código, la versión y el sistema, sin rutas, URLs, ramas ni contenido."
     remote_avatars: "Descargar avatares"
     remote_avatars_hint: "Pide los avatares de los autores a GitHub o Gravatar."
     activity_days: "Conservar el Activity Log (días)"

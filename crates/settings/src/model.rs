@@ -366,12 +366,16 @@ pub enum PullStrategy {
 pub struct Privacy {
     pub telemetry: Consent,
     pub crash_reports: Consent,
-    /// Endpoint OTLP/HTTP para telemetría (solo se usa con consentimiento).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Otro servidor de telemetría y reportes de errores, como DSN
+    /// (`https://<clave>@<host>/<id>`). Sin valor, el del proyecto. Solo se
+    /// usa con consentimiento; sirve para pruebas o un servidor propio.
+    #[serde(skip_serializing_if = "Option::is_none", alias = "crash_dsn")]
+    pub collector_dsn: Option<String>,
+    /// Obsoleto: la telemetría usa `collector_dsn`. Se acepta para no romper
+    /// archivos antiguos, pero se ignora.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
     pub otlp_endpoint: Option<String>,
-    /// DSN para reportes de errores (solo se usa con consentimiento).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub crash_dsn: Option<String>,
     /// Descargar avatares de autores (Gravatar o la cuenta de GitHub). Se
     /// envía el hash SHA-256 del correo, nunca el correo en claro.
     pub remote_avatars: bool,
@@ -386,8 +390,8 @@ impl Default for Privacy {
         Self {
             telemetry: Consent::default(),
             crash_reports: Consent::default(),
+            collector_dsn: None,
             otlp_endpoint: None,
-            crash_dsn: None,
             remote_avatars: false,
             activity_log_retention_days: 30,
             audit_log_retention_days: 180,

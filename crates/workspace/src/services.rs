@@ -6,7 +6,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 use freekraken_db::Database;
 use freekraken_settings::AppPaths;
-use freekraken_telemetry::{Auditor, UsageRecorder};
+use freekraken_telemetry::{Auditor, ConsentFlag, UsageRecorder};
 
 /// Dependencias de la UI que viven fuera de GPUI.
 #[derive(Clone)]
@@ -14,6 +14,9 @@ pub struct Services {
     pub paths: AppPaths,
     pub db: Arc<Database>,
     pub usage: UsageRecorder,
+    /// Consentimiento de los reportes de errores, que se consulta en cada
+    /// panic.
+    pub crash_reports: ConsentFlag,
     pub auditor: Auditor,
     /// Vigilar cambios en disco (preferencias y repos). Los tests lo
     /// desactivan: los hilos del watcher no son deterministas.
@@ -66,6 +69,7 @@ impl Services {
         Ok(Self {
             paths,
             usage: UsageRecorder::new(db.clone(), false),
+            crash_reports: ConsentFlag::new(false),
             auditor: Auditor::new(db.clone()),
             db,
             watch_files: false,

@@ -62,43 +62,6 @@ impl AppPaths {
         }
         std::fs::create_dir_all(self.logs_dir())
     }
-
-    /// Valor aleatorio propio de esta instalación, para anonimizar los
-    /// identificadores de la telemetría. Se crea la primera vez que se pide.
-    pub fn install_salt(&self) -> String {
-        let file = self.data_dir.join("install-salt");
-        if let Ok(salt) = std::fs::read_to_string(&file)
-            && salt.trim().len() >= 32
-        {
-            return salt.trim().to_owned();
-        }
-        let salt = random_hex();
-        if let Err(err) =
-            std::fs::create_dir_all(&self.data_dir).and_then(|()| std::fs::write(&file, &salt))
-        {
-            tracing::warn!(%err, "no se pudo guardar la sal de instalación");
-        }
-        salt
-    }
-}
-
-/// 32 caracteres hex a partir de las claves aleatorias que el sistema da a
-/// cada `RandomState`, mezcladas con la hora y el PID.
-fn random_hex() -> String {
-    use std::fmt::Write as _;
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let mut out = String::with_capacity(32);
-    for i in 0..2_u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(nanos);
-        h.write_u32(std::process::id());
-        h.write_u64(i);
-        let _ = write!(out, "{:016x}", h.finish());
-    }
-    out
 }
 
 #[cfg(test)]
@@ -119,16 +82,5 @@ mod tests {
             paths.database_file(),
             root.path().join("data/freekraken.db")
         );
-    }
-
-    #[test]
-    fn install_salt_is_random_and_stable() {
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        let pa = AppPaths::under(a.path());
-        let salt = pa.install_salt();
-        assert_eq!(salt.len(), 32);
-        assert_eq!(pa.install_salt(), salt);
-        assert_ne!(AppPaths::under(b.path()).install_salt(), salt);
     }
 }

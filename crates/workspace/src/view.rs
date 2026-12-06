@@ -301,6 +301,9 @@ impl Workspace {
         self.services
             .usage
             .set_enabled(settings.privacy.telemetry.enabled);
+        self.services
+            .crash_reports
+            .set(settings.privacy.crash_reports.enabled);
         if settings.appearance.density != self.settings.appearance.density {
             let height = freekraken_ui::row_height(settings.appearance.density);
             for tab in &self.tabs {
@@ -384,6 +387,7 @@ impl Workspace {
     fn decide_consent(&mut self, accepted: bool, cx: &mut Context<Self>) {
         let now = jiff::Timestamp::now();
         self.services.usage.set_enabled(accepted);
+        self.services.crash_reports.set(accepted);
         self.update_settings(cx, |s| {
             s.privacy.telemetry.decide(accepted, now);
             s.privacy.crash_reports.decide(accepted, now);

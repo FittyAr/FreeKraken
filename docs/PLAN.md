@@ -48,8 +48,8 @@ Versiones verificadas en crates.io el 2026-12-04. Se fijan con `[workspace.depen
 | **ORM / BD** | **Diesel** (`sqlite`) + `diesel_migrations` + `libsqlite3-sys` (`bundled`) | 2.4 | ORM síncrono, consultas verificadas en compilación, migraciones embebidas en el binario. Encaja con `background_spawn` de GPUI sin tokio |
 | Configuración | `serde`, `toml`/`toml_edit`, `figment2`, `schemars`, `directories` | — | Capas: defaults → usuario → repo → env. `toml_edit` conserva comentarios |
 | Logs | `tracing`, `tracing-subscriber`, `tracing-appender` | 0.1 / 0.3 / 0.2 | Logs rotativos diarios, nivel ajustable en caliente |
-| Telemetría | `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`, `tracing-opentelemetry` | 0.33 / 0.34 | Opt-in, endpoint OTLP configurable, cola local inspeccionable |
-| Crash reporting | `sentry` + `sentry-tracing` | 0.49 | Opt-in; panics y minidumps |
+| Telemetría | `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp` (logs) | 0.33 | Opt-in, eventos cerrados a Atalaya por OTLP/HTTP, cola local |
+| Crash reporting | `sentry` | 0.49 | Opt-in; solo panics, depurados con lista blanca |
 | Auditoría | `Auditor` (llamada explícita) → tabla `audit_log` (Diesel) | — | Append-only, garantizado con triggers de SQLite. Registra cada comando git, sus argumentos redactados, código de salida y OIDs antes/después. No pasa por filtros de logs, así que ninguna configuración puede descartar una entrada |
 | Errores | `thiserror` (librerías), `anyhow` (app) | 2 / 1 | Errores tipados que se traducen a diálogos con acciones |
 | Async / red | executor de GPUI + `tokio` en un puente aislado (`async_bridge`) | 1.54 | tokio solo para clientes HTTP |
@@ -252,9 +252,9 @@ Retención configurable: `activity_log` 30 días, `audit_log` 180 días. Ambos s
 | **Logs técnicos** | `tracing` + `tracing-appender` rotativo diario en `data_dir/logs/` (7 días). JSON opcional. Spans por operación git con duración | Siempre activos, nivel `info` |
 | **Activity Log** (visible para el usuario) | Capa `tracing` → tabla `activity_log`, con pestañas Aplicación y Repositorio | Siempre activo |
 | **Auditoría** | `Auditor::record` → `audit_log`. Triggers impiden UPDATE y el borrado de entradas de menos de un día; la purga por retención borra solo las antiguas | Siempre activa, local |
-| **Telemetría de uso** | Eventos tipados (`telemetry::Event` enum) → `telemetry_queue` → exportación OTLP con `opentelemetry-otlp` al endpoint configurado. IDs de repo hasheados; nunca rutas, URLs, nombres de rama ni contenido | **Desactivada (opt-in)**, consentimiento con fecha |
+| **Telemetría de uso** | Eventos tipados (`UsageEvent`) → `telemetry_queue` → logs OTLP con `opentelemetry-otlp` a Atalaya (`atalaya.fitty.ar`). Sin identificadores; nunca rutas, URLs, nombres de rama ni contenido. Ver `docs/TELEMETRIA.md` | **Desactivada (opt-in)**, consentimiento con fecha |
 | **Métricas de rendimiento** | Histogramas OTel: duración de status, revwalk, layout, primer pintado, fps del grafo | Locales; se exportan solo con opt-in |
-| **Crashes** | `sentry` + `sentry-tracing` (panics, minidumps). DSN configurable | **Desactivado (opt-in)** |
+| **Crashes** | `sentry` con el protocolo de Sentry hacia Atalaya. Solo panics; el evento se reconstruye con lista blanca (mensaje depurado, pila con rutas relativas, versión y sistema) | **Desactivado (opt-in)** |
 | **Errores y rendimiento visibles** | Entradas de la paleta: «Ver logs», «Ver errores», «Ver rendimiento», «Exportar paquete de soporte» (logs y config redactada) | — |
 
 ---
@@ -438,7 +438,7 @@ Cada fase termina con una release interna usable y sus criterios de aceptación.
 ## 14. Decisiones pendientes
 
 1. **Licencia del proyecto:** propuesta MIT OR Apache-2.0.
-2. **Endpoint de telemetría y crashes:** ¿servidor OTLP/Sentry propio, o solo exportación local hasta que exista uno?
+2. ~~**Endpoint de telemetría y crashes**~~: resuelto, Atalaya (`atalaya.fitty.ar`), propio del proyecto.
 3. **Registro de OAuth apps** (GitHub, GitLab, Bitbucket, Azure): ¿a nombre de quién?
 4. **Repositorio remoto:** ¿publicar en GitHub desde el inicio, público o privado?
 5. **Alcance de la Fase 1:** ¿empezar por Linux solamente y abrir Windows/macOS en la Fase 2 para ir más rápido?

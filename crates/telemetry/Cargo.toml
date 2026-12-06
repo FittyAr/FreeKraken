@@ -9,8 +9,8 @@ publish.workspace = true
 
 [features]
 default = ["otlp", "crash-reporting"]
-# Exportación OTLP de trazas (solo se activa con consentimiento).
-otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+# Envío de los eventos de uso como logs OTLP (solo con consentimiento).
+otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
 # Reportes de errores (solo se activa con consentimiento).
 crash-reporting = ["dep:sentry"]
 
@@ -23,12 +23,11 @@ opentelemetry_sdk = { workspace = true, optional = true }
 sentry = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
-tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

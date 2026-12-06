@@ -11,8 +11,8 @@ use freekraken_diff_view::{DiffTarget, DiffView, WipAction, status_color};
 use freekraken_git::{FileStatus, Oid, WipFile, WipSide, WorkingStatus};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{CommitOptions, Operation, Repository};
-use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_telemetry::audit::{NewAudit, Origin};
+use freekraken_telemetry::{ACTIVITY_TARGET, OperationResult, UsageEvent};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -505,6 +505,11 @@ impl Workspace {
             self.last_fetch
                 .insert(repo.entity_id(), std::time::Instant::now());
         }
+        self.services.usage.record(&UsageEvent::OperationFinished {
+            operation: outcome.kind,
+            result: operation_result(&outcome),
+            background,
+        });
         if background {
             // El fetch automático no molesta: sin conexión, solo queda en el log.
             if let Err(err) = &outcome.result {
@@ -973,6 +978,17 @@ fn push_rejected(error: &str) -> bool {
     .iter()
     .any(|needle| error.contains(needle))
         && !error.contains("protected branch")
+}
+
+/// Cómo terminó una operación, para la telemetría (sin el mensaje).
+fn operation_result(outcome: &freekraken_repo_state::OpOutcome) -> OperationResult {
+    match &outcome.result {
+        Ok(_) => OperationResult::Ok,
+        Err(_) if outcome.stopped => OperationResult::Stopped,
+        Err(err) if crate::git_actions::is_auth_error(err) => OperationResult::AuthFailed,
+        Err(err) if push_rejected(err) => OperationResult::Rejected,
+        Err(_) => OperationResult::Failed,
+    }
 }
 
 /// Casilla de una opción del commit.

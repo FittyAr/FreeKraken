@@ -90,7 +90,7 @@ empty:
   no_recent: "You haven't opened any repository yet"
 consent:
   title: "Help us improve FreeKraken?"
-  body: "You can send anonymous usage statistics and crash reports. They never include paths, URLs, branch names or content. You can change this anytime in Preferences."
+  body: "You can send the project's server (atalaya.fitty.ar) anonymous usage statistics (which features are used and whether they fail) and crash reports. They never include paths, URLs, branch names, content or any identifier of you or your computer. You can change this anytime in Preferences."
   accept: "Share anonymous data"
   decline: "No, thanks"
 status:
@@ -846,9 +846,9 @@ prefs:
   privacy:
     title: "Privacy"
     telemetry: "Anonymous telemetry"
-    telemetry_hint: "Usage metrics with no paths, URLs, branches or content."
+    telemetry_hint: "Which features and operations are used and whether they fail, with no paths, URLs, branches, content or identifiers. Sent to atalaya.fitty.ar."
     crash_reports: "Crash reports"
-    crash_reports_hint: "Sent with no paths, URLs, branches or content."
+    crash_reports_hint: "If FreeKraken crashes, it sends where in the code it happened, the version and the system, with no paths, URLs, branches or content."
     remote_avatars: "Download avatars"
     remote_avatars_hint: "Fetches author avatars from GitHub or Gravatar."
     activity_days: "Keep the Activity Log (days)"

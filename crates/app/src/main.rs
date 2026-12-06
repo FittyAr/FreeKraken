@@ -16,7 +16,8 @@ use freekraken_db::Database;
 use freekraken_settings::{AppPaths, Settings};
 use freekraken_telemetry::audit::{NewAudit, Origin};
 use freekraken_telemetry::{
-    ACTIVITY_TARGET, Auditor, TelemetryConfig, TelemetryGuard, UsageEvent, UsageRecorder,
+    ACTIVITY_TARGET, Auditor, Collector, ConsentFlag, TelemetryConfig, TelemetryGuard, UsageEvent,
+    UsageRecorder,
 };
 use freekraken_workspace::{Services, Workspace};
 use gpui::component::TitleBar;
@@ -218,12 +219,9 @@ fn main() -> anyhow::Result<()> {
             "{}",
             freekraken_i18n::t("activity.started")
         );
-        boot.services.usage.record(&UsageEvent::AppStarted {
-            version: env!("CARGO_PKG_VERSION"),
-            os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
-            startup_ms,
-        });
+        boot.services
+            .usage
+            .record(&UsageEvent::AppStarted { startup_ms });
     });
 
     drop(boot.telemetry);
@@ -289,6 +287,20 @@ fn eprintln_warning(err: &std::io::Error) {
     eprintln!("FreeKraken: sin instancia única ({err})");
 }
 
+const RELEASE: &str = concat!("freekraken@", env!("CARGO_PKG_VERSION"));
+
+/// Servidor de telemetría del proyecto. Lo pone el flujo de release al
+/// compilar; las compilaciones locales no lo traen y no envían nada.
+const PROJECT_COLLECTOR: Option<&str> = option_env!("FREEKRAKEN_TELEMETRY_DSN");
+
+/// El servidor configurado en las preferencias o, si no hay, el del proyecto.
+fn collector(configured: Option<&str>) -> Option<Collector> {
+    configured
+        .filter(|dsn| !dsn.trim().is_empty())
+        .or(PROJECT_COLLECTOR)
+        .and_then(Collector::from_dsn)
+}
+
 fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
     paths
         .ensure()
@@ -304,22 +316,16 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
     );
 
     let privacy = &settings.privacy;
+    let collector = collector(privacy.collector_dsn.as_deref());
+    let crash_reports = ConsentFlag::new(privacy.crash_reports.enabled);
     let telemetry = freekraken_telemetry::init(TelemetryConfig {
         logs_dir: paths.logs_dir(),
         filter: settings.logging.level.clone(),
         json: settings.logging.json,
         retention_days: settings.logging.retention_days,
-        release: concat!("freekraken@", env!("CARGO_PKG_VERSION")),
-        otlp_endpoint: privacy
-            .telemetry
-            .enabled
-            .then(|| privacy.otlp_endpoint.clone())
-            .flatten(),
-        crash_dsn: privacy
-            .crash_reports
-            .enabled
-            .then(|| privacy.crash_dsn.clone())
-            .flatten(),
+        release: RELEASE,
+        collector: collector.clone(),
+        crash_reports: crash_reports.clone(),
         activity_sink: Some(Box::new(db.clone())),
     })?;
 
@@ -343,9 +349,15 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         ..NewAudit::default()
     });
 
+    let usage = UsageRecorder::new(db.clone(), privacy.telemetry.enabled);
+    if let Some(collector) = &collector {
+        freekraken_telemetry::start_uploads(&usage, collector, RELEASE);
+    }
+
     let (askpass_env, askpass) = start_askpass();
     let services = Services {
-        usage: UsageRecorder::new(db.clone(), privacy.telemetry.enabled),
+        usage,
+        crash_reports,
         auditor,
         paths,
         db,

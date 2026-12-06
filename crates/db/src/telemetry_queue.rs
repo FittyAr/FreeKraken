@@ -59,6 +59,23 @@ pub fn ack(db: &Database, last_id: i32) -> Result<usize> {
     })
 }
 
+/// Deja como mucho `keep` eventos, descartando los más viejos.
+pub fn trim(db: &Database, keep: i64) -> Result<()> {
+    db.with(|conn| {
+        let newest_dropped: Option<i32> = telemetry_queue::table
+            .order(telemetry_queue::id.desc())
+            .offset(keep)
+            .select(telemetry_queue::id)
+            .first(conn)
+            .optional()?;
+        if let Some(id) = newest_dropped {
+            diesel::delete(telemetry_queue::table.filter(telemetry_queue::id.le(id)))
+                .execute(conn)?;
+        }
+        Ok(())
+    })
+}
+
 /// Vacía la cola (por ejemplo, al revocar el consentimiento).
 pub fn clear(db: &Database) -> Result<usize> {
     db.with(|conn| {
@@ -85,5 +102,18 @@ mod tests {
         assert_eq!(ack(&db, events[0].id).unwrap(), 1);
         assert_eq!(peek(&db, 10).unwrap().len(), 1);
         assert_eq!(clear(&db).unwrap(), 1);
+    }
+
+    #[test]
+    fn trim_keeps_the_newest() {
+        let db = Database::open_in_memory().unwrap();
+        for at in 0..5 {
+            push(&db, at, "repo_opened", "{}").unwrap();
+        }
+        trim(&db, 2).unwrap();
+        let left: Vec<_> = peek(&db, 10).unwrap().iter().map(|e| e.at_ms).collect();
+        assert_eq!(left, [3, 4]);
+        trim(&db, 10).unwrap();
+        assert_eq!(peek(&db, 10).unwrap().len(), 2);
     }
 }
