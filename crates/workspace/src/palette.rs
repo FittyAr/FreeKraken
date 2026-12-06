@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use freekraken_fuzzy::Fuzzy;
 use freekraken_git::Oid;
-use freekraken_i18n::{t, t_with};
+use freekraken_i18n::t;
 use freekraken_repo_state::NodeId;
 use freekraken_ui::IconName;
 use gpui::component::command::{Command, CommandItem, CommandState};
@@ -546,10 +546,7 @@ impl Workspace {
                                     .border_color(theme.border)
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(t_with(
-                                        "palette.count",
-                                        &[("count", &count.to_string())],
-                                    )),
+                                    .child(freekraken_i18n::t_count("palette.count", count, &[])),
                             )
                         }),
                 ),

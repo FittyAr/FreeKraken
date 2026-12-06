@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use freekraken_i18n::{t, t_with};
+use freekraken_i18n::t;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
@@ -408,9 +408,10 @@ impl Workspace {
                     .py_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(t_with(
+                    .child(freekraken_i18n::t_count(
                         "launchpad.scope",
-                        &[("count", &self.hosting.repos.len().to_string())],
+                        self.hosting.repos.len(),
+                        &[],
                     )),
             )
             .into_any_element()

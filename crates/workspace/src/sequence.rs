@@ -117,10 +117,8 @@ impl Workspace {
                     .take(8)
                     .map(|p| format!("• {}", p.display()))
                     .collect();
-                let mut body = t_with(
-                    "sequence.conflicts_ahead_body",
-                    &[("count", &conflicts.len().to_string())],
-                );
+                let mut body =
+                    freekraken_i18n::t_count("sequence.conflicts_ahead_body", conflicts.len(), &[]);
                 body.push_str("\n\n");
                 body.push_str(&list.join("\n"));
                 if conflicts.len() > list.len() {
@@ -448,7 +446,7 @@ impl Workspace {
                 .and_then(|tab| tab.repo.read(cx).snapshot().cloned())
                 .is_some_and(|s| s.working.staged.is_empty());
         let detail = if conflicts > 0 {
-            t_with("sequence.conflicts", &[("count", &conflicts.to_string())])
+            freekraken_i18n::t_count("sequence.conflicts", conflicts, &[])
         } else if empty {
             t("sequence.empty_step")
         } else {

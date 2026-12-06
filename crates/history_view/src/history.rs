@@ -223,7 +223,7 @@ impl FileHistoryView {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(t_with("history.count", &[("count", &count.to_string())])),
+                        .child(freekraken_i18n::t_count("history.count", count, &[])),
                 )
             })
             .child(div().flex_1())

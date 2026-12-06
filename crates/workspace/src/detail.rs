@@ -10,7 +10,7 @@
 use freekraken_diff_view::status_color;
 use freekraken_git::{CommitDetail, FileChange, Oid, Signature};
 use freekraken_graph_view::format::full_date;
-use freekraken_i18n::{t, t_with};
+use freekraken_i18n::t;
 use freekraken_repo_state::{
     CompareState, Comparison, DetailState, GraphItem, NodeId, RepoSnapshot, SignatureStatus,
 };
@@ -161,12 +161,13 @@ impl Workspace {
                         })),
                 )
             })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t("right.compare_hint")),
-            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t(
+                if cfg!(target_os = "macos") {
+                    "right.compare_hint_mac"
+                } else {
+                    "right.compare_hint"
+                },
+            )))
             .child(self.render_files(&detail.files, info.oid, None, cx))
             .into_any_element()
     }
@@ -270,7 +271,7 @@ impl Workspace {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(label(
-                        &t_with("right.files", &[("count", &files.len().to_string())]),
+                        &freekraken_i18n::t_count("right.files", files.len(), &[]),
                         cx,
                     ))
                     .child(div().flex_1())

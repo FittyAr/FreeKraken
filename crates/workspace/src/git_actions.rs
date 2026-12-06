@@ -400,10 +400,21 @@ impl Workspace {
             return;
         }
         let kind = request.kind;
-        let prompt = key.clone();
-        // Las preguntas de HTTPS se pueden recordar durante la sesión.
-        let can_remember =
-            kind != PromptKind::Confirm && freekraken_hosting::GitPrompt::parse(&prompt).is_some();
+        // Las preguntas de HTTPS se pueden recordar durante la sesión, y se
+        // muestran traducidas en vez del texto en inglés de git.
+        let parsed = freekraken_hosting::GitPrompt::parse(&key);
+        let can_remember = kind != PromptKind::Confirm && parsed.is_some();
+        let prompt = match &parsed {
+            Some(freekraken_hosting::GitPrompt::Password { host, user }) => {
+                t_with("askpass.password", &[("host", host), ("user", user)])
+            }
+            // Una contraseña pedida sin usuario en la URL.
+            Some(other) if kind == PromptKind::Secret => {
+                t_with("askpass.password_host", &[("host", other.host())])
+            }
+            Some(other) => t_with("askpass.username", &[("host", other.host())]),
+            None => key.clone(),
+        };
         let remember = Rc::new(std::cell::Cell::new(true));
         let workspace = cx.entity().downgrade();
         let pending = Rc::new(std::cell::RefCell::new(Some(request)));

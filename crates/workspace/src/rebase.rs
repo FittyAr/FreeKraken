@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use freekraken_git::{Oid, RepoReader};
-use freekraken_i18n::{t, t_count, t_with};
+use freekraken_i18n::{t, t_count};
 use freekraken_repo_state::{GraphItem, Operation, RebaseAction, RebaseStep, RepoSnapshot};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
@@ -342,10 +342,7 @@ impl Workspace {
                     })
             };
             dialog
-                .title(t_with(
-                    "rebase.title",
-                    &[("count", &count.to_string()), ("base", &base.short(7))],
-                ))
+                .title(t_count("rebase.title", count, &[("base", &base.short(7))]))
                 .w(px(760.))
                 .children(notes.iter().map(|note| {
                     div()

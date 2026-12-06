@@ -93,10 +93,7 @@ impl Workspace {
         tracing::info!(
             target: ACTIVITY_TARGET,
             "{}",
-            t_with(
-                "bulk.started",
-                &[("action", &label), ("group", group), ("count", &repos.len().to_string())]
-            )
+            freekraken_i18n::t_count("bulk.started", repos.len(), &[("action", &label), ("group", group)])
         );
         self.bulk = Some(BulkJob {
             group: group.to_owned(),

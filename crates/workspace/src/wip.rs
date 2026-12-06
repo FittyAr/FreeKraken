@@ -724,7 +724,7 @@ impl Workspace {
                     .label(if commit.amend {
                         t("wip.amend_button")
                     } else {
-                        t_with("wip.commit_button", &[("count", &staged_count.to_string())])
+                        freekraken_i18n::t_count("wip.commit_button", staged_count, &[])
                     })
                     .disabled(!can_commit)
                     .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),

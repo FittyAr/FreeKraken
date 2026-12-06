@@ -944,13 +944,10 @@ impl Workspace {
     /// curso o cómo terminó la última, y el avance de las acciones en lote.
     pub fn announcement(&self, cx: &App) -> String {
         if let Some(job) = &self.bulk {
-            return t_with(
+            return freekraken_i18n::t_count(
                 "a11y.bulk",
-                &[
-                    ("group", &job.group),
-                    ("done", &job.done.to_string()),
-                    ("total", &job.total.to_string()),
-                ],
+                job.total,
+                &[("group", &job.group), ("done", &job.done.to_string())],
             );
         }
         let Some(tab) = self.active_tab() else {
@@ -993,12 +990,10 @@ impl Workspace {
         let mut text = format!("{} · {head}", repo.display_name());
         if let Some(ms) = repo.last_load_ms() {
             text.push_str(" · ");
-            text.push_str(&t_with(
+            text.push_str(&freekraken_i18n::t_count(
                 "status.loaded",
-                &[
-                    ("count", &snapshot.items.len().to_string()),
-                    ("ms", &ms.to_string()),
-                ],
+                snapshot.items.len(),
+                &[("ms", &ms.to_string())],
             ));
         }
         text

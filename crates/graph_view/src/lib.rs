@@ -395,9 +395,10 @@ impl GraphView {
                     ("total", &self.matches.len().to_string()),
                 ],
             )),
-            (true, None) => Some(t_with(
+            (true, None) => Some(freekraken_i18n::t_count(
                 "graph.match_count",
-                &[("count", &self.matches.len().to_string())],
+                self.matches.len(),
+                &[],
             )),
         };
         let no_matches = self.matches.is_empty();
@@ -635,9 +636,10 @@ impl GraphView {
                     Button::new("graph-show-all")
                         .ghost()
                         .xsmall()
-                        .label(t_with(
+                        .label(freekraken_i18n::t_count(
                             "graph.show_all",
-                            &[("count", &snapshot.items.len().to_string())],
+                            snapshot.items.len(),
+                            &[],
                         ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_show_all(&ShowAll, window, cx);
@@ -804,7 +806,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
     let node_color = lane_color(data.row.color as usize, ctx.dark);
     let (message, author, when, sha, muted) = match &data.item {
         GraphItem::Wip(status) => (
-            t_with("graph.wip", &[("count", &status.total().to_string())]),
+            freekraken_i18n::t_count("graph.wip", status.total() as usize, &[]),
             String::new(),
             String::new(),
             String::new(),

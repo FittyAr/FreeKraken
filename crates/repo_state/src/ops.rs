@@ -453,7 +453,7 @@ impl Operation {
 }
 
 fn count_label(key: &str, count: usize) -> String {
-    t_with(key, &[("count", &count.to_string())])
+    freekraken_i18n::t_count(key, count, &[])
 }
 
 /// La secuencia que continúa, aborta o salta una operación a medias.
