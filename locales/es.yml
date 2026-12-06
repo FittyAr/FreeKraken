@@ -155,6 +155,7 @@ diff:
   stage_lines: "Stagear líneas"
   unstage_lines: "Quitar líneas"
   discard_lines: "Descartar líneas"
+  lines_hint: "Selecciona líneas en el margen para elegir solo esas"
   stage_block: "Stagear este bloque"
   unstage_block: "Quitar este bloque del stage"
   wip_staged: "Stageado"
@@ -206,6 +207,7 @@ home:
   no_group: "Sin grupo"
   remove: "Quitar de la lista (no borra nada del disco)"
   missing: "No encontrado"
+  not_a_repo: "No es un repositorio"
 
 palette:
   fetch: "Fetch de todos los remotos"
@@ -250,7 +252,7 @@ palette:
   lfs_pull: "Descargar archivos LFS"
   accounts: "Cuentas de hosting"
   create_pull: "Crear pull request de la rama actual"
-  create_issue: "Crear una issue…"
+  create_issue: "Crear un issue…"
   fork: "Hacer fork del repositorio"
   launchpad: "Abrir o cerrar el Launchpad"
   publish: "Publicar repositorio en una cuenta"
@@ -484,7 +486,7 @@ conflict:
   external: "Abrir en la herramienta de merge externa"
   mark_resolved: "Marcar resuelto"
   mark_resolved_tip: "Marcar resuelto con el contenido actual del archivo"
-  save: "Guardar y marcar resuelto"
+  save: "Guardar y resolver"
   hint: "Elige en cada conflicto qué conservar: la parte actual, la entrante o ambas. La base común se muestra como referencia."
 
 rebase:
@@ -568,7 +570,7 @@ hosting:
   open_web: "Abrir en el navegador"
 
 issues:
-  create_branch: "Crear rama para la issue"
+  create_branch: "Crear rama para el issue"
   state_closed: "Cerrada"
   edit: "Editar"
   close: "Cerrar issue"
@@ -577,9 +579,9 @@ issues:
   created: "Issue #%{number} creada"
   save: "Guardar"
   create: "Crear issue"
-  edit_title: "Editar la issue"
-  create_title: "Nueva issue"
-  new: "Nueva issue"
+  edit_title: "Editar el issue"
+  create_title: "Nuevo issue"
+  new: "Nuevo issue"
 
 pulls:
   body: "Descripción"

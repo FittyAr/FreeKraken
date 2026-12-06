@@ -102,6 +102,8 @@ opener = { version = "0.9", features = ["reveal"] }
 interprocess = "2"
 shell-words = "1"
 url = "2"
+# Quitar tildes al generar nombres de rama.
+unicode-normalization = "0.1"
 # Codificaciones del editor integrado.
 encoding_rs = "0.8"
 chardetng = "1"

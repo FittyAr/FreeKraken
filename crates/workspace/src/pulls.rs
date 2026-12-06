@@ -60,8 +60,10 @@ pub(crate) fn pull_branch(number: u64) -> String {
 
 /// Rama sugerida para trabajar en una issue: `123-titulo-corto`.
 pub(crate) fn issue_branch(number: u64, title: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
     let mut slug = String::new();
-    for c in title.chars() {
+    // «botón» → «boton»: se descompone cada letra y se quitan las tildes.
+    for c in title.nfd().filter(|c| !is_combining_mark(*c)) {
         if c.is_ascii_alphanumeric() {
             slug.push(c.to_ascii_lowercase());
         } else if !slug.ends_with('-') && !slug.is_empty() {
@@ -857,18 +859,21 @@ impl Workspace {
                     (MergeMethod::Squash, "pulls.squash"),
                     (MergeMethod::Rebase, "pulls.rebase"),
                 ];
-                body = body.child(h_flex().gap_1().children(methods.into_iter().map(
-                    |(method, key)| {
-                        Button::new(SharedString::from(format!("pull-{key}")))
-                            .small()
-                            .when(method == MergeMethod::Merge, ButtonVariants::primary)
-                            .label(t(key))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_merge(number, method, key, window, cx);
-                            }))
-                    },
-                )));
+                body = body.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(methods.into_iter().map(|(method, key)| {
+                            Button::new(SharedString::from(format!("pull-{key}")))
+                                .small()
+                                .when(method == MergeMethod::Merge, ButtonVariants::primary)
+                                .label(t(key))
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_merge(number, method, key, window, cx);
+                                }))
+                        })),
+                );
             }
             if !pr.body.trim().is_empty() {
                 body = body.child(text_block(&pr.body, cx));
@@ -1766,9 +1771,10 @@ mod tests {
     fn issue_branches_are_slugged() {
         assert_eq!(
             issue_branch(12, "Arreglar: el botón ¡Guardar!"),
-            "12-arreglar-el-bot-n-guardar"
+            "12-arreglar-el-boton-guardar"
         );
         assert_eq!(issue_branch(3, "¿?"), "issue-3");
+        assert_eq!(issue_branch(7, "Año de la canción"), "7-ano-de-la-cancion");
     }
 
     #[test]

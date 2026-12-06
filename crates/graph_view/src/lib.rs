@@ -58,6 +58,8 @@ actions!(
 const LANE_WIDTH: f32 = 16.0;
 /// Margen a cada lado de los carriles.
 const GRAPH_PAD: f32 = 6.0;
+/// Ancho mínimo de la columna del grafo para que quepa su título.
+const GRAPH_TITLE_MIN: f32 = 56.0;
 /// Diámetro del nodo con iniciales.
 const AVATAR: f32 = 18.0;
 /// Diámetro del punto de merge.
@@ -436,7 +438,8 @@ impl GraphView {
             .child(
                 div()
                     .key_context(SEARCH_CONTEXT)
-                    .w(px(260.))
+                    .w(px(320.))
+                    .flex_shrink_0()
                     .on_action(cx.listener(Self::on_clear_search))
                     .child(
                         Input::new(&self.search)
@@ -614,7 +617,13 @@ impl GraphView {
                     .flex_shrink_0()
                     .px_2()
                     .truncate()
-                    .child(t("graph.col.graph")),
+                    // Con uno o dos carriles el título no cabe: basta el icono.
+                    .when(graph_width < px(GRAPH_TITLE_MIN), |this| {
+                        this.child(Icon::new(IconName::GitCommitHorizontal).xsmall())
+                    })
+                    .when(graph_width >= px(GRAPH_TITLE_MIN), |this| {
+                        this.child(t("graph.col.graph"))
+                    }),
             )
             .child(cell(None, "graph.col.message"))
             .when(s.show_author, |this| {

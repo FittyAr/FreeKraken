@@ -529,12 +529,13 @@ impl Workspace {
                     .child(repo.path.clone()),
             )
             .when(repo.missing, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child(t("home.missing")),
-                )
+                // Solo se mira el disco para los marcados, que son pocos.
+                let key = if std::path::Path::new(&repo.path).is_dir() {
+                    "home.not_a_repo"
+                } else {
+                    "home.missing"
+                };
+                this.child(div().text_xs().text_color(theme.danger).child(t(key)))
             })
             .child(
                 h_flex()

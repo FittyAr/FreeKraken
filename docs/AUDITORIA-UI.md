@@ -11,6 +11,25 @@ Severidades:
 - **Medio**: molesta o confunde, pero hay forma de seguir.
 - **Menor**: texto, pulido.
 
+## Estado de las correcciones (2026-12-06)
+
+Todos los hallazgos críticos (C1–C7) y altos (A1–A11) están corregidos, con tests que fallan sin la corrección. De los medios y menores quedan solo los de esta lista:
+
+- **No se pueden corregir desde la app.** gpui-kit no trae traducción al español y su sistema de traducciones es privado. Siguen en inglés:
+  - «unchanged lines» del diff;
+  - las etiquetas internas de la herramienta de conflictos;
+  - «Search…» de Preferencias.
+- **No reproducidos al volver a probar.** La barra del diff ya no se corta con el tamaño de ventana de la prueba. «Explicar con IA» ahora solo aparece con la IA configurada, y así no se volvió a probar. El tooltip del nombre de archivo ya no tapa el menú contextual. La lista de Recientes muestra todos los repos de la base de datos.
+- **Decisión pendiente.** «Actualizar automáticamente» sigue activado por defecto: hace una petición de red al arrancar, sin datos del usuario.
+- **Sin servidor para volver a probar.** El caso del «OK» del diálogo de fusionar un PR (A1). Ese diálogo usa ahora la confirmación común, que sí se probó.
+
+Además del arreglo directo, se añadió lo siguiente:
+
+- **Recientes:** distinguen «No encontrado» de «No es un repositorio».
+- **Pestañas:** dos pestañas con el mismo nombre añaden la carpeta que las contiene.
+- **Diff del WIP:** menú contextual para stagear, quitar o descartar las líneas seleccionadas o el archivo, y una pista que explica que se eligen líneas en el margen.
+- **Ramas para un issue:** el nombre ya no rompe las tildes («botón» → `boton`).
+
 ---
 
 ## Críticos

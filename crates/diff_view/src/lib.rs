@@ -30,6 +30,7 @@ use gpui::component::diff::{
     Diff, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide,
     DiffState,
 };
+use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui::component::{h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -493,74 +494,87 @@ impl DiffView {
         let partial = self
             .file_diff()
             .is_some_and(|d| d.status == FileStatus::Modified && !d.binary && !d.too_large);
-        h_flex().gap_1().map(|this| match side {
-            WipSide::Unstaged => this
-                .when(partial && has_selection, |this| {
-                    this.child(
-                        Button::new("wip-stage-lines")
+        h_flex()
+            .gap_1()
+            .min_w_0()
+            .when(partial && !has_selection, |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t("diff.lines_hint")),
+                )
+            })
+            .map(|this| match side {
+                WipSide::Unstaged => this
+                    .when(partial && has_selection, |this| {
+                        this.child(
+                            Button::new("wip-stage-lines")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::Plus))
+                                .label(t("diff.stage_lines"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_selection(false, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("wip-discard-lines")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::Undo2))
+                                .label(t("diff.discard_lines"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_selection(true, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("wip-stage-file")
                             .small()
-                            .outline()
+                            .primary()
                             .icon(Icon::new(IconName::Plus))
-                            .label(t("diff.stage_lines"))
+                            .label(t("diff.stage_file"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply_selection(false, cx);
+                                this.file_action(WipAction::Stage, cx);
                             })),
                     )
                     .child(
-                        Button::new("wip-discard-lines")
+                        Button::new("wip-discard-file")
                             .small()
-                            .outline()
+                            .ghost()
                             .icon(Icon::new(IconName::Undo2))
-                            .label(t("diff.discard_lines"))
+                            .hint(t("diff.discard_file"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply_selection(true, cx);
+                                this.file_action(WipAction::Discard, cx);
                             })),
-                    )
-                })
-                .child(
-                    Button::new("wip-stage-file")
-                        .small()
-                        .primary()
-                        .icon(Icon::new(IconName::Plus))
-                        .label(t("diff.stage_file"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.file_action(WipAction::Stage, cx);
-                        })),
-                )
-                .child(
-                    Button::new("wip-discard-file")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(IconName::Undo2))
-                        .hint(t("diff.discard_file"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.file_action(WipAction::Discard, cx);
-                        })),
-                ),
-            WipSide::Staged => this
-                .when(partial && has_selection, |this| {
-                    this.child(
-                        Button::new("wip-unstage-lines")
+                    ),
+                WipSide::Staged => this
+                    .when(partial && has_selection, |this| {
+                        this.child(
+                            Button::new("wip-unstage-lines")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::Minus))
+                                .label(t("diff.unstage_lines"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_selection(false, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("wip-unstage-file")
                             .small()
                             .outline()
                             .icon(Icon::new(IconName::Minus))
-                            .label(t("diff.unstage_lines"))
+                            .label(t("diff.unstage_file"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply_selection(false, cx);
+                                this.file_action(WipAction::Unstage, cx);
                             })),
-                    )
-                })
-                .child(
-                    Button::new("wip-unstage-file")
-                        .small()
-                        .outline()
-                        .icon(Icon::new(IconName::Minus))
-                        .label(t("diff.unstage_file"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.file_action(WipAction::Unstage, cx);
-                        })),
-                ),
-        })
+                    ),
+            })
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -807,10 +821,20 @@ impl DiffView {
                     .hover_highlight(DiffHoverHighlight::Line)
                     .size_full();
                 match self.wip_side() {
-                    Some(side) => self.with_block_markers(diff, side, cx),
-                    None => diff,
+                    Some(side) => {
+                        let view = cx.entity().downgrade();
+                        div()
+                            .id("wip-diff-body")
+                            .size_full()
+                            .child(self.with_block_markers(diff, side, cx))
+                            .context_menu(move |popup, _, cx| match view.upgrade() {
+                                Some(view) => wip_menu(&view, side, popup, cx),
+                                None => popup,
+                            })
+                            .into_any_element()
+                    }
+                    None => diff.into_any_element(),
                 }
-                .into_any_element()
             }
             Content::Binary { diff, old, new } => {
                 render_binary(diff, old.as_ref(), new.as_ref(), cx)
@@ -853,6 +877,49 @@ impl DiffView {
                         }
                     })
             })
+    }
+}
+
+/// Menú contextual del diff del WIP: las mismas acciones que la barra, sobre
+/// las líneas seleccionadas en el margen o el archivo entero.
+fn wip_menu(view: &Entity<DiffView>, side: WipSide, popup: PopupMenu, cx: &App) -> PopupMenu {
+    let this = view.read(cx);
+    let partial = this
+        .file_diff()
+        .is_some_and(|d| d.status == FileStatus::Modified && !d.binary && !d.too_large);
+    // La selección se toma al abrir el menú: el clic en una opción puede
+    // llegar al diff y deshacerla antes de que se ejecute.
+    let picks = Rc::new(if partial {
+        this.selection_picks(cx)
+    } else {
+        Vec::new()
+    });
+    let has_selection = !picks.is_empty();
+    let lines = |label: String, discard: bool| {
+        let (view, picks) = (view.clone(), picks.clone());
+        PopupMenuItem::new(label)
+            .disabled(!has_selection)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| this.apply_picks(&picks, discard, cx));
+            })
+    };
+    let file = |label: String, action: WipAction| {
+        let view = view.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            view.update(cx, |this, cx| this.file_action(action, cx));
+        })
+    };
+    match side {
+        WipSide::Unstaged => popup
+            .item(lines(t("diff.stage_lines"), false))
+            .item(lines(t("diff.discard_lines"), true))
+            .separator()
+            .item(file(t("diff.stage_file"), WipAction::Stage))
+            .item(file(t("diff.discard_file"), WipAction::Discard)),
+        WipSide::Staged => popup
+            .item(lines(t("diff.unstage_lines"), false))
+            .separator()
+            .item(file(t("diff.unstage_file"), WipAction::Unstage)),
     }
 }
 

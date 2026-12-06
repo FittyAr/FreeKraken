@@ -3,18 +3,25 @@
 //! Cada campo lee y escribe `settings.toml` a través de la vista raíz: los
 //! cambios se aplican al momento y se guardan en segundo plano.
 
+use std::rc::Rc;
+
 use freekraken_i18n::t;
 use freekraken_launcher::AppKind;
 use freekraken_settings::{AiProvider, Settings, ThemeChoice};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::setting::{
     AnySettingField, NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage,
     Settings as SettingsView,
 };
-use gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
-use gpui::{App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, div};
+use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Anchor, App, Axis, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
+    div,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -124,7 +131,7 @@ impl Fields {
     ) -> SettingField<SharedString> {
         let read = self.read(get);
         let ws = self.0.clone();
-        SettingField::dropdown(options, read, move |value: SharedString, cx| {
+        dropdown(options, read, move |value: SharedString, cx| {
             ws.update(cx, |ws, cx| ws.update_settings(cx, |s| set(s, &value)));
         })
     }
@@ -156,6 +163,49 @@ fn item(key: &str, field: impl AnySettingField + 'static) -> SettingItem {
 /// Campo con una explicación debajo (clave `<clave>_hint`).
 fn described(key: &str, field: impl AnySettingField + 'static) -> SettingItem {
     SettingItem::new(t(key), field).description(t(&format!("{key}_hint")))
+}
+
+/// Desplegable de opciones. El de gpui-kit abre el menú alineado a la
+/// derecha del botón; cuando el campo ocupa todo el ancho (debajo del
+/// título) se abre alineado a la izquierda, justo debajo.
+fn dropdown(
+    options: Vec<(SharedString, SharedString)>,
+    read: impl Fn(&App) -> SharedString + 'static,
+    write: impl Fn(SharedString, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let options = Rc::new(options);
+    let write = Rc::new(write);
+    SettingField::render(move |render, _, cx| {
+        let current = read(cx);
+        let label = options
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map_or_else(|| current.clone(), |(_, label)| label.clone());
+        let vertical = render.layout() == Axis::Vertical;
+        let anchor = if vertical {
+            Anchor::TopLeft
+        } else {
+            Anchor::TopRight
+        };
+        let (options, write) = (options.clone(), write.clone());
+        Button::new("btn")
+            .when(vertical, gpui::Styled::w_full)
+            .label(label)
+            .dropdown_caret(true)
+            .outline()
+            .disabled(render.is_disabled())
+            .with_size(render.size())
+            .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
+                options.iter().fold(menu, |menu, (value, label)| {
+                    let (value, write) = (value.clone(), write.clone());
+                    menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(value == current)
+                            .on_click(move |_, _, cx| write(value.clone(), cx)),
+                    )
+                })
+            })
+    })
 }
 
 /// Lista de apps para elegir: la automática y las detectadas.
@@ -454,7 +504,7 @@ impl Workspace {
                         let ids: Vec<String> =
                             apps.editors.iter().map(|(id, _)| id.clone()).collect();
                         let ws = cx.entity();
-                        SettingField::dropdown(
+                        dropdown(
                             app_options(&apps.editors),
                             move |cx| {
                                 let value = ws
@@ -491,7 +541,7 @@ impl Workspace {
                         let ids: Vec<String> =
                             apps.terminals.iter().map(|(id, _)| id.clone()).collect();
                         let ws = cx.entity();
-                        SettingField::dropdown(
+                        dropdown(
                             app_options(&apps.terminals),
                             move |cx| {
                                 let value = ws

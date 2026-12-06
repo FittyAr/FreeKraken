@@ -155,6 +155,7 @@ diff:
   stage_lines: "Stage lines"
   unstage_lines: "Unstage lines"
   discard_lines: "Discard lines"
+  lines_hint: "Select lines in the gutter to pick only those"
   stage_block: "Stage this block"
   unstage_block: "Unstage this block"
   wip_staged: "Staged"
@@ -206,6 +207,7 @@ home:
   no_group: "No group"
   remove: "Remove from the list (deletes nothing on disk)"
   missing: "Not found"
+  not_a_repo: "Not a repository"
 
 palette:
   fetch: "Fetch all remotes"
@@ -484,7 +486,7 @@ conflict:
   external: "Open in the external merge tool"
   mark_resolved: "Mark resolved"
   mark_resolved_tip: "Mark resolved with the file's current content"
-  save: "Save and mark resolved"
+  save: "Save and resolve"
   hint: "Choose what to keep in each conflict: the current part, the incoming one or both. The common base is shown for reference."
 
 rebase:

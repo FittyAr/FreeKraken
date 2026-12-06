@@ -4,7 +4,7 @@ Cliente Git de escritorio libre y multiplataforma, escrito en Rust con [GPUI](ht
 
 Une un flujo de trabajo guiado (staging por línea, stash automático, deshacer, integración con PRs) con una interfaz visual centrada en el grafo de commits (pestañas, arrastrar y soltar, rebase interactivo visual, herramienta de conflictos de tres paneles).
 
-> **Estado:** Fase 0 — fundaciones. Todavía no abre repositorios. Ver la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta).
+> **Estado:** 1.0 publicada, con las cinco fases de la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta) completas: visor, flujo diario, operaciones avanzadas, PRs e issues, y productividad. Lo pendiente está en cada fase del plan.
 
 ## Documentación
 
@@ -48,11 +48,28 @@ typos
 | Crate | Responsabilidad |
 |---|---|
 | `crates/app` | Binario: CLI, arranque, ventana principal |
-| `crates/workspace` | Vista raíz: barras, paneles, acciones y atajos |
-| `crates/ui` | Capa de diseño sobre gpui-kit: tema, iconos, paleta |
+| `crates/workspace` | Vista raíz: pestañas, barras, paneles, acciones y atajos |
+| `crates/ui` | Capa de diseño sobre gpui-kit: tema, iconos y widgets compartidos |
+| `crates/graph_view` | Grafo de commits: columnas, carriles, etiquetas y nodo WIP |
+| `crates/diff_view` | Diff unificado o dividido, con resaltado e imágenes |
+| `crates/history_view` | Historial y blame de archivos |
+| `crates/editor_view` | Editor integrado con codificaciones y vista previa de Markdown |
+| `crates/terminal_view` | Terminal integrada sobre un PTY |
+| `crates/repo_state` | Estado de cada repo abierto: snapshot, carga en segundo plano y vigilancia |
+| `crates/git` | Tipos de dominio Git, trait de lectura y errores (sin GPUI) |
+| `crates/git_gix` | Lecturas rápidas con gitoxide |
+| `crates/git_cli` | Mutaciones con el binario `git` |
+| `crates/graph` | Layout de carriles del grafo (puro) |
+| `crates/hosting` | Cuentas, PRs, issues y repos remotos de los proveedores |
+| `crates/askpass` | Credenciales de git y ssh pedidas a la ventana |
+| `crates/ai` | Asistente de IA opcional con clave propia |
+| `crates/avatars` | Avatares de autores con caché en disco |
+| `crates/fuzzy` | Búsqueda difusa |
+| `crates/launcher` | Apps externas, enlaces `freekraken://` e instancia única |
 | `crates/settings` | Preferencias en TOML con capas y recarga en caliente |
 | `crates/db` | SQLite con Diesel: repos, Activity Log, auditoría, cola de telemetría |
 | `crates/telemetry` | Logs, Activity Log, auditoría, telemetría y reportes de errores (opt-in) |
+| `crates/updater` | Actualizador con verificación de firma minisign |
 | `crates/i18n` | Traducciones (`locales/*.yml`) |
 | `crates/test_support` | Repos Git deterministas para tests |
 

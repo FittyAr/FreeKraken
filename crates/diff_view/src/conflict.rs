@@ -295,6 +295,7 @@ impl ConflictView {
                 Button::new("conflict-save")
                     .small()
                     .primary()
+                    .flex_shrink_0()
                     .label(t("conflict.save"))
                     .disabled(!ready)
                     .on_click(cx.listener(|this, _, _, cx| {
