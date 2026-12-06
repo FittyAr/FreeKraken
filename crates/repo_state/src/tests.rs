@@ -262,7 +262,7 @@ fn an_empty_cherry_pick_is_a_failure_that_can_be_skipped(cx: &mut TestAppContext
     let entity = open(cx, &repo);
 
     entity.update(cx, |r, cx| {
-        r.run(Operation::CherryPick(vec![picked.parse().unwrap()]), cx)
+        r.run(Operation::CherryPick(vec![picked.parse().unwrap()]), cx);
     });
     cx.run_until_parked();
     entity.read_with(cx, |r, _| {
