@@ -491,6 +491,15 @@ clone:
 
 init:
   prompt: "Crear repositorio aquí"
+  refused: "No se puede crear un repositorio en la raíz del sistema."
+  inside_title: "Esta carpeta ya está en un repositorio"
+  inside_body: "%{path} ya es un repositorio y contiene la carpeta elegida. ¿Abrirlo?"
+  open_existing: "Abrir el repositorio"
+  confirm_title: "¿Crear un repositorio aquí?"
+  confirm_home: "Es tu carpeta personal. Git empezaría a seguir los cambios de todos tus archivos y cualquier programa de Git la vería como un repositorio."
+  confirm_body_one: "La carpeta tiene %{count} elemento. Git empezará a seguir los cambios de todo lo que contiene."
+  confirm_body_other: "La carpeta tiene %{count} elementos. Git empezará a seguir los cambios de todo lo que contiene."
+  create: "Crear repositorio"
 
 patch:
   saved: "Parche guardado en %{path}"

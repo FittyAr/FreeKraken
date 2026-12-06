@@ -52,6 +52,17 @@ pub fn t_with(key: &str, args: &[(&str, &str)]) -> String {
     rust_i18n::replace_patterns(&template, &names, &values)
 }
 
+/// Texto con una cantidad: `{key}_one` si `count` es 1 y `{key}_other` si
+/// no (la regla de los idiomas incluidos), con `%{count}` y los demás
+/// valores reemplazados.
+pub fn t_count(key: &str, count: usize, args: &[(&str, &str)]) -> String {
+    let form = if count == 1 { "one" } else { "other" };
+    let count = count.to_string();
+    let mut all = vec![("count", count.as_str())];
+    all.extend_from_slice(args);
+    t_with(&format!("{key}_{form}"), &all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +126,21 @@ mod tests {
         assert_eq!(t("app.name"), "FreeKraken");
         assert_eq!(t("empty.title"), "No hay repositorios abiertos");
         assert_eq!(t_with("status.zoom", &[("percent", "120")]), "120 %");
+        assert_eq!(
+            t_count("init.confirm_body", 1, &[]),
+            "La carpeta tiene 1 elemento. Git empezará a seguir los cambios de todo lo que contiene."
+        );
+        assert!(t_count("init.confirm_body", 3, &[]).starts_with("La carpeta tiene 3 elementos."));
+    }
+
+    /// Cada clave en plural tiene sus dos formas en todos los idiomas.
+    #[test]
+    fn plurals_come_in_pairs() {
+        let en = keys("en.yml");
+        for key in &en {
+            if let Some(stem) = key.strip_suffix("_one") {
+                assert!(en.contains(&format!("{stem}_other")), "falta {stem}_other");
+            }
+        }
     }
 }

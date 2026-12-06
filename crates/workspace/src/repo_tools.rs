@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_git::Oid;
 use freekraken_git_cli::{CloneOptions, GitCli, Progress};
-use freekraken_i18n::{t, t_with};
+use freekraken_i18n::{t, t_count, t_with};
 use freekraken_repo_state::{MergeMode, Operation};
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::ButtonHint as _;
@@ -383,7 +383,9 @@ impl Workspace {
         )
     }
 
-    /// Elige una carpeta, crea un repo vacío en ella y lo abre.
+    /// Elige una carpeta, crea un repo vacío en ella y lo abre. Antes
+    /// comprueba la carpeta: la raíz no se permite, dentro de un repo se
+    /// ofrece abrirlo y la carpeta personal o con contenido se confirma.
     pub fn init_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -391,7 +393,6 @@ impl Workspace {
             multiple: false,
             prompt: Some(t("init.prompt").into()),
         });
-        let base = self.base_git(&home_dir());
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
@@ -399,6 +400,69 @@ impl Workspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
+            let target = path.clone();
+            let check = cx
+                .background_spawn(async move { check_init_target(&target, &home_dir()) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.init_after_check(path, check, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn init_after_check(
+        &mut self,
+        path: PathBuf,
+        check: InitCheck,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match check {
+            InitCheck::Ready => self.create_repository(path, window, cx),
+            InitCheck::Refused => crate::view::notify_error(window, t("init.refused"), cx),
+            InitCheck::InsideRepo(root) => {
+                let body = t_with("init.inside_body", &[("path", &root.display().to_string())]);
+                let open: MenuAction = Rc::new(move |this, window, cx| {
+                    this.home.open = false;
+                    this.open_paths(vec![root.clone()], window, cx);
+                });
+                self.confirm(
+                    t("init.inside_title"),
+                    body,
+                    t("init.open_existing"),
+                    false,
+                    open,
+                    window,
+                    cx,
+                );
+            }
+            InitCheck::Confirm { home, entries } => {
+                let body = if home {
+                    t("init.confirm_home")
+                } else {
+                    t_count("init.confirm_body", entries, &[])
+                };
+                let create: MenuAction = Rc::new(move |this, window, cx| {
+                    this.create_repository(path.clone(), window, cx);
+                });
+                self.confirm(
+                    t("init.confirm_title"),
+                    body,
+                    t("init.create"),
+                    home,
+                    create,
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// `git init` en `path` y lo abre.
+    fn create_repository(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let base = self.base_git(&home_dir());
+        cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let result = cx
                 .background_spawn(async move { freekraken_git_cli::init(&target, None, &base) })
@@ -667,9 +731,86 @@ impl Workspace {
     }
 }
 
+/// Qué hacer antes de crear un repo en una carpeta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InitCheck {
+    /// Carpeta vacía: se crea sin preguntar.
+    Ready,
+    /// Raíz del sistema: no se permite.
+    Refused,
+    /// La carpeta ya está dentro del repo de esta ruta.
+    InsideRepo(PathBuf),
+    /// Carpeta personal o con contenido: hay que confirmarlo.
+    Confirm { home: bool, entries: usize },
+}
+
+/// Revisa `path` antes de `git init` (lee el disco).
+pub(crate) fn check_init_target(path: &Path, home: &Path) -> InitCheck {
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if path.parent().is_none() {
+        return InitCheck::Refused;
+    }
+    if let Some(root) = path.ancestors().find(|dir| dir.join(".git").exists()) {
+        return InitCheck::InsideRepo(root.to_path_buf());
+    }
+    let home = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let entries = std::fs::read_dir(&path).map_or(0, Iterator::count);
+    if path == home {
+        InitCheck::Confirm {
+            home: true,
+            entries,
+        }
+    } else if entries > 0 {
+        InitCheck::Confirm {
+            home: false,
+            entries,
+        }
+    } else {
+        InitCheck::Ready
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use super::repo_name_from_url;
+    use super::{InitCheck, check_init_target, repo_name_from_url};
+
+    #[test]
+    fn init_targets_are_checked() {
+        let home = tempfile::tempdir().unwrap();
+        let home = dunce::canonicalize(home.path()).unwrap();
+        let empty = home.join("vacia");
+        std::fs::create_dir(&empty).unwrap();
+        assert_eq!(check_init_target(&empty, &home), InitCheck::Ready);
+
+        std::fs::write(empty.join("a.txt"), "a").unwrap();
+        assert_eq!(
+            check_init_target(&empty, &home),
+            InitCheck::Confirm {
+                home: false,
+                entries: 1
+            }
+        );
+        assert_eq!(
+            check_init_target(&home, &home),
+            InitCheck::Confirm {
+                home: true,
+                entries: 1
+            }
+        );
+
+        let repo = home.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        assert_eq!(
+            check_init_target(&repo.join("src"), &home),
+            InitCheck::InsideRepo(repo.clone())
+        );
+        assert_eq!(check_init_target(&repo, &home), InitCheck::InsideRepo(repo));
+
+        let root = home.ancestors().last().unwrap();
+        assert_eq!(check_init_target(root, &home), InitCheck::Refused);
+    }
 
     #[test]
     fn repo_names_from_urls() {

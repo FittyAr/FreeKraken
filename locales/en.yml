@@ -491,6 +491,15 @@ clone:
 
 init:
   prompt: "Create repository here"
+  refused: "A repository can't be created at the root of the file system."
+  inside_title: "This folder is already in a repository"
+  inside_body: "%{path} is already a repository and contains the chosen folder. Open it?"
+  open_existing: "Open repository"
+  confirm_title: "Create a repository here?"
+  confirm_home: "This is your home folder. Git would start tracking all your files and any Git tool would see it as a repository."
+  confirm_body_one: "The folder has %{count} item. Git will start tracking everything in it."
+  confirm_body_other: "The folder has %{count} items. Git will start tracking everything in it."
+  create: "Create repository"
 
 patch:
   saved: "Patch saved to %{path}"
