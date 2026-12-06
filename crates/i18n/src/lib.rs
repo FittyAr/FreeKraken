@@ -5,6 +5,16 @@
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
+/// Espacio de nombres de las traducciones de los textos internos de gpui-kit
+/// (`locales/gpui-kit.yml`).
+pub const KIT_NAMESPACE: &str = "kit";
+
+/// Todas las traducciones de la app, para que otra biblioteca que use
+/// rust-i18n busque en ellas (ver [`KIT_NAMESPACE`]).
+pub fn backend() -> &'static dyn rust_i18n::Backend {
+    _rust_i18n_backend()
+}
+
 /// Idiomas incluidos.
 pub const SUPPORTED: &[&str] = &["es", "en"];
 

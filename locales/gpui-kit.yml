@@ -1,0 +1,255 @@
+# Traducciones al español de los textos internos de gpui-kit, que solo trae
+# otros idiomas. Formato 2 de rust-i18n (clave → idioma → texto), con el
+# prefijo `kit.`: `freekraken_ui::init` engancha estas claves a gpui-kit, que
+# las busca sin el prefijo. Un test comprueba que no falte ninguna.
+# gpui-kit no distingue singular y plural: los textos con número se
+# escriben de forma que valgan para los dos.
+_version: 2
+"kit.Attachment.Remove":
+  es: "Quitar"
+"kit.Attachment.Retry":
+  es: "Reintentar"
+"kit.Calendar.week.0":
+  es: "Do"
+"kit.Calendar.week.1":
+  es: "Lu"
+"kit.Calendar.week.2":
+  es: "Ma"
+"kit.Calendar.week.3":
+  es: "Mi"
+"kit.Calendar.week.4":
+  es: "Ju"
+"kit.Calendar.week.5":
+  es: "Vi"
+"kit.Calendar.week.6":
+  es: "Sá"
+"kit.Calendar.month.January":
+  es: "Enero"
+"kit.Calendar.month.February":
+  es: "Febrero"
+"kit.Calendar.month.March":
+  es: "Marzo"
+"kit.Calendar.month.April":
+  es: "Abril"
+"kit.Calendar.month.May":
+  es: "Mayo"
+"kit.Calendar.month.June":
+  es: "Junio"
+"kit.Calendar.month.July":
+  es: "Julio"
+"kit.Calendar.month.August":
+  es: "Agosto"
+"kit.Calendar.month.September":
+  es: "Septiembre"
+"kit.Calendar.month.October":
+  es: "Octubre"
+"kit.Calendar.month.November":
+  es: "Noviembre"
+"kit.Calendar.month.December":
+  es: "Diciembre"
+"kit.DatePicker.placeholder":
+  es: "Elige una fecha"
+"kit.DatePicker.time":
+  es: "Hora"
+"kit.Select.placeholder":
+  es: "Elige una opción"
+"kit.ComboBox.placeholder":
+  es: "Elige una opción"
+"kit.ComboBox.search_placeholder":
+  es: "Buscar…"
+"kit.ComboBox.empty":
+  es: "Sin resultados"
+"kit.DropdownButton.more_options":
+  es: "Más opciones"
+"kit.Dock.Unnamed":
+  es: "Sin nombre"
+"kit.Dock.Close":
+  es: "Cerrar"
+"kit.Dock.Zoom In":
+  es: "Ampliar"
+"kit.Dock.Zoom Out":
+  es: "Reducir"
+"kit.Dock.Collapse":
+  es: "Contraer"
+"kit.Dock.Expand":
+  es: "Expandir"
+"kit.Dock.Unavailable Panel":
+  es: "Este panel no está disponible en esta versión."
+"kit.ColorPicker.Palette":
+  es: "Paleta"
+"kit.ColorPicker.HSLA":
+  es: "HSLA"
+"kit.ColorPicker.Hue":
+  es: "Tono"
+"kit.ColorPicker.Saturation":
+  es: "Saturación"
+"kit.ColorPicker.Lightness":
+  es: "Luminosidad"
+"kit.ColorPicker.Alpha":
+  es: "Alfa"
+"kit.Dialog.ok":
+  es: "Aceptar"
+"kit.Dialog.cancel":
+  es: "Cancelar"
+"kit.Command.placeholder":
+  es: "Escribe un comando o busca…"
+"kit.Command.empty":
+  es: "No hay resultados."
+"kit.List.search_placeholder":
+  es: "Buscar…"
+"kit.Input.Decrement":
+  es: "Disminuir"
+"kit.Input.Increment":
+  es: "Aumentar"
+"kit.Input.Replace":
+  es: "Reemplazar"
+"kit.Input.Replace All":
+  es: "Reemplazar todo"
+"kit.Input.Clear":
+  es: "Borrar"
+"kit.Input.Cut":
+  es: "Cortar"
+"kit.Input.Copy":
+  es: "Copiar"
+"kit.Input.Paste":
+  es: "Pegar"
+"kit.Input.Select All":
+  es: "Seleccionar todo"
+"kit.Input.No Guesses Found":
+  es: "Sin sugerencias"
+"kit.Input.Learn Spelling":
+  es: "Aprender la palabra"
+"kit.Input.Go to Definition":
+  es: "Ir a la definición"
+"kit.Input.Show Code Actions":
+  es: "Mostrar acciones de código"
+"kit.Input.Show Password":
+  es: "Mostrar la contraseña"
+"kit.Input.Hide Password":
+  es: "Ocultar la contraseña"
+"kit.Settings.search_placeholder":
+  es: "Buscar…"
+"kit.Settings.no_results":
+  es: "Ninguna preferencia coincide"
+"kit.Settings.no_results_description":
+  es: "Prueba con otra palabra."
+"kit.Settings.Reset All":
+  es: "Restablecer todo"
+"kit.Pagination.previous":
+  es: "Anterior"
+"kit.Pagination.next":
+  es: "Siguiente"
+"kit.Carousel.label":
+  es: "Carrusel"
+"kit.Carousel.previous":
+  es: "Diapositiva anterior"
+"kit.Carousel.next":
+  es: "Diapositiva siguiente"
+"kit.Carousel.slide":
+  es: "Diapositiva %{current} de %{total}"
+"kit.Carousel.pagination":
+  es: "Paginación del carrusel"
+"kit.Carousel.go_to_slide":
+  es: "Ir a la diapositiva %{current}"
+"kit.Table.SortBy":
+  es: "Ordenar por %{column}"
+"kit.Chart.open":
+  es: "Apertura"
+"kit.Chart.high":
+  es: "Máximo"
+"kit.Chart.low":
+  es: "Mínimo"
+"kit.Chart.close":
+  es: "Cierre"
+"kit.Questionnaire.progress":
+  es: "Pregunta %{current} de %{total}"
+"kit.Questionnaire.previous":
+  es: "Anterior"
+"kit.Questionnaire.next":
+  es: "Siguiente"
+"kit.Questionnaire.skip":
+  es: "Saltar"
+"kit.Questionnaire.submit":
+  es: "Enviar"
+"kit.Questionnaire.error.required":
+  es: "Elige una respuesta para continuar."
+"kit.Questionnaire.error.optional":
+  es: "Elige una respuesta o salta la pregunta."
+"kit.Speech.Start":
+  es: "Dictar"
+"kit.Speech.Stop":
+  es: "Detener el dictado"
+"kit.Speech.Unavailable":
+  es: "Dictado no disponible"
+"kit.Diff.BinaryChanges":
+  es: "Archivo binario modificado"
+"kit.Diff.NoTextChanges":
+  es: "Este parche no cambia texto"
+"kit.Diff.NoChanges":
+  es: "Sin cambios"
+"kit.Diff.EmptyFile":
+  es: "Archivo vacío"
+"kit.Diff.AddedFile":
+  es: "Archivo nuevo"
+"kit.Diff.DeletedFile":
+  es: "Archivo borrado"
+"kit.Diff.RenamedFile":
+  es: "Renombrado"
+"kit.Diff.CopiedFile":
+  es: "Copiado"
+"kit.Diff.HiddenLines":
+  es: "Líneas fuera del parche: %{count}"
+"kit.Diff.ExpandAbove":
+  es: "Mostrar %{count} más arriba"
+"kit.Diff.ExpandBelow":
+  es: "Mostrar %{count} más abajo"
+"kit.Diff.CollapseFile":
+  es: "Contraer %{name}"
+"kit.Diff.ExpandFile":
+  es: "Expandir %{name}"
+"kit.Diff.AddAnnotation":
+  es: "Añadir una nota a la línea %{line}"
+"kit.Diff.ConflictedFile":
+  es: "Conflictos"
+"kit.Diff.CurrentChange":
+  es: "Cambio actual"
+"kit.Diff.IncomingChange":
+  es: "Cambio entrante"
+"kit.Diff.BaseChange":
+  es: "Ancestro común"
+"kit.Diff.AcceptCurrent":
+  es: "Aceptar el actual"
+"kit.Diff.AcceptIncoming":
+  es: "Aceptar el entrante"
+"kit.Diff.AcceptBoth":
+  es: "Aceptar ambos"
+"kit.Diff.AcceptedCurrent":
+  es: "Se aceptó el cambio actual"
+"kit.Diff.AcceptedIncoming":
+  es: "Se aceptó el cambio entrante"
+"kit.Diff.AcceptedBoth":
+  es: "Se aceptaron ambos cambios"
+"kit.Diff.UndoResolution":
+  es: "Deshacer"
+"kit.Diff.Original":
+  es: "Original"
+"kit.Diff.Modified":
+  es: "Modificado"
+"kit.Diff.ExpandLines":
+  es: "Mostrar las líneas sin cambios (%{count})"
+"kit.Diff.SourceLine":
+  es: "%{side}, línea %{line}"
+"kit.Diff.AddedLine":
+  es: "%{side}, línea %{line}, añadida"
+"kit.Diff.RemovedLine":
+  es: "%{side}, línea %{line}, quitada"
+"kit.Diff.UnchangedLines":
+  es: "Líneas sin cambios: %{count}"
+"kit.Diff.SelectLine":
+  es: "Seleccionar %{side}, línea %{line}"
+"kit.Diff.NoNewline":
+  es: "Sin salto de línea al final del archivo"
+"kit.Diff.Viewer":
+  es: "Diff de %{name}"
+"kit.Diff.ViewerFiles":
+  es: "Diff de varios archivos (%{count})"
