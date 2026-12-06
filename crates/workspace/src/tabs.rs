@@ -169,7 +169,7 @@ impl Workspace {
         if let Some(ix) = self
             .tabs
             .iter()
-            .position(|tab| tab.repo.read(cx).path() == root)
+            .position(|tab| normalize(tab.repo.read(cx).path()) == root)
         {
             if activate {
                 self.activate_tab(ix, window, cx);

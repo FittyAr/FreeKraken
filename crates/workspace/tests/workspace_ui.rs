@@ -146,6 +146,39 @@ fn sample_repo(name: &str) -> TestRepo {
     repo
 }
 
+/// Un repo abierto por caminos equivalentes (subcarpeta, `..`, enlace
+/// simbólico) es una sola pestaña, con la ruta real.
+#[gpui::test]
+fn equivalent_paths_open_one_tab(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    let repo = sample_repo("rutas");
+    let sub = repo.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let mut paths = vec![
+        repo.path().to_path_buf(),
+        sub.clone(),
+        sub.join(".."),
+        sub.join("..").join("sub"),
+    ];
+    #[cfg(unix)]
+    let links = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        let link = links.path().join("enlace");
+        std::os::unix::fs::symlink(repo.path(), &link).unwrap();
+        paths.push(link);
+    }
+    for path in paths {
+        ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+        h.cx.run_until_parked();
+    }
+    ws.read_with(h.cx, |w, cx| {
+        assert_eq!(w.tab_count(), 1);
+        assert_eq!(w.open_repo_paths(cx), vec![canonical(&repo)]);
+    });
+}
+
 fn canonical(repo: &TestRepo) -> std::path::PathBuf {
     dunce::canonicalize(repo.path()).unwrap()
 }
