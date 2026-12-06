@@ -58,6 +58,22 @@ pub struct Request {
 }
 
 impl Request {
+    /// Pregunta sin servidor detrás, para probar la UI: devuelve también el
+    /// extremo por el que llega la respuesta.
+    #[doc(hidden)]
+    pub fn detached(
+        prompt: impl Into<String>,
+        kind: PromptKind,
+    ) -> (Self, std::sync::mpsc::Receiver<Option<String>>) {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        let request = Self {
+            prompt: prompt.into(),
+            kind,
+            reply,
+        };
+        (request, rx)
+    }
+
     pub fn answer(self, answer: Option<String>) {
         let _ = self.reply.send(answer);
     }

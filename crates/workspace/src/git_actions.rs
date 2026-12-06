@@ -11,7 +11,7 @@ use freekraken_settings::PullStrategy;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputState};
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -238,6 +238,9 @@ impl Workspace {
             })
             .collect();
         let this = cx.entity().downgrade();
+        // Acepta sin cerrar el diálogo. Intro llega como la acción
+        // `Confirm` del diálogo (`on_ok`), fuera de cualquier actualización
+        // del `Workspace`; el botón «Aceptar» cierra a mano.
         let run = {
             let inputs = inputs.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -247,24 +250,9 @@ impl Workspace {
                     .collect();
                 let submit = submit.clone();
                 let _ = this.update(cx, |this, cx| submit(this, values, window, cx));
-                window.close_dialog(cx);
             })
         };
-        self.prompt_subscriptions = inputs
-            .iter()
-            .map(|input| {
-                let on_enter = run.clone();
-                cx.subscribe_in(
-                    input,
-                    window,
-                    move |_, _, event: &InputEvent, window, cx| {
-                        if matches!(event, InputEvent::PressEnter { .. }) {
-                            on_enter(window, cx);
-                        }
-                    },
-                )
-            })
-            .collect();
+        self.prompt_subscriptions = Vec::new();
         let focus = std::cell::Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if focus.replace(false)
@@ -273,10 +261,18 @@ impl Workspace {
                 let handle = gpui::Focusable::focus_handle(first.read(cx), cx);
                 window.focus(&handle, cx);
             }
+            let on_ok = {
+                let run = run.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    run(window, cx);
+                    true
+                }
+            };
             let run = run.clone();
             dialog
                 .title(title.clone())
                 .w(gpui::px(420.))
+                .on_ok(on_ok)
                 .child(
                     gpui::component::v_flex()
                         .gap_2()
@@ -296,7 +292,10 @@ impl Workspace {
                             Button::new("prompt-ok")
                                 .primary()
                                 .label(t("wip.confirm"))
-                                .on_click(move |_, window, cx| run(window, cx)),
+                                .on_click(move |_, window, cx| {
+                                    run(window, cx);
+                                    window.close_dialog(cx);
+                                }),
                         ),
                 )
         });
@@ -352,23 +351,20 @@ impl Workspace {
                 }
             })
         };
-        let on_enter = {
-            let respond = respond.clone();
+        // Intro dispara la acción `Confirm` del diálogo, que lo cierra y
+        // llama a `on_close` antes de que llegue el evento del campo: la
+        // respuesta se da en `on_ok`, que corre primero.
+        self.prompt_subscriptions = Vec::new();
+        let answer = {
             let input = input.clone();
-            move |window: &mut Window, cx: &mut App| {
-                respond(Some(input.read(cx).value().to_string()));
-                window.close_dialog(cx);
+            move |cx: &App| {
+                if kind == PromptKind::Confirm {
+                    "yes".to_owned()
+                } else {
+                    input.read(cx).value().to_string()
+                }
             }
         };
-        self.prompt_subscriptions = vec![cx.subscribe_in(
-            &input,
-            window,
-            move |_, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    on_enter(window, cx);
-                }
-            },
-        )];
         let focus = std::cell::Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if focus.replace(false) && kind != PromptKind::Confirm {
@@ -377,15 +373,18 @@ impl Workspace {
             }
             let ok = {
                 let respond = respond.clone();
-                let input = input.clone();
+                let answer = answer.clone();
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    let answer = if kind == PromptKind::Confirm {
-                        "yes".to_owned()
-                    } else {
-                        input.read(cx).value().to_string()
-                    };
-                    respond(Some(answer));
+                    respond(Some(answer(cx)));
                     window.close_dialog(cx);
+                }
+            };
+            let on_ok = {
+                let respond = respond.clone();
+                let answer = answer.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    respond(Some(answer(cx)));
+                    true
                 }
             };
             let cancel = {
@@ -406,6 +405,7 @@ impl Workspace {
             dialog
                 .title(t("askpass.title"))
                 .w(gpui::px(460.))
+                .on_ok(on_ok)
                 .on_close(on_close)
                 .child(
                     gpui::component::v_flex()
