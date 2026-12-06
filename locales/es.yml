@@ -581,6 +581,16 @@ pulls:
   squash: "Squash y fusionar"
   target: "Rama destino"
   title: "Título"
+  reviews: "Revisiones"
+  approve: "Aprobar"
+  request_changes: "Pedir cambios"
+  approved: "Pull request #%{number} aprobado"
+  changes_requested: "Cambios pedidos en el pull request #%{number}"
+  verdict_approved: "aprobó"
+  verdict_changes: "pidió cambios"
+  verdict_commented: "comentó"
+  merge_changes_requested_one: "Atención: %{reviewers} pidió cambios y no volvió a aprobar."
+  merge_changes_requested_other: "Atención: %{reviewers} pidieron cambios y no volvieron a aprobar."
 
 launchpad:
   title: "Launchpad"

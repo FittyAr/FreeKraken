@@ -5,7 +5,7 @@ use std::path::Path;
 
 use freekraken_hosting::{
     CheckStatus, Comment, HostError, Issue, IssueState, IssueUpdate, MergeMethod, NewIssue,
-    NewPullRequest, PullRequest, PullRequestDetail, Thread,
+    NewPullRequest, PullRequest, PullRequestDetail, Review, ReviewVerdict, Thread, latest_verdicts,
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, Repository};
@@ -47,6 +47,8 @@ pub(crate) struct ItemView {
     pub issue: Option<Issue>,
     /// Comentarios de la issue.
     pub comments: Remote<Vec<Comment>>,
+    /// Revisiones del PR.
+    pub reviews: Remote<Vec<Review>>,
     pub comment: Entity<TextareaState>,
     pub busy: bool,
 }
@@ -139,6 +141,7 @@ impl Workspace {
             detail: Remote::Idle,
             issue,
             comments: Remote::Idle,
+            reviews: Remote::Idle,
             comment,
             busy: false,
         });
@@ -181,14 +184,30 @@ impl Workspace {
         match item {
             Item::Pull(number) => {
                 view.detail = Remote::Loading;
-                let task = cx.background_spawn(async move { host?.pull_request(&repo, number) });
+                view.reviews = Remote::Loading;
+                let task = cx.background_spawn(async move {
+                    let host = host?;
+                    let detail = host.pull_request(&repo, number);
+                    let reviews = match host.reviews(&repo, number) {
+                        // Proveedores sin esta API: sin revisiones.
+                        Err(HostError::Unsupported) => Ok(Vec::new()),
+                        other => other,
+                    };
+                    Ok::<_, HostError>((detail, reviews))
+                });
                 cx.spawn(async move |this, cx| {
                     let result = task.await;
                     let _ = this.update(cx, |this, cx| {
                         if let Some(view) = &mut this.hosting.view
                             && view.item == item
                         {
-                            view.detail = result
+                            let (detail, reviews) = match result {
+                                Ok(pair) => pair,
+                                Err(err) => (Err(err.clone()), Err(err)),
+                            };
+                            view.detail = detail
+                                .map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
+                            view.reviews = reviews
                                 .map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
                             cx.notify();
                         }
@@ -297,6 +316,32 @@ impl Workspace {
             t("pulls.commented"),
             false,
             move |host, repo| host.comment(repo, thread, &body),
+            window,
+            cx,
+        );
+    }
+
+    /// Publica una revisión con el texto de la caja de comentarios.
+    fn send_review(&mut self, verdict: ReviewVerdict, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = &self.hosting.view else {
+            return;
+        };
+        let Item::Pull(number) = view.item else {
+            return;
+        };
+        let body = view.comment.read(cx).value().trim().to_owned();
+        view.comment
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let key = match verdict {
+            ReviewVerdict::Approve => "pulls.approved",
+            ReviewVerdict::RequestChanges => "pulls.changes_requested",
+            ReviewVerdict::Comment => "pulls.commented",
+        };
+        let label = t_with(key, &[("number", &number.to_string())]);
+        self.hosting_call(
+            label,
+            false,
+            move |host, repo| host.submit_review(repo, number, verdict, &body),
             window,
             cx,
         );
@@ -867,6 +912,35 @@ impl Workspace {
                             })
                     }));
                 }
+                if let Remote::Ready(reviews) = &view.reviews
+                    && !reviews.is_empty()
+                {
+                    body =
+                        body.child(section_title(&t("pulls.reviews"), cx))
+                            .child(
+                                h_flex().gap_1().flex_wrap().children(
+                                    latest_verdicts(reviews).into_iter().map(
+                                        |(author, verdict)| verdict_badge(author, verdict, cx),
+                                    ),
+                                ),
+                            )
+                            .children(reviews.iter().filter(|r| !r.body.trim().is_empty()).map(
+                                |r| {
+                                    comment_block(
+                                        &Comment {
+                                            author: format!(
+                                                "{} · {}",
+                                                r.author,
+                                                verdict_text(r.verdict)
+                                            ),
+                                            body: r.body.clone(),
+                                            created: r.submitted,
+                                        },
+                                        cx,
+                                    )
+                                },
+                            ));
+                }
                 body = body.child(section_title(
                     &t_with(
                         "pulls.comments",
@@ -877,7 +951,9 @@ impl Workspace {
                 body = body.children(detail.comments.iter().map(|c| comment_block(c, cx)));
             }
         }
-        body.child(self.comment_box(view, cx)).into_any_element()
+        let review = pr.is_some_and(|pr| pr.state == freekraken_hosting::PrState::Open);
+        body.child(self.comment_box(view, review, cx))
+            .into_any_element()
     }
 
     /// Pide confirmar el merge en el proveedor, diciendo con qué método.
@@ -899,9 +975,26 @@ impl Workspace {
             Some(Remote::Ready(detail)) => detail.pr.target_branch.clone(),
             _ => self.find_pull(number).map_or_default(|pr| pr.target_branch),
         };
+        let mut text = t_with(body_key, &[("number", &number_text), ("target", &target)]);
+        // Avisa si alguien pidió cambios y no volvió a aprobar.
+        if let Some(Remote::Ready(reviews)) = self.hosting.view.as_ref().map(|v| &v.reviews) {
+            let blocking: Vec<String> = latest_verdicts(reviews)
+                .into_iter()
+                .filter(|(_, verdict)| *verdict == ReviewVerdict::RequestChanges)
+                .map(|(author, _)| author)
+                .collect();
+            if !blocking.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&freekraken_i18n::t_count(
+                    "pulls.merge_changes_requested",
+                    blocking.len(),
+                    &[("reviewers", &blocking.join(", "))],
+                ));
+            }
+        }
         self.confirm(
             t("pulls.merge_title"),
-            t_with(body_key, &[("number", &number_text), ("target", &target)]),
+            text,
             t(label_key),
             false,
             Rc::new(move |this, window, cx| this.merge_pull(number, method, window, cx)),
@@ -1013,7 +1106,8 @@ impl Workspace {
                 body = body.children(comments.iter().map(|c| comment_block(c, cx)));
             }
         }
-        body.child(self.comment_box(view, cx)).into_any_element()
+        body.child(self.comment_box(view, false, cx))
+            .into_any_element()
     }
 
     /// Edita o cierra una issue en el proveedor y muestra el resultado.
@@ -1217,16 +1311,52 @@ impl Workspace {
         .detach();
     }
 
+    /// Caja de comentarios. En un PR abierto también permite aprobar o
+    /// pedir cambios con el texto escrito.
     #[allow(clippy::unused_self, reason = "parte de la vista")]
-    fn comment_box(&self, view: &ItemView, cx: &mut Context<Self>) -> impl IntoElement {
+    fn comment_box(
+        &self,
+        view: &ItemView,
+        review: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let review_button = |id: &'static str, key: &str, icon: IconName, verdict| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(Icon::new(icon))
+                .label(t(key))
+                .disabled(view.busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.send_review(verdict, window, cx);
+                }))
+        };
         v_flex().gap_1().child(Textarea::new(&view.comment)).child(
-            h_flex().justify_end().child(
-                Button::new("item-comment")
-                    .small()
-                    .label(t("pulls.comment"))
-                    .disabled(view.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx))),
-            ),
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .justify_end()
+                .when(review, |this| {
+                    this.child(review_button(
+                        "item-request-changes",
+                        "pulls.request_changes",
+                        IconName::CircleX,
+                        ReviewVerdict::RequestChanges,
+                    ))
+                    .child(review_button(
+                        "item-approve",
+                        "pulls.approve",
+                        IconName::CircleCheck,
+                        ReviewVerdict::Approve,
+                    ))
+                })
+                .child(
+                    Button::new("item-comment")
+                        .small()
+                        .label(t("pulls.comment"))
+                        .disabled(view.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx))),
+                ),
         )
     }
 }
@@ -1299,7 +1429,7 @@ fn tags(labels: &[String], cx: &App) -> impl IntoElement {
         }))
 }
 
-fn comment_block(comment: &freekraken_hosting::Comment, cx: &App) -> impl IntoElement {
+fn comment_block(comment: &freekraken_hosting::Comment, cx: &App) -> impl IntoElement + use<> {
     v_flex()
         .gap_0p5()
         .child(
@@ -1313,6 +1443,38 @@ fn comment_block(comment: &freekraken_hosting::Comment, cx: &App) -> impl IntoEl
                 .text_sm()
                 .whitespace_normal()
                 .child(comment.body.clone()),
+        )
+}
+
+fn verdict_text(verdict: ReviewVerdict) -> String {
+    t(match verdict {
+        ReviewVerdict::Approve => "pulls.verdict_approved",
+        ReviewVerdict::RequestChanges => "pulls.verdict_changes",
+        ReviewVerdict::Comment => "pulls.verdict_commented",
+    })
+}
+
+/// Revisor con su último veredicto.
+fn verdict_badge(author: String, verdict: ReviewVerdict, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (icon, color) = match verdict {
+        ReviewVerdict::Approve => (IconName::CircleCheck, theme.success),
+        ReviewVerdict::RequestChanges => (IconName::CircleX, theme.danger),
+        ReviewVerdict::Comment => (IconName::MessageSquare, theme.muted_foreground),
+    };
+    h_flex()
+        .gap_1()
+        .px_1p5()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .text_xs()
+        .child(Icon::new(icon).xsmall().text_color(color))
+        .child(author)
+        .child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(verdict_text(verdict)),
         )
 }
 

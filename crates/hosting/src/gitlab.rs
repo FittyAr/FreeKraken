@@ -2,13 +2,13 @@
 
 use serde_json::{Value, json};
 
-use crate::IssueUpdate;
 use crate::http::{Auth, Http, Json as _, Paging, encode_segment};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
+use crate::{IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitLab {
     http: Http,
@@ -314,6 +314,49 @@ impl Host for GitLab {
             &serde_json::Value::Object(body),
         )?;
         Ok(issue_of(&v))
+    }
+
+    /// GitLab solo registra aprobaciones: cada una cuenta como revisión.
+    fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
+        let v = self.http.get(
+            &Self::project(repo, &format!("merge_requests/{number}/approvals")),
+            &[],
+        )?;
+        Ok(v.list("/approved_by")
+            .into_iter()
+            .map(|a| Review {
+                author: a.string("/user/username"),
+                verdict: ReviewVerdict::Approve,
+                body: String::new(),
+                submitted: 0,
+            })
+            .collect())
+    }
+
+    /// Aprobar usa la API de aprobaciones; comentar, una nota. GitLab no
+    /// tiene «pedir cambios» en su API de aprobaciones.
+    fn submit_review(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: &str,
+    ) -> Result<()> {
+        match verdict {
+            ReviewVerdict::RequestChanges => Err(HostError::Unsupported),
+            ReviewVerdict::Comment => self.comment(repo, Thread::PullRequest(number), body),
+            ReviewVerdict::Approve => {
+                self.http.send(
+                    "POST",
+                    &Self::project(repo, &format!("merge_requests/{number}/approve")),
+                    &json!({}),
+                )?;
+                if !body.trim().is_empty() {
+                    self.comment(repo, Thread::PullRequest(number), body)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

@@ -2,13 +2,13 @@
 
 use serde_json::{Value, json};
 
-use crate::IssueUpdate;
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
+use crate::{IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Bitbucket {
     http: Http,
@@ -307,6 +307,55 @@ impl Host for Bitbucket {
             &serde_json::Value::Object(body),
         )?;
         Ok(issue_of(&v))
+    }
+
+    /// Bitbucket guarda el estado de cada participante, no un historial.
+    fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
+        let v = self.http.get(
+            &Self::repo_path(repo, &format!("pullrequests/{number}")),
+            &[],
+        )?;
+        Ok(v.list("/participants")
+            .into_iter()
+            .filter_map(|p| {
+                let verdict = match p.str_at("/state")? {
+                    "approved" => ReviewVerdict::Approve,
+                    "changes_requested" => ReviewVerdict::RequestChanges,
+                    _ => return None,
+                };
+                Some(Review {
+                    author: p.string("/user/display_name"),
+                    verdict,
+                    body: String::new(),
+                    submitted: timestamp(p.str_at("/participated_on")),
+                })
+            })
+            .collect())
+    }
+
+    fn submit_review(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: &str,
+    ) -> Result<()> {
+        let action = match verdict {
+            ReviewVerdict::Approve => "approve",
+            ReviewVerdict::RequestChanges => "request-changes",
+            ReviewVerdict::Comment => {
+                return self.comment(repo, Thread::PullRequest(number), body);
+            }
+        };
+        self.http.send(
+            "POST",
+            &Self::repo_path(repo, &format!("pullrequests/{number}/{action}")),
+            &Value::Null,
+        )?;
+        if !body.trim().is_empty() {
+            self.comment(repo, Thread::PullRequest(number), body)?;
+        }
+        Ok(())
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

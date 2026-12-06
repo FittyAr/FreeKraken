@@ -481,3 +481,52 @@ fn issues_show_their_comments_and_can_be_edited_and_closed() {
         .unwrap();
     assert_eq!(put.body, r#"{"state_event":"reopen"}"#);
 }
+
+#[test]
+fn pull_request_reviews_are_listed_and_submitted() {
+    use crate::{ReviewVerdict, latest_verdicts};
+
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/repos/org/app/pulls/3/reviews",
+        200,
+        r#"[{"user":{"login":"luis"},"state":"CHANGES_REQUESTED","body":"Falta un test","submitted_at":"2026-01-02T03:04:05Z"},
+            {"user":{"login":"luis"},"state":"COMMENTED","body":"Y otra cosa","submitted_at":"2026-01-02T03:05:05Z"},
+            {"user":{"login":"eva"},"state":"APPROVED","body":"","submitted_at":"2026-01-02T03:06:05Z"},
+            {"user":{"login":"yo"},"state":"PENDING","body":"borrador"}]"#,
+    );
+    server.route("POST", "/repos/org/app/pulls/3/reviews", 200, "{}");
+    let host = connect(&account(ProviderKind::GitHub, &server), "x");
+    let target = repo(ProviderKind::GitHub, "org", "app");
+    let reviews = host.reviews(&target, 3).unwrap();
+    assert_eq!(reviews.len(), 3, "el borrador no cuenta");
+    assert_eq!(
+        latest_verdicts(&reviews),
+        vec![
+            ("luis".to_owned(), ReviewVerdict::RequestChanges),
+            ("eva".to_owned(), ReviewVerdict::Approve)
+        ]
+    );
+    host.submit_review(&target, 3, ReviewVerdict::Approve, "Bien")
+        .unwrap();
+    let post = server
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST")
+        .unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&post.body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({ "event": "APPROVE", "body": "Bien" })
+    );
+
+    // Gitea usa otros nombres para el mismo evento.
+    let server = MockServer::start();
+    server.route("POST", "/repos/org/app/pulls/3/reviews", 200, "{}");
+    let host = connect(&account(ProviderKind::Gitea, &server), "x");
+    host.submit_review(&target, 3, ReviewVerdict::Approve, "")
+        .unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&server.requests()[0].body).unwrap();
+    assert_eq!(sent["event"], "APPROVED");
+}

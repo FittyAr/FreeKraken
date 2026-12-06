@@ -2,13 +2,13 @@
 
 use serde_json::{Value, json};
 
-use crate::github::{comment_of, issue_of, issue_patch, pull_of, repo_of};
+use crate::github::{comment_of, issue_of, issue_patch, pull_of, repo_of, review_of};
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Host, Issue, ListState, MergeMethod, NewIssue, NewPullRequest,
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
-use crate::{Comment, IssueUpdate};
+use crate::{Comment, IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Gitea {
     http: Http,
@@ -210,6 +210,39 @@ impl Host for Gitea {
             &issue_patch(update),
         )?;
         Ok(issue_of(&v))
+    }
+
+    fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("pulls/{number}/reviews")),
+                &[],
+                Paging::Link,
+            )?
+            .iter()
+            .filter_map(review_of)
+            .collect())
+    }
+
+    fn submit_review(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: &str,
+    ) -> Result<()> {
+        let event = match verdict {
+            ReviewVerdict::Approve => "APPROVED",
+            ReviewVerdict::RequestChanges => "REQUEST_CHANGES",
+            ReviewVerdict::Comment => "COMMENT",
+        };
+        self.http.send(
+            "POST",
+            &Self::repo_path(repo, &format!("pulls/{number}/reviews")),
+            &json!({ "event": event, "body": body }),
+        )?;
+        Ok(())
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

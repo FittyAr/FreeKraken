@@ -2,13 +2,13 @@
 
 use serde_json::{Value, json};
 
-use crate::IssueUpdate;
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
+use crate::{IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitHub {
     http: Http,
@@ -116,6 +116,28 @@ pub(crate) fn issue_patch(update: &IssueUpdate) -> Value {
         body.insert("state".into(), if open { "open" } else { "closed" }.into());
     }
     Value::Object(body)
+}
+
+/// Revisión de la API de GitHub o de Gitea. Las pendientes (borradores)
+/// y las de «revisión pedida» no cuentan.
+pub(crate) fn review_of(v: &Value) -> Option<Review> {
+    let verdict = match v.str_at("/state")? {
+        "APPROVED" => ReviewVerdict::Approve,
+        "CHANGES_REQUESTED" | "REQUEST_CHANGES" => ReviewVerdict::RequestChanges,
+        "COMMENTED" | "COMMENT" | "DISMISSED" => ReviewVerdict::Comment,
+        _ => return None,
+    };
+    let dismissed = v.pointer("/dismissed").and_then(Value::as_bool) == Some(true);
+    Some(Review {
+        author: v.string("/user/login"),
+        verdict: if dismissed {
+            ReviewVerdict::Comment
+        } else {
+            verdict
+        },
+        body: v.string("/body"),
+        submitted: timestamp(v.str_at("/submitted_at")),
+    })
 }
 
 pub(crate) fn comment_of(v: &Value) -> Comment {
@@ -317,6 +339,39 @@ impl Host for GitHub {
             &issue_patch(update),
         )?;
         Ok(issue_of(&v))
+    }
+
+    fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("pulls/{number}/reviews")),
+                &[("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .filter_map(review_of)
+            .collect())
+    }
+
+    fn submit_review(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: &str,
+    ) -> Result<()> {
+        let event = match verdict {
+            ReviewVerdict::Approve => "APPROVE",
+            ReviewVerdict::RequestChanges => "REQUEST_CHANGES",
+            ReviewVerdict::Comment => "COMMENT",
+        };
+        self.http.send(
+            "POST",
+            &Self::repo_path(repo, &format!("pulls/{number}/reviews")),
+            &json!({ "event": event, "body": body }),
+        )?;
+        Ok(())
     }
 
     fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {

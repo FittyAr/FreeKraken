@@ -367,6 +367,56 @@ pub trait Host: Send + Sync {
     fn update_issue(&self, _repo: &RepoRef, _number: u64, _update: &IssueUpdate) -> Result<Issue> {
         Err(HostError::Unsupported)
     }
+    /// Revisiones de un PR, de la más antigua a la más nueva.
+    fn reviews(&self, _repo: &RepoRef, _number: u64) -> Result<Vec<Review>> {
+        Err(HostError::Unsupported)
+    }
+    /// Publica una revisión: aprobar, pedir cambios o solo comentar.
+    fn submit_review(
+        &self,
+        _repo: &RepoRef,
+        _number: u64,
+        _verdict: ReviewVerdict,
+        _body: &str,
+    ) -> Result<()> {
+        Err(HostError::Unsupported)
+    }
+}
+
+/// Veredicto de una revisión de PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewVerdict {
+    Approve,
+    RequestChanges,
+    /// Solo un comentario, sin aprobar ni pedir cambios.
+    Comment,
+}
+
+/// Revisión publicada en un PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub author: String,
+    pub verdict: ReviewVerdict,
+    pub body: String,
+    /// Segundos desde la época Unix (0 si el proveedor no lo da).
+    pub submitted: i64,
+}
+
+/// Último veredicto de cada revisor, en el orden en que revisaron. Los
+/// comentarios no anulan una aprobación ni un pedido de cambios anterior.
+pub fn latest_verdicts(reviews: &[Review]) -> Vec<(String, ReviewVerdict)> {
+    let mut out: Vec<(String, ReviewVerdict)> = Vec::new();
+    for review in reviews {
+        match out.iter_mut().find(|(author, _)| *author == review.author) {
+            Some(entry) => {
+                if review.verdict != ReviewVerdict::Comment {
+                    entry.1 = review.verdict;
+                }
+            }
+            None => out.push((review.author.clone(), review.verdict)),
+        }
+    }
+    out
 }
 
 /// Cambios de una issue: solo se envían los campos con valor.

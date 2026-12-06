@@ -581,6 +581,16 @@ pulls:
   squash: "Squash and merge"
   target: "Target branch"
   title: "Title"
+  reviews: "Reviews"
+  approve: "Approve"
+  request_changes: "Request changes"
+  approved: "Pull request #%{number} approved"
+  changes_requested: "Changes requested on pull request #%{number}"
+  verdict_approved: "approved"
+  verdict_changes: "requested changes"
+  verdict_commented: "commented"
+  merge_changes_requested_one: "Warning: %{reviewers} requested changes and has not approved since."
+  merge_changes_requested_other: "Warning: %{reviewers} requested changes and have not approved since."
 
 launchpad:
   title: "Launchpad"
