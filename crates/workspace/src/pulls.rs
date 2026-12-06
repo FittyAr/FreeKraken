@@ -24,6 +24,8 @@ use gpui::{
     Styled as _, WeakEntity, Window, div, px,
 };
 
+use std::rc::Rc;
+
 use crate::Workspace;
 use crate::hosting::Remote;
 
@@ -186,6 +188,7 @@ impl Workspace {
     fn hosting_call(
         &mut self,
         label: String,
+        fetch_after: bool,
         call: impl FnOnce(
             &dyn freekraken_hosting::Host,
             &freekraken_hosting::RepoRef,
@@ -221,6 +224,13 @@ impl Workspace {
                         if let Some(tab) = this.active_tab() {
                             let repo = tab.repo.clone();
                             this.sync_hosting(&repo, true, cx);
+                            // Tras fusionar en el proveedor, la rama destino
+                            // remota avanzó: se trae para verla en el grafo.
+                            if fetch_after {
+                                repo.update(cx, |repo, cx| {
+                                    repo.run(Operation::Fetch { remote: None }, cx);
+                                });
+                            }
                         }
                     }
                     Err(err) => crate::view::notify_error(window, err.to_string(), cx),
@@ -248,6 +258,7 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.hosting_call(
             t("pulls.commented"),
+            false,
             move |host, repo| host.comment(repo, thread, &body),
             window,
             cx,
@@ -264,6 +275,7 @@ impl Workspace {
         let label = t_with("pulls.merged", &[("number", &number.to_string())]);
         self.hosting_call(
             label,
+            true,
             move |host, repo| host.merge_pull_request(repo, number, method),
             window,
             cx,
@@ -273,6 +285,7 @@ impl Workspace {
     fn rerun_checks(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.hosting_call(
             t("pulls.rerun_started"),
+            false,
             move |host, repo| host.rerun_checks(repo, number),
             window,
             cx,
@@ -668,29 +681,54 @@ impl Workspace {
             let busy = view.busy;
             let open = pr.state == freekraken_hosting::PrState::Open;
             let url = pr.web_url.clone();
+            let state = match pr.state {
+                freekraken_hosting::PrState::Open => None,
+                freekraken_hosting::PrState::Merged => Some((t("pulls.state_merged"), theme.info)),
+                freekraken_hosting::PrState::Closed => {
+                    Some((t("pulls.state_closed"), theme.danger))
+                }
+            };
+            if let Some((label, color)) = state {
+                body = body.child(
+                    h_flex().child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(color)
+                            .text_color(color)
+                            .text_xs()
+                            .child(label),
+                    ),
+                );
+            }
+            // La rama de un PR fusionado o cerrado ya no se trabaja.
             body = body.child(
                 h_flex()
                     .gap_1()
                     .flex_wrap()
-                    .child(
-                        Button::new("pull-checkout")
-                            .small()
-                            .icon(Icon::new(IconName::GitBranch))
-                            .label(t("pulls.checkout"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.checkout_pull(number, false, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("pull-worktree")
-                            .small()
-                            .ghost()
-                            .icon(Icon::new(IconName::Folders))
-                            .hint(t("pulls.checkout_worktree"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.checkout_pull(number, true, cx);
-                            })),
-                    )
+                    .when(open, |this| {
+                        this.child(
+                            Button::new("pull-checkout")
+                                .small()
+                                .icon(Icon::new(IconName::GitBranch))
+                                .label(t("pulls.checkout"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.checkout_pull(number, false, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("pull-worktree")
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(IconName::Folders))
+                                .hint(t("pulls.checkout_worktree"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.checkout_pull(number, true, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("pull-web")
                             .small()
@@ -714,11 +752,7 @@ impl Workspace {
                             .label(t(key))
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let body = t_with(
-                                    "pulls.merge_confirm",
-                                    &[("number", &number.to_string())],
-                                );
-                                this.confirm_merge(number, method, body, window, cx);
+                                this.confirm_merge(number, method, key, window, cx);
                             }))
                     },
                 )));
@@ -788,31 +822,34 @@ impl Workspace {
         body.child(self.comment_box(view, cx)).into_any_element()
     }
 
+    /// Pide confirmar el merge en el proveedor, diciendo con qué método.
     fn confirm_merge(
         &mut self,
         number: u64,
         method: MergeMethod,
-        body: String,
+        label_key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.root::<gpui::base::Root>().flatten().is_none() {
-            self.merge_pull(number, method, window, cx);
-            return;
-        }
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .title(t("pulls.merge_title"))
-                .child(body.clone())
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.merge_pull(number, method, window, cx);
-                    });
-                    true
-                })
-        });
+        let body_key = match method {
+            MergeMethod::Merge => "pulls.merge_confirm_merge",
+            MergeMethod::Squash => "pulls.merge_confirm_squash",
+            MergeMethod::Rebase => "pulls.merge_confirm_rebase",
+        };
+        let number_text = number.to_string();
+        let target = match self.hosting.view.as_ref().map(|v| &v.detail) {
+            Some(Remote::Ready(detail)) => detail.pr.target_branch.clone(),
+            _ => self.find_pull(number).map_or_default(|pr| pr.target_branch),
+        };
+        self.confirm(
+            t("pulls.merge_title"),
+            t_with(body_key, &[("number", &number_text), ("target", &target)]),
+            t(label_key),
+            false,
+            Rc::new(move |this, window, cx| this.merge_pull(number, method, window, cx)),
+            window,
+            cx,
+        );
     }
 
     fn render_issue(&self, issue: &Issue, view: &ItemView, cx: &mut Context<Self>) -> AnyElement {
