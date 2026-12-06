@@ -89,6 +89,8 @@ pub struct Workspace {
     /// Pantalla de preferencias abierta (con las apps detectadas al abrirla).
     pub(crate) preferences: Option<crate::preferences::DetectedApps>,
     _settings_watcher: Option<SettingsWatcher>,
+    /// Idioma de los placeholders de los campos.
+    placeholder_locale: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,6 +181,7 @@ impl Workspace {
             filter,
             logged_loads: HashSet::new(),
             _settings_watcher: watcher,
+            placeholder_locale: freekraken_i18n::locale(),
             _subscriptions: subscriptions,
         };
         this.reload_repos(cx);
@@ -1096,6 +1099,13 @@ pub(crate) fn notify_error(window: &mut Window, message: String, cx: &mut App) {
     }
 }
 
+/// Aviso informativo (no es un error).
+pub(crate) fn notify_info(window: &mut Window, message: String, cx: &mut App) {
+    if window.root::<gpui::base::Root>().flatten().is_some() {
+        window.push_notification(Notification::info(message), cx);
+    }
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1126,26 +1136,45 @@ impl Render for Workspace {
         reason = "registra todas las acciones de la ventana"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        freekraken_ui::sync_placeholders(
+            &mut self.placeholder_locale,
+            &[
+                (&self.filter, "left.filter"),
+                (&self.home.filter, "home.search"),
+            ],
+            window,
+            cx,
+        );
         window.set_rem_size(px(BASE_REM * self.settings.appearance.clamped_zoom()));
 
-        let mut panels = h_resizable("main-panels");
-        if self.left_open {
-            panels = panels.child(
+        // Los tres paneles están siempre; ocultar uno conserva su sitio y su
+        // ancho, así vuelve igual que estaba.
+        let left: AnyElement = if self.left_open {
+            self.render_left_panel(cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let right: AnyElement = if self.right_open {
+            self.render_right_panel(cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let panels = h_resizable("main-panels")
+            .child(
                 resizable_panel()
                     .size(px(240.))
                     .size_range(px(160.)..px(480.))
-                    .child(self.render_left_panel(cx).into_any_element()),
-            );
-        }
-        panels = panels.child(resizable_panel().child(self.render_center(cx).into_any_element()));
-        if self.right_open {
-            panels = panels.child(
+                    .visible(self.left_open)
+                    .child(left),
+            )
+            .child(resizable_panel().child(self.render_center(cx).into_any_element()))
+            .child(
                 resizable_panel()
                     .size(px(320.))
                     .size_range(px(240.)..px(560.))
-                    .child(self.render_right_panel(cx).into_any_element()),
+                    .visible(self.right_open)
+                    .child(right),
             );
-        }
 
         let activity: Option<AnyElement> = self
             .activity_open
@@ -1169,6 +1198,20 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
             .on_action(cx.listener(Self::on_refresh))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::StageAllAndCommit, window, cx| {
+                    this.stage_all_and_commit(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::StageAll, _, cx| {
+                this.run_operation(freekraken_repo_state::Operation::StageAll, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::UnstageAll, _, cx| {
+                this.run_operation(freekraken_repo_state::Operation::UnstageAll, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::NewTab, window, cx| {
+                this.show_home(window, cx);
+            }))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_fetch))

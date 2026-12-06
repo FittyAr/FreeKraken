@@ -364,6 +364,7 @@ impl Workspace {
                     )));
                 }
                 let old = name.clone();
+                let tracked = upstream.clone();
                 entries.push(Some((
                     t("menu.rename"),
                     Rc::new(
@@ -375,9 +376,25 @@ impl Workspace {
                                 t_with("menu.rename_title", &[("name", &old)]),
                                 t("ops.new_branch_placeholder"),
                                 old.clone(),
-                                Rc::new(move |this, new, _, cx| {
-                                    let new = freekraken_git::sanitize_branch_name(&new);
-                                    if !new.is_empty() && new != old {
+                                {
+                                    let tracked = tracked.clone();
+                                    Rc::new(move |this, new, window, cx| {
+                                        let new = freekraken_git::sanitize_branch_name(&new);
+                                        if new.is_empty() || new == old {
+                                            return;
+                                        }
+                                        // Git conserva el upstream: un push iría a la
+                                        // rama remota con el nombre viejo.
+                                        if let Some(upstream) = &tracked {
+                                            crate::view::notify_info(
+                                                window,
+                                                t_with(
+                                                    "menu.rename_upstream",
+                                                    &[("name", &new), ("upstream", upstream)],
+                                                ),
+                                                cx,
+                                            );
+                                        }
                                         this.run_operation(
                                             Operation::RenameBranch {
                                                 old: old.clone(),
@@ -385,8 +402,8 @@ impl Workspace {
                                             },
                                             cx,
                                         );
-                                    }
-                                }),
+                                    })
+                                },
                                 window,
                                 cx,
                             );

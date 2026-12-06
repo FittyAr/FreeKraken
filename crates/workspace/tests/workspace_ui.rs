@@ -423,6 +423,14 @@ fn graph_search_filters_and_columns(cx: &mut TestAppContext) {
         Some(NodeId::Commit(x_commit.trim().parse().unwrap()))
     );
 
+    // Esc con el foco en la lista también limpia la búsqueda.
+    graph.update_in(h.cx, |g, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(g, cx), cx);
+    });
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert!(graph.read_with(h.cx, |g, _| g.matches().is_empty()));
+
     // Ocultar la rama la saca del grafo.
     active.update(h.cx, |r, cx| {
         r.update_filter(
@@ -522,6 +530,10 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
     let toggle_left = freekraken_i18n::t("palette.toggle_left");
     let all = ws.read_with(h.cx, |w, _| w.palette_labels());
     assert!(all.contains(&toggle_left));
+    // Solo se ofrece lo que aplica: no hay nada a medias que continuar.
+    assert!(all.contains(&freekraken_i18n::t("palette.new_branch")));
+    assert!(!all.contains(&freekraken_i18n::t("palette.continue")));
+    assert!(!all.contains(&freekraken_i18n::t("palette.abort")));
     ws.update_in(h.cx, |w, window, cx| {
         w.set_palette_query(&toggle_left, window, cx);
     });

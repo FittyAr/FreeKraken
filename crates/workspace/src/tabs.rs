@@ -529,7 +529,13 @@ impl Workspace {
         self.active_tab().map(|tab| tab.diff.clone())
     }
 
+    /// Pestaña de repo visible. Con la página de inicio delante no hay
+    /// ninguna: la barra, los paneles y los atajos no actúan sobre un repo
+    /// que no se ve.
     pub(crate) fn active_tab(&self) -> Option<&RepoTab> {
+        if self.home.open {
+            return None;
+        }
         self.active.and_then(|ix| self.tabs.get(ix))
     }
 

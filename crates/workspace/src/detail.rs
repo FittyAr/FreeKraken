@@ -127,21 +127,23 @@ impl Workspace {
                             }),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new("ai-explain")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(if self.is_ai_busy() {
-                                IconName::LoaderCircle
-                            } else {
-                                IconName::Sparkles
-                            }))
-                            .label(t("ai.explain"))
-                            .disabled(self.is_ai_busy())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.explain_selected_commit(window, cx);
-                            })),
-                    ),
+                    .when(self.settings.ai.enabled, |this| {
+                        this.child(
+                            Button::new("ai-explain")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(if self.is_ai_busy() {
+                                    IconName::LoaderCircle
+                                } else {
+                                    IconName::Sparkles
+                                }))
+                                .label(t("ai.explain"))
+                                .disabled(self.is_ai_busy())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.explain_selected_commit(window, cx);
+                                })),
+                        )
+                    }),
             )
             .child(parents)
             .when_some(signature.filter(|s| s.is_signed()), |this, signature| {

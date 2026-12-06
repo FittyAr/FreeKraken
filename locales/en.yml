@@ -81,6 +81,7 @@ right:
   signature_bad: "Invalid signature"
 empty:
   title: "No repositories open"
+  title_more: "Open another repository"
   subtitle: "Open, clone or create a repository to get started."
   open: "Open repository"
   clone: "Clone"
@@ -384,6 +385,7 @@ menu:
   new_tag_here: "Create tag here…"
   rename: "Rename…"
   rename_title: "Rename %{name}"
+  rename_upstream: "%{name} still tracks %{upstream}: a push would go to that branch. To publish it under the new name, use “Unset upstream” and push."
   unset_upstream: "Unset upstream"
   delete_branch: "Delete %{name}"
   delete_remote_branch: "Delete %{name} from remote"

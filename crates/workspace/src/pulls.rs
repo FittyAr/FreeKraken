@@ -1637,23 +1637,29 @@ impl Render for PullForm {
                 h_flex()
                     .child(label("pulls.body"))
                     .child(div().flex_1())
-                    .child({
-                        let busy = self
-                            .workspace
+                    .when_some(
+                        self.workspace
                             .upgrade()
-                            .is_some_and(|w| w.read(cx).is_ai_busy());
-                        Button::new("pull-ai")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(if busy {
-                                IconName::LoaderCircle
-                            } else {
-                                IconName::Sparkles
-                            }))
-                            .label(t("ai.generate"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)))
-                    }),
+                            .filter(|w| w.read(cx).settings.ai.enabled),
+                        |this, workspace| {
+                            let busy = workspace.read(cx).is_ai_busy();
+                            this.child(
+                                Button::new("pull-ai")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(if busy {
+                                        IconName::LoaderCircle
+                                    } else {
+                                        IconName::Sparkles
+                                    }))
+                                    .label(t("ai.generate"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.generate(window, cx);
+                                    })),
+                            )
+                        },
+                    ),
             )
             .child(Textarea::new(&self.body))
             .child(

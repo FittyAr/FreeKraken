@@ -2817,6 +2817,7 @@ dependencies = [
 name = "freekraken-ui"
 version = "1.0.1"
 dependencies = [
+ "freekraken-i18n",
  "freekraken-settings",
  "gpui-kit",
  "serde_json",

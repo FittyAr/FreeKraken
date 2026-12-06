@@ -81,6 +81,7 @@ right:
   signature_bad: "Firma no válida"
 empty:
   title: "No hay repositorios abiertos"
+  title_more: "Abrir otro repositorio"
   subtitle: "Abre, clona o crea un repositorio para empezar."
   open: "Abrir repositorio"
   clone: "Clonar"
@@ -384,6 +385,7 @@ menu:
   new_tag_here: "Crear tag aquí…"
   rename: "Renombrar…"
   rename_title: "Renombrar %{name}"
+  rename_upstream: "%{name} todavía tiene como upstream %{upstream}: un push iría a esa rama. Para publicarla con el nombre nuevo, usa «Quitar el upstream» y haz push."
   unset_upstream: "Quitar el upstream"
   delete_branch: "Borrar %{name}"
   delete_remote_branch: "Borrar %{name} del remoto"

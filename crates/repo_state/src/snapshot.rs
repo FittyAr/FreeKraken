@@ -265,7 +265,16 @@ fn compute_owners(
         let GraphItem::Commit(commit) = item else {
             continue;
         };
-        if let Some(label) = labels.get(&commit.oid).and_then(|l| l.first()) {
+        // Solo las ramas son dueñas: un tag marca un commit, no una línea.
+        let branch = labels.get(&commit.oid).and_then(|l| {
+            l.iter().find(|label| {
+                matches!(
+                    label.kind,
+                    freekraken_git::RefKind::LocalBranch | freekraken_git::RefKind::RemoteBranch
+                )
+            })
+        });
+        if let Some(label) = branch {
             let id = u32::try_from(owner_labels.len()).unwrap_or(u32::MAX);
             owner_labels.push(label.clone());
             owners[ix] = Some(id);
@@ -428,6 +437,8 @@ mod tests {
         repo.commit("b", "2\n", "F2");
         repo.checkout("main");
         repo.commit("a", "2\n", "M1");
+        // Un tag en un commit de la rama no la sustituye como dueña.
+        repo.git(&["tag", "v1", "feature~1"]);
         let snapshot = build(&repo);
         let owner = |summary: &str| {
             let ix = snapshot

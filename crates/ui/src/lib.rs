@@ -24,3 +24,26 @@ pub fn init(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
     theme::register_builtin_themes(cx);
 }
+
+/// Vuelve a poner los placeholders si el idioma cambió desde la última vez
+/// (`seen`). Los campos guardan el texto al crearse: así siguen el idioma
+/// cuando se cambia en caliente.
+pub fn sync_placeholders(
+    seen: &mut String,
+    inputs: &[(
+        &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+        &str,
+    )],
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    let locale = freekraken_i18n::locale();
+    if *seen == locale {
+        return;
+    }
+    for (input, key) in inputs {
+        let text = freekraken_i18n::t(key);
+        input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+    }
+    *seen = locale;
+}

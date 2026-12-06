@@ -93,6 +93,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLast, ctx),
         KeyBinding::new(find, FocusSearch, ctx),
         KeyBinding::new("escape", ClearSearch, Some(SEARCH_CONTEXT)),
+        // Esc también limpia la búsqueda con el foco en la lista.
+        KeyBinding::new("escape", ClearSearch, ctx),
     ]);
 }
 
@@ -123,6 +125,8 @@ pub struct GraphView {
     row_height: Pixels,
     settings: GraphSettings,
     search: Entity<InputState>,
+    /// Idioma de los placeholders.
+    placeholder_locale: String,
     /// Filas que coinciden con la búsqueda.
     matches: Vec<usize>,
     /// Posición en `matches` de la coincidencia actual.
@@ -184,6 +188,7 @@ impl GraphView {
             row_height,
             settings,
             search,
+            placeholder_locale: freekraken_i18n::locale(),
             matches: Vec::new(),
             current_match: None,
             author: None,
@@ -371,7 +376,16 @@ impl GraphView {
         window.focus(&focus, cx);
     }
 
+    fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     fn on_clear_search(&mut self, _: &ClearSearch, window: &mut Window, cx: &mut Context<Self>) {
+        // Sin búsqueda, Esc sigue su camino (cerrar el panel o la vista).
+        if self.search.read(cx).value().is_empty() && !self.search_focused(window, cx) {
+            cx.propagate();
+            return;
+        }
         self.search
             .update(cx, |state, cx| state.set_value(String::new(), window, cx));
         self.refresh_matches(cx);
@@ -693,7 +707,14 @@ struct RowContext {
 }
 
 impl Render for GraphView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la lista")]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        freekraken_ui::sync_placeholders(
+            &mut self.placeholder_locale,
+            &[(&self.search, "graph.search")],
+            window,
+            cx,
+        );
         let repo = self.repo.read(cx);
         let state = repo.state().clone();
         let snapshot = repo.snapshot().cloned();
@@ -714,6 +735,7 @@ impl Render for GraphView {
             .on_action(cx.listener(Self::on_last))
             .on_action(cx.listener(Self::on_show_all))
             .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_clear_search))
             .size_full()
             .bg(cx.theme().background)
             .child(self.render_toolbar(snapshot.as_ref(), cx));
@@ -766,13 +788,15 @@ impl Render for GraphView {
                             .unwrap_or_default();
                         let owner = list_snapshot.owner_of(ix);
                         let is_selected = selected == Some(item.node_id());
-                        let dimmed = (!query.is_empty() && !search::matches(&item, &query))
-                            || author
-                                .as_ref()
-                                .is_some_and(|a| search::author_email(&item).as_ref() != Some(a))
-                            || highlight
-                                .as_ref()
-                                .is_some_and(|h| owner.is_none_or(|o| o.name != *h));
+                        // El commit seleccionado nunca se atenúa.
+                        let dimmed = !is_selected
+                            && ((!query.is_empty() && !search::matches(&item, &query))
+                                || author.as_ref().is_some_and(|a| {
+                                    search::author_email(&item).as_ref() != Some(a)
+                                })
+                                || highlight
+                                    .as_ref()
+                                    .is_some_and(|h| owner.is_none_or(|o| o.name != *h)));
                         let ghost = (labels.is_empty() && (is_selected || hovered == Some(ix)))
                             .then(|| owner.cloned())
                             .flatten();

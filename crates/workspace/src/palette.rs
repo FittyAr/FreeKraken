@@ -53,6 +53,8 @@ enum Target {
 }
 
 struct Entry {
+    /// Clave del texto, en las acciones (decide si se ofrecen).
+    key: Option<&'static str>,
     label: String,
     /// Texto secundario (ruta, tipo de ref).
     detail: Option<String>,
@@ -136,6 +138,7 @@ impl Workspace {
             Target::Tab(ix) => self.activate_tab(ix, window, cx),
             Target::Repo(path) => self.open_paths(vec![path], window, cx),
             Target::Commit(oid) => {
+                self.home.open = false;
                 if let Some(tab) = self.active_tab() {
                     let (graph, repo) = (tab.graph.clone(), tab.repo.clone());
                     repo.update(cx, |repo, cx| repo.select(NodeId::Commit(oid), cx));
@@ -175,10 +178,59 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Si la acción `key` tiene sentido ahora: sin repo no se ofrecen las
+    /// de Git, sin operación a medias no se ofrece continuarla, etc.
+    fn palette_offers(&self, key: &str, cx: &gpui::App) -> bool {
+        let tab = self.active_tab();
+        let repo = tab.map(|tab| tab.repo.read(cx));
+        let snapshot = repo.and_then(|r| r.snapshot());
+        let in_progress = snapshot
+            .and_then(|s| s.in_progress.as_ref())
+            .map(|p| p.kind);
+        let hosting = self.active_hosting().is_some_and(|h| h.account.is_some());
+        match key {
+            "palette.continue" | "palette.abort" => in_progress.is_some(),
+            "palette.skip" => matches!(
+                in_progress,
+                Some(
+                    freekraken_git::InProgressKind::Rebase
+                        | freekraken_git::InProgressKind::CherryPick
+                        | freekraken_git::InProgressKind::Revert
+                )
+            ),
+            "palette.stash" => snapshot.is_some_and(|s| !s.working.is_clean()),
+            "palette.pop" => snapshot.is_some_and(|s| !s.refs.stashes.is_empty()),
+            "palette.undo" => repo.is_some_and(|r| r.undo_label().is_some()),
+            "palette.redo" => repo.is_some_and(|r| r.redo_label().is_some()),
+            "palette.update_submodules" => snapshot.is_some_and(|s| !s.refs.submodules.is_empty()),
+            "palette.push" | "palette.pull" | "palette.fetch" => {
+                snapshot.is_some_and(|s| !s.refs.remotes.is_empty())
+            }
+            "palette.publish" => snapshot.is_some_and(|s| s.refs.remotes.is_empty()),
+            "palette.create_pull" | "palette.create_issue" | "palette.fork" => hosting,
+            "palette.ai_commit" | "palette.ai_explain" => tab.is_some() && self.settings.ai.enabled,
+            "palette.next_tab" | "palette.previous_tab" => self.tabs.len() > 1,
+            "palette.refresh"
+            | "palette.new_branch"
+            | "palette.apply_patch"
+            | "palette.lfs_pull"
+            | "palette.terminal"
+            | "palette.new_terminal"
+            | "palette.open_editor"
+            | "palette.open_terminal"
+            | "palette.reveal"
+            | "palette.maintenance"
+            | "palette.close_tab"
+            | "palette.filter_refs" => tab.is_some(),
+            _ => true,
+        }
+    }
+
     fn palette_entries(&self, mode: PaletteMode, cx: &gpui::App) -> Vec<Entry> {
         let mut entries = Vec::new();
         if mode == PaletteMode::Commands {
-            let action = |key: &str, icon: IconName, action: Box<dyn Action>| Entry {
+            let action = |key: &'static str, icon: IconName, action: Box<dyn Action>| Entry {
+                key: Some(key),
                 label: t(key),
                 detail: None,
                 icon,
@@ -191,6 +243,7 @@ impl Workspace {
                     Box::new(OpenRepository),
                 ),
                 Entry {
+                    key: None,
                     label: t("palette.home"),
                     detail: None,
                     icon: IconName::House,
@@ -394,9 +447,11 @@ impl Workspace {
                 action("palette.zoom_out", IconName::ChevronDown, Box::new(ZoomOut)),
                 action("palette.zoom_reset", IconName::Rows2, Box::new(ZoomReset)),
             ]);
+            entries.retain(|entry| entry.key.is_none_or(|key| self.palette_offers(key, cx)));
         }
         for (ix, tab) in self.tabs.iter().enumerate() {
             entries.push(Entry {
+                key: None,
                 label: tab.title(cx),
                 detail: Some(t("palette.kind_tab")),
                 icon: IconName::FolderGit2,
@@ -410,6 +465,7 @@ impl Workspace {
                 continue;
             }
             entries.push(Entry {
+                key: None,
                 label: repo.display_name().to_owned(),
                 detail: Some(repo.path.clone()),
                 icon: IconName::FolderOpen,
@@ -423,6 +479,7 @@ impl Workspace {
             let refs = &snapshot.refs;
             for branch in &refs.branches {
                 entries.push(Entry {
+                    key: None,
                     label: branch.name.clone(),
                     detail: Some(t("palette.kind_branch")),
                     icon: IconName::GitBranch,
@@ -431,6 +488,7 @@ impl Workspace {
             }
             for branch in &refs.remote_branches {
                 entries.push(Entry {
+                    key: None,
                     label: branch.short_name(),
                     detail: Some(t("palette.kind_remote")),
                     icon: IconName::Cloud,
@@ -439,6 +497,7 @@ impl Workspace {
             }
             for tag in &refs.tags {
                 entries.push(Entry {
+                    key: None,
                     label: tag.name.clone(),
                     detail: Some(t("palette.kind_tag")),
                     icon: IconName::Tag,

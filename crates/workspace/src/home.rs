@@ -93,6 +93,12 @@ struct Section {
     group: Option<String>,
 }
 
+/// Si `path` sigue siendo un repo: tiene `.git` (carpeta o archivo de un
+/// worktree) o es un repo bare.
+fn looks_like_repo(path: &std::path::Path) -> bool {
+    path.join(".git").exists() || (path.join("HEAD").is_file() && path.join("objects").is_dir())
+}
+
 impl Workspace {
     /// Muestra la página de inicio (la pestaña «+»).
     pub fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -120,7 +126,17 @@ impl Workspace {
     pub(crate) fn reload_repos(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db.clone();
         let task = cx.background_executor().spawn(async move {
-            Ok::<_, freekraken_db::DbError>((repositories::all(&db)?, repositories::groups(&db)?))
+            let mut repos = repositories::all(&db)?;
+            // Una carpeta que ya no es un repo (borrada, o sin `.git`) se
+            // marca como no disponible.
+            for repo in &mut repos {
+                let missing = !looks_like_repo(std::path::Path::new(&repo.path));
+                if missing != repo.missing {
+                    repositories::set_missing(&db, repo.id, missing)?;
+                    repo.missing = missing;
+                }
+            }
+            Ok::<_, freekraken_db::DbError>((repos, repositories::groups(&db)?))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -282,6 +298,7 @@ impl Workspace {
                     .child(
                         h_flex()
                             .gap_3()
+                            .flex_wrap()
                             .child(
                                 Icon::new(IconName::FolderGit2)
                                     .size(px(32.))
@@ -290,7 +307,12 @@ impl Workspace {
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .child(div().text_xl().child(t("empty.title")))
+                                    .min_w(px(240.))
+                                    .child(div().text_xl().child(t(if self.tabs.is_empty() {
+                                        "empty.title"
+                                    } else {
+                                        "empty.title_more"
+                                    })))
                                     .child(
                                         div()
                                             .text_sm()

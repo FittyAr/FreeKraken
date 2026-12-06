@@ -398,6 +398,15 @@ impl Workspace {
 
     /// Crea el commit con lo stageado y el mensaje de la caja.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(false, window, cx);
+    }
+
+    /// Stagea todos los cambios y crea el commit (Ctrl+Mayús+Enter).
+    pub fn stage_all_and_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(true, window, cx);
+    }
+
+    fn commit_with(&mut self, stage_all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else { return };
         let message = tab.commit.message(cx);
         let amend = tab.commit.amend;
@@ -406,7 +415,9 @@ impl Workspace {
             return;
         }
         let allow_empty = tab.commit.allow_empty;
-        if working(tab.repo.read(cx)).staged.is_empty() && !amend && !allow_empty {
+        let status = working(tab.repo.read(cx));
+        let nothing = status.staged.is_empty() && (!stage_all || status.unstaged.is_empty());
+        if nothing && !amend && !allow_empty {
             crate::view::notify_error(window, t("wip.nothing_staged"), cx);
             return;
         }
@@ -417,6 +428,9 @@ impl Workspace {
             no_verify: tab.commit.no_verify,
             allow_empty,
         };
+        if stage_all {
+            self.run_operation(Operation::StageAll, cx);
+        }
         self.run_operation(Operation::Commit(options), cx);
     }
 
@@ -666,6 +680,11 @@ impl Workspace {
         let commit_box = v_flex()
             .key_context(COMMIT_CONTEXT)
             .on_action(cx.listener(|this, _: &CommitChanges, window, cx| this.commit(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::StageAllAndCommit, window, cx| {
+                    this.stage_all_and_commit(window, cx);
+                }),
+            )
             .gap_2()
             .pt_2()
             .border_t_1()
@@ -675,7 +694,7 @@ impl Workspace {
                     .gap_1()
                     .child(section_title(&t("wip.commit_title"), cx))
                     .child(div().flex_1())
-                    .when(staged_count > 0, |this| {
+                    .when(staged_count > 0 && self.settings.ai.enabled, |this| {
                         let busy = self.is_ai_busy();
                         this.child(
                             Button::new("wip-ai-message")
