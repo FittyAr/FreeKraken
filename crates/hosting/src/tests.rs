@@ -90,6 +90,28 @@ fn accounts_match_their_repos() {
     assert!(acc.matches(&repo(ProviderKind::AzureDevOps, "MiOrg/P", "x")));
     assert!(!acc.matches(&repo(ProviderKind::AzureDevOps, "otra/P", "x")));
     assert_eq!(acc.key(), "azure:dev.azure.com:miorg");
+
+    // Servidor propio con puerto: la cuenta lo lleva, el remoto quizá no
+    // (o lleva el de ssh).
+    let own = Account {
+        kind: ProviderKind::Gitea,
+        host: "git.casa.test:3300".into(),
+        username: "yo".into(),
+        api_base: None,
+    };
+    let known = |host: &str| own.serves_host(host).then_some(own.kind);
+    for url in [
+        "http://git.casa.test:3300/yo/app.git",
+        "ssh://git@git.casa.test:2222/yo/app.git",
+        "git@git.casa.test:yo/app.git",
+    ] {
+        let repo = parse_remote(url, &known).unwrap();
+        assert_eq!(repo.host, "git.casa.test");
+        assert!(own.matches(&repo), "{url}");
+    }
+    assert!(!own.serves_host("otro.casa.test"));
+    assert_eq!(crate::hostname("yo@[::1]:3000"), "[::1]");
+    assert_eq!(crate::hostname("127.0.0.1:3300"), "127.0.0.1");
     assert_eq!(ProviderKind::from_id("gitlab"), Some(ProviderKind::GitLab));
     assert_eq!(
         ProviderKind::GitLab.pull_ref(7).as_deref(),

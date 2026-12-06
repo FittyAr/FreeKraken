@@ -21,14 +21,22 @@ impl RepoRef {
     }
 }
 
+/// Nombre del host de `authority` (`usuario@host:puerto`), sin usuario ni
+/// puerto. Respeta las direcciones IPv6 entre corchetes (`[::1]:3000`).
+pub fn hostname(authority: &str) -> &str {
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    if host.starts_with('[') {
+        return host.find(']').map_or(host, |end| &host[..=end]);
+    }
+    host.split(':').next().unwrap_or(host)
+}
+
 /// Host, puerto aparte, y ruta de una URL de remoto (https, ssh o scp).
 fn split_url(url: &str) -> Option<(String, String)> {
     let url = url.trim();
     if let Some((_, rest)) = url.split_once("://") {
         let (authority, path) = rest.split_once('/')?;
-        let host = authority.rsplit('@').next()?;
-        let host = host.split(':').next()?;
-        return Some((host.to_owned(), path.to_owned()));
+        return Some((hostname(authority).to_owned(), path.to_owned()));
     }
     // scp: usuario@host:ruta
     let (authority, path) = url.split_once(':')?;

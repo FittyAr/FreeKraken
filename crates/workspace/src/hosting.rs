@@ -144,7 +144,7 @@ impl Workspace {
         let known = |host: &str| {
             accounts
                 .iter()
-                .find(|(_, a)| a.host.eq_ignore_ascii_case(host))
+                .find(|(_, a)| a.serves_host(host))
                 .map(|(_, a)| a.kind)
         };
         let repo_ref = parse_remote(remote.url.as_deref()?, &known)?;

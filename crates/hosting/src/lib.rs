@@ -21,7 +21,7 @@ mod mock;
 mod tests;
 
 pub use device::{DeviceCode, DeviceFlow, DevicePoll};
-pub use remote::{RepoRef, parse_remote};
+pub use remote::{RepoRef, hostname, parse_remote};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
 
 use std::sync::Arc;
@@ -127,9 +127,16 @@ impl Account {
         format!("{}:{}:{}", self.kind.id(), self.host, self.username)
     }
 
+    /// Si la cuenta es del servidor `host`. Se compara solo el nombre: la
+    /// cuenta puede llevar el puerto de la web (`git.casa:3000`) y el remoto
+    /// otro (ssh) o ninguno.
+    pub fn serves_host(&self, host: &str) -> bool {
+        hostname(&self.host).eq_ignore_ascii_case(hostname(host))
+    }
+
     /// Si esta cuenta sirve para `repo`.
     pub fn matches(&self, repo: &RepoRef) -> bool {
-        if self.kind != repo.kind || !self.host.eq_ignore_ascii_case(&repo.host) {
+        if self.kind != repo.kind || !self.serves_host(&repo.host) {
             return false;
         }
         // En Azure DevOps la cuenta es de una organización.
