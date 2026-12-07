@@ -14,7 +14,11 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+freekraken-git.workspace = true
+freekraken-git-cli.workspace = true
+freekraken-test-support.workspace = true
 pretty_assertions.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

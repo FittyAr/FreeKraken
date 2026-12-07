@@ -2545,9 +2545,13 @@ dependencies = [
 name = "freekraken-askpass"
 version = "1.2.0"
 dependencies = [
+ "freekraken-git",
+ "freekraken-git-cli",
+ "freekraken-test-support",
  "getrandom 0.3.4",
  "keyring",
  "pretty_assertions",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -2810,7 +2814,9 @@ dependencies = [
 name = "freekraken-test-support"
 version = "1.2.0"
 dependencies = [
+ "base64 0.22.1",
  "pretty_assertions",
+ "rustls",
  "tempfile",
 ]
 

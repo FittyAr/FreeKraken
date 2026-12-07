@@ -15,6 +15,10 @@
 //! assert_eq!(repo.current_branch(), "feature/x");
 //! ```
 
+mod remote;
+
+pub use remote::{GitHttpServer, SshServer, TEST_CERT_PEM};
+
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
