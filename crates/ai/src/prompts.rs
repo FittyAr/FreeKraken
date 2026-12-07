@@ -55,16 +55,42 @@ pub fn pull_description(branch: &str, log: &str, diff: &str, language: &str) -> 
 
 /// Explicación de un rango de commits (del más antiguo al más nuevo).
 #[must_use]
-pub fn explain_range(log: &str, diff: &str, language: &str) -> Request {
+///
+/// Con `uncommitted`, el diff llega hasta el árbol de trabajo: incluye
+/// cambios que aún no están en ningún commit (y `log` puede estar vacío).
+pub fn explain_range(log: &str, diff: &str, uncommitted: bool, language: &str) -> Request {
+    let worktree = if uncommitted {
+        "The diff ends at the working tree, so part of it is not committed yet; say which \
+         changes are only in the working tree. "
+    } else {
+        ""
+    };
     Request {
         system: format!(
             "You explain a range of Git commits to developers reviewing a history. Start with \
              one short paragraph summarising what the range achieves as a whole, then a \
              Markdown bullet list grouping the notable changes by theme (not commit by \
              commit), and finally any risk worth checking (omit that part if there is none). \
-             Keep it under 350 words. Write in {language}. {DATA_NOTE}"
+             {worktree}Keep it under 350 words. Write in {language}. {DATA_NOTE}"
         ),
         user: format!("<commits>\n{log}\n</commits>\n<diff>\n{diff}\n</diff>"),
+    }
+}
+
+/// Explicación de los cambios sin commitear (preparados o no, y archivos
+/// nuevos).
+#[must_use]
+pub fn explain_working_changes(diff: &str, language: &str) -> Request {
+    Request {
+        system: format!(
+            "You explain uncommitted work in a Git repository to the developer who is doing \
+             it, as a reviewer would before the commit. Start with one short paragraph saying \
+             what the changes do as a whole, then a Markdown bullet list of the notable \
+             changes grouped by theme, and finally anything that looks unfinished or risky \
+             (debug leftovers, unrelated edits mixed in, missing tests; omit that part if \
+             there is none). Keep it under 300 words. Write in {language}. {DATA_NOTE}"
+        ),
+        user: format!("<changes>\n{diff}\n</changes>"),
     }
 }
 

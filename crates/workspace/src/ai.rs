@@ -48,8 +48,13 @@ pub(crate) enum AiAction {
         target: String,
         remote: String,
     },
-    /// Explicación de los commits entre dos (los de la comparación).
+    /// Explicación de los commits entre dos (los de la comparación). `to`
+    /// es [`Oid::ZERO`] cuando el otro lado es el árbol de trabajo.
     ExplainRange { from: Oid, to: Oid },
+    /// Explicación de los cambios sin commitear.
+    ExplainWorkingChanges,
+    /// Explicación de lo que la rama actual añade a la principal.
+    ExplainBranch,
     /// Guardar los cambios en un stash con un mensaje generado.
     StashMessage,
     /// Propuesta para repartir lo preparado en varios commits.
@@ -173,38 +178,103 @@ fn working_diff(git: &GitCli) -> Result<String, String> {
     Ok(diff)
 }
 
+/// Explicación de `from..to`; sin `to`, hasta el árbol de trabajo (los
+/// commits hasta `HEAD` más los cambios sin commitear).
+fn explain_range(
+    git: &GitCli,
+    from: &str,
+    to: Option<&str>,
+    language: &str,
+) -> Result<Prepared, String> {
+    let range = format!("{from}..{}", to.unwrap_or("HEAD"));
+    let log = git_text(
+        git,
+        &[
+            "log",
+            "--reverse",
+            "--no-color",
+            "--format=- %s%n%b",
+            &range,
+        ],
+    )?;
+    let mut args = vec![
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        from,
+    ];
+    args.extend(to);
+    let diff = git_text(git, &args)?;
+    if log.trim().is_empty() && (to.is_some() || diff.trim().is_empty()) {
+        return Err(t("ai.no_commits_range"));
+    }
+    Ok(Prepared::new(prompts::explain_range(
+        &log,
+        &diff,
+        to.is_none(),
+        language,
+    )))
+}
+
+/// Base de la rama actual: dónde se separó de la principal (la de
+/// `origin/HEAD` o, si no hay, `main`, `master`, `trunk` o `develop`).
+/// Devuelve también el nombre de la principal.
+fn branch_base(git: &GitCli) -> Result<(String, String), String> {
+    let exists = |name: &str| {
+        git.run(&["rev-parse", "--verify", "--quiet", name], None)
+            .is_ok()
+    };
+    let remote_head = git
+        .run(
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+            None,
+        )
+        .ok()
+        .map(|out| out.stdout.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    let main = remote_head
+        .or_else(|| {
+            ["main", "master", "trunk", "develop"]
+                .into_iter()
+                .find(|name| exists(&format!("refs/heads/{name}")))
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| t("ai.no_main_branch"))?;
+    let base = git_text(git, &["merge-base", "HEAD", &main])
+        .map(|out| out.trim().to_owned())
+        .map_err(|_| t_with("ai.branch_unrelated", &[("main", &main)]))?;
+    let head = git_text(git, &["rev-parse", "HEAD"])?;
+    if base == head.trim() {
+        return Err(t_with("ai.branch_nothing_new", &[("main", &main)]));
+    }
+    Ok((base, main))
+}
+
 /// Arma la petición de `action` leyendo lo necesario del repo.
 fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Prepared, String> {
     let ready = |request| Ok(Prepared::new(request));
     match action {
         AiAction::ExplainRange { from, to } => {
-            let range = format!("{from}..{to}");
-            let log = git_text(
-                git,
-                &[
-                    "log",
-                    "--reverse",
-                    "--no-color",
-                    "--format=- %s%n%b",
-                    &range,
-                ],
-            )?;
-            if log.trim().is_empty() {
-                return Err(t("ai.no_commits_range"));
+            let to = (!to.is_zero()).then(|| to.to_string());
+            explain_range(git, &from.to_string(), to.as_deref(), language)
+        }
+        AiAction::ExplainWorkingChanges => {
+            let diff = working_diff(git)?;
+            if diff.trim().is_empty() {
+                return Err(t("ai.no_working_changes"));
             }
-            let diff = git_text(
-                git,
-                &[
-                    "-c",
-                    "core.quotepath=false",
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    &from.to_string(),
-                    &to.to_string(),
-                ],
-            )?;
-            ready(prompts::explain_range(&log, &diff, language))
+            ready(prompts::explain_working_changes(&diff, language))
+        }
+        AiAction::ExplainBranch => {
+            let (base, _) = branch_base(git)?;
+            explain_range(git, &base, Some("HEAD"), language)
         }
         AiAction::StashMessage => {
             let diff = working_diff(git)?;
@@ -437,11 +507,22 @@ impl Workspace {
                 Self::show_explanation(title, text.to_owned(), window, cx);
             }
             AiAction::ExplainRange { from, to } => {
+                let to = if to.is_zero() {
+                    t("ai.working_tree")
+                } else {
+                    to.short(7)
+                };
                 let title = t_with(
                     "ai.explain_range_title",
-                    &[("from", &from.short(7)), ("to", &to.short(7))],
+                    &[("from", &from.short(7)), ("to", &to)],
                 );
                 Self::show_explanation(title, text.to_owned(), window, cx);
+            }
+            AiAction::ExplainWorkingChanges => {
+                Self::show_explanation(t("ai.explain_working_title"), text.to_owned(), window, cx);
+            }
+            AiAction::ExplainBranch => {
+                Self::show_explanation(t("ai.explain_branch_title"), text.to_owned(), window, cx);
             }
             AiAction::StashMessage => {
                 let message = prompts::clean_stash_message(text);
@@ -667,6 +748,68 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explanations_reach_the_working_tree_and_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let base = GitCli::new(path)
+            .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .with_env("GIT_CONFIG_NOSYSTEM", "1")
+            .with_env("GIT_AUTHOR_NAME", "Test")
+            .with_env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .with_env("GIT_COMMITTER_NAME", "Test")
+            .with_env("GIT_COMMITTER_EMAIL", "test@example.invalid");
+        freekraken_git_cli::init(path, Some("main"), &base).unwrap();
+        let git = base.at(path.to_path_buf());
+        std::fs::write(path.join("a.txt"), "uno\n").unwrap();
+        git.run(&["add", "a.txt"], None).unwrap();
+        git.run(&["commit", "-q", "-m", "Primero"], None).unwrap();
+        let first = git.head().unwrap();
+        std::fs::write(path.join("a.txt"), "uno\ndos\n").unwrap();
+        git.run(&["commit", "-q", "-am", "Segundo"], None).unwrap();
+        let second = git.head().unwrap();
+
+        // Comparación con el árbol de trabajo: los commits hasta HEAD y lo
+        // que no está commiteado (antes pedía `log oid..0000000` y fallaba).
+        let wip = AiAction::ExplainRange {
+            from: second,
+            to: Oid::ZERO,
+        };
+        assert_eq!(
+            build_request(&wip, &git, "English").err(),
+            Some(t("ai.no_commits_range"))
+        );
+        assert_eq!(
+            build_request(&AiAction::ExplainWorkingChanges, &git, "English").err(),
+            Some(t("ai.no_working_changes"))
+        );
+        std::fs::write(path.join("a.txt"), "uno\ndos\nsin commit\n").unwrap();
+        let request = build_request(&wip, &git, "English").unwrap();
+        assert!(request.request.user.contains("+sin commit"));
+        assert!(request.request.system.contains("working tree"));
+        let from_first = AiAction::ExplainRange {
+            from: first,
+            to: Oid::ZERO,
+        };
+        let request = build_request(&from_first, &git, "English").unwrap();
+        assert!(request.request.user.contains("Segundo"));
+        assert!(request.request.user.contains("+sin commit"));
+        let request = build_request(&AiAction::ExplainWorkingChanges, &git, "English").unwrap();
+        assert!(request.request.user.contains("+sin commit"));
+
+        // Rama: lo que añade a la principal desde que se separó.
+        assert_eq!(
+            build_request(&AiAction::ExplainBranch, &git, "English").err(),
+            Some(t_with("ai.branch_nothing_new", &[("main", "main")]))
+        );
+        git.run(&["switch", "-q", "-c", "tema"], None).unwrap();
+        git.run(&["commit", "-q", "-am", "Trabajo de la rama"], None)
+            .unwrap();
+        let request = build_request(&AiAction::ExplainBranch, &git, "English").unwrap();
+        assert!(request.request.user.contains("Trabajo de la rama"));
+        assert!(!request.request.user.contains("Segundo"));
+    }
 
     #[test]
     fn staged_diff_and_requests_come_from_git() {

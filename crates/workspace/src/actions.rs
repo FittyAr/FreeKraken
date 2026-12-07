@@ -72,6 +72,8 @@ actions!(
         AiStashChanges,
         ComposeCommits,
         AiResolveConflict,
+        ExplainWorkingChanges,
+        ExplainBranch,
     ]
 );
 

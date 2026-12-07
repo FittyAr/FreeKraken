@@ -3,8 +3,8 @@ use serde_json::json;
 
 use crate::prompts::{
     Confidence, ConflictSuggestion, ProposedCommit, clean_message, clean_stash_message,
-    commit_message, compose_commits, explain_range, has_conflict_markers, parse_commit_plan,
-    parse_conflict_suggestions, resolve_conflicts, split_title, stash_message,
+    commit_message, compose_commits, explain_range, explain_working_changes, has_conflict_markers,
+    parse_commit_plan, parse_conflict_suggestions, resolve_conflicts, split_title, stash_message,
 };
 use crate::*;
 
@@ -147,7 +147,9 @@ fn memory_keys_round_trip() {
 fn new_requests_mark_the_repository_content_as_data() {
     let files = vec!["src/a.rs".to_owned(), "README.md".to_owned()];
     for request in [
-        explain_range("- Uno\n- Dos", "+x", "Spanish"),
+        explain_range("- Uno\n- Dos", "+x", false, "Spanish"),
+        explain_range("", "+x", true, "Spanish"),
+        explain_working_changes("+x", "Spanish"),
         stash_message("+x", "Spanish"),
         compose_commits(&files, "+x", "Spanish"),
         resolve_conflicts(
@@ -251,4 +253,20 @@ fn conflict_suggestions_come_one_per_block_with_confidence() {
         parse_conflict_suggestions(percent, 1).unwrap()[0].confidence,
         Confidence::High
     );
+}
+
+#[test]
+fn ranges_that_reach_the_working_tree_say_so() {
+    assert!(
+        explain_range("", "+x", true, "Spanish")
+            .system
+            .contains("working tree")
+    );
+    assert!(
+        !explain_range("- a", "+x", false, "Spanish")
+            .system
+            .contains("working tree")
+    );
+    let request = explain_working_changes("+línea", "Spanish");
+    assert!(request.user.contains("+línea"));
 }

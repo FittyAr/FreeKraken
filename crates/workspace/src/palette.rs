@@ -215,11 +215,16 @@ impl Workspace {
             }
             "palette.publish" => snapshot.is_some_and(|s| s.refs.remotes.is_empty()),
             "palette.create_pull" | "palette.create_issue" | "palette.fork" => hosting,
-            "palette.ai_commit" | "palette.ai_explain" => tab.is_some() && self.settings.ai.enabled,
+            "palette.ai_commit" | "palette.ai_explain" | "palette.ai_explain_branch" => {
+                tab.is_some() && self.settings.ai.enabled
+            }
             "palette.ai_compose" => {
                 self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.staged.is_empty())
             }
             "palette.ai_stash" => {
+                self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.is_clean())
+            }
+            "palette.ai_explain_working" => {
                 self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.is_clean())
             }
             "palette.ai_explain_range" => {
@@ -397,6 +402,16 @@ impl Workspace {
                     "palette.ai_explain_range",
                     IconName::Sparkles,
                     Box::new(crate::actions::ExplainRange),
+                ),
+                action(
+                    "palette.ai_explain_working",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ExplainWorkingChanges),
+                ),
+                action(
+                    "palette.ai_explain_branch",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ExplainBranch),
                 ),
                 action(
                     "palette.ai_compose",
