@@ -63,12 +63,59 @@ fn tutorial_steps() -> Vec<(&'static str, String, String)> {
     ]
 }
 
-/// Crea el repo de práctica en `path` con unos commits, una rama y un
-/// cambio sin guardar para probar el stage.
+/// Remoto `bare` del repo de práctica: una carpeta hermana, para practicar
+/// push y pull requests sin cuenta ni red.
+pub(crate) fn tutorial_remote_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(|| "tutorial".into(), |n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!("{name}-remoto.git"))
+}
+
+/// Da al repo de práctica un remoto `origin` local (`bare`) con `main`
+/// subida, si aún no tiene. Los repos de práctica de versiones anteriores
+/// no lo tenían.
+pub(crate) fn ensure_tutorial_remote(path: &Path, base: &GitCli) -> Result<(), String> {
+    let err = |e: &dyn std::fmt::Display| e.to_string();
+    let git = base.at(path.to_path_buf());
+    if git.run(&["remote", "get-url", "origin"], None).is_ok() {
+        return Ok(());
+    }
+    let remote = tutorial_remote_path(path);
+    if !remote.join("HEAD").exists() {
+        std::fs::create_dir_all(&remote).map_err(|e| err(&e))?;
+        base.at(remote.clone())
+            .run(&["init", "-q", "--bare", "--initial-branch=main"], None)
+            .map_err(|e| err(&e))?;
+    }
+    let url = remote.to_string_lossy().into_owned();
+    git.run(&["remote", "add", "origin", &url], None)
+        .map_err(|e| err(&e))?;
+    // Solo `main`: `practica` y las ramas propias se publican en el tutorial.
+    // El remoto es de la app: si quedó uno de un repo de práctica anterior,
+    // se sobrescribe.
+    git.run(
+        &[
+            "push",
+            "-q",
+            "-u",
+            "--force",
+            "--no-verify",
+            "origin",
+            "main",
+        ],
+        None,
+    )
+    .map_err(|e| err(&e))?;
+    Ok(())
+}
+
+/// Crea el repo de práctica en `path` con unos commits, una rama, un
+/// cambio sin guardar para probar el stage y un remoto local.
 pub(crate) fn create_tutorial_repo(path: &Path, base: &GitCli) -> Result<(), String> {
     let err = |e: &dyn std::fmt::Display| e.to_string();
     if path.join(".git").exists() {
-        return Ok(());
+        return ensure_tutorial_remote(path, base);
     }
     freekraken_git_cli::init(path, Some("main"), base).map_err(|e| err(&e))?;
     let git = base
@@ -100,6 +147,7 @@ pub(crate) fn create_tutorial_repo(path: &Path, base: &GitCli) -> Result<(), Str
     .map_err(|e| err(&e))?;
     git.run(&["switch", "-q", "main"], None)
         .map_err(|e| err(&e))?;
+    ensure_tutorial_remote(path, base)?;
     // Un cambio sin stagear para el primer commit propio.
     let notes = path.join("notas.txt");
     let mut text = std::fs::read_to_string(&notes).map_err(|e| err(&e))?;

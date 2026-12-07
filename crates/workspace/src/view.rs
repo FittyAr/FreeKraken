@@ -718,13 +718,17 @@ impl Workspace {
                 has_repo,
                 Box::new(Pull),
             ))
-            .child(tool(
-                "push",
-                IconName::ArrowUpFromLine,
-                "toolbar.push",
-                None,
-                has_repo,
-                Box::new(Push),
+            .child(crate::tutorial::highlight(
+                div().child(tool(
+                    "push",
+                    IconName::ArrowUpFromLine,
+                    "toolbar.push",
+                    None,
+                    has_repo,
+                    Box::new(Push),
+                )),
+                self.tutorial_highlights(crate::tutorial::TutorialTarget::Push, cx),
+                cx,
             ))
             .child(crate::tutorial::highlight(
                 div().child(tool(
