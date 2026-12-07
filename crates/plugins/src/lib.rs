@@ -28,6 +28,9 @@ pub mod state;
 pub mod texts;
 mod worker;
 
+#[cfg(test)]
+mod example_tests;
+
 pub use call::{Call, CallContext, ColumnCommit, Level, PluginEvent, Reply, RepoOp, Target};
 pub use manager::{Contribution, PluginInfo, PluginManager, PluginStatus, RuntimeConfig};
 pub use manifest::{CommandContext, Hook, Manifest};
@@ -35,6 +38,10 @@ pub use panel::{Block, Field, FieldKind, ListItem, Panel, PanelEvent, TextStyle}
 pub use permission::{Permission, Policy};
 pub use registry::{Blocklist, Index, IndexEntry, RegistryClient};
 pub use runtime::Limits;
+pub use settings::{SettingDecl, SettingKind};
+pub use state::Source;
+/// Valor de un ajuste de plugin.
+pub use toml::Value as SettingValue;
 pub use worker::ReplyReceiver;
 
 /// Errores del sistema de plugins.
@@ -70,4 +77,15 @@ pub type Result<T> = std::result::Result<T, PluginError>;
 pub fn app_version() -> semver::Version {
     semver::Version::parse(env!("CARGO_PKG_VERSION"))
         .unwrap_or_else(|_| semver::Version::new(0, 0, 0))
+}
+
+/// `true` si `candidate` es una versión (semver) más nueva que `current`.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    match (
+        semver::Version::parse(candidate),
+        semver::Version::parse(current),
+    ) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => false,
+    }
 }

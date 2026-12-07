@@ -182,6 +182,15 @@ pub type RowMenu = std::rc::Rc<
     ) -> PopupMenu,
 >;
 
+/// Columna aportada desde fuera del grafo (los plugins): título, ancho y
+/// texto de cada commit.
+#[derive(Clone)]
+pub struct ExtraColumn {
+    pub title: SharedString,
+    pub width: f32,
+    pub cells: Arc<std::collections::HashMap<freekraken_git::Oid, SharedString>>,
+}
+
 /// Vista del grafo de un repo.
 pub struct GraphView {
     repo: Entity<Repository>,
@@ -201,6 +210,8 @@ pub struct GraphView {
     hovered_row: Option<usize>,
     avatars: Entity<AvatarStore>,
     row_menu: Option<RowMenu>,
+    /// Columnas de los plugins, tras las de serie.
+    extra_columns: Vec<ExtraColumn>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -259,6 +270,7 @@ impl GraphView {
             author: None,
             hovered_row: None,
             row_menu: None,
+            extra_columns: Vec::new(),
             avatars,
             _subscriptions: subscriptions,
         }
@@ -385,6 +397,12 @@ impl GraphView {
     /// Fija el constructor del menú contextual de las filas.
     pub fn set_row_menu(&mut self, menu: RowMenu) {
         self.row_menu = Some(menu);
+    }
+
+    /// Sustituye las columnas de los plugins.
+    pub fn set_extra_columns(&mut self, columns: Vec<ExtraColumn>, cx: &mut Context<Self>) {
+        self.extra_columns = columns;
+        cx.notify();
     }
 
     pub fn compare_index(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -710,6 +728,14 @@ impl GraphView {
             .when(s.show_sha, |this| {
                 this.child(cell(Some(column(SHA_WIDTH).into()), "graph.col.sha"))
             })
+            .children(self.extra_columns.iter().map(|c| {
+                div()
+                    .w(px(c.width))
+                    .flex_shrink_0()
+                    .px_2()
+                    .truncate()
+                    .child(c.title.clone())
+            }))
     }
 
     fn render_message(text: &str, cx: &App) -> gpui::Div {
@@ -781,6 +807,7 @@ struct RowData {
 struct RowContext {
     view: Entity<GraphView>,
     row_menu: Option<RowMenu>,
+    extra_columns: Vec<ExtraColumn>,
     avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
@@ -850,6 +877,7 @@ impl Render for GraphView {
         let ctx = std::rc::Rc::new(RowContext {
             view: cx.entity(),
             row_menu: self.row_menu.clone(),
+            extra_columns: self.extra_columns.clone(),
             avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
@@ -1066,6 +1094,20 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                     .child(sha),
             )
         })
+        .children(ctx.extra_columns.iter().map(|c| {
+            let text = data
+                .item
+                .oid()
+                .and_then(|oid| c.cells.get(&oid).cloned())
+                .unwrap_or_default();
+            div()
+                .w(px(c.width))
+                .flex_shrink_0()
+                .px_2()
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        }))
         .map(|row| match ctx.row_menu.clone() {
             Some(menu) => {
                 let node = data.item.node_id();

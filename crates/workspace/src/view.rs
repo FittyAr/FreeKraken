@@ -94,6 +94,8 @@ pub struct Workspace {
     pub(crate) preferences: Option<crate::preferences::DetectedApps>,
     /// Gitflow, sparse checkout y predicción de conflictos de cada repo.
     pub(crate) extras: std::collections::HashMap<EntityId, crate::flow::RepoExtras>,
+    /// Plugins instalados y su registro.
+    pub(crate) plugins: crate::plugins::PluginsState,
     _settings_watcher: Option<SettingsWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
@@ -175,6 +177,7 @@ impl Workspace {
             tutorial: None,
             preferences: None,
             extras: std::collections::HashMap::new(),
+            plugins: crate::plugins::PluginsState::default(),
             bulk: None,
             last_bulk: None,
             left_open: true,
@@ -198,6 +201,7 @@ impl Workspace {
         if this.services.watch_files {
             this.start_auto_fetch(cx);
         }
+        this.start_plugins(window, cx);
         if let Some(requests) = this
             .services
             .askpass
@@ -350,6 +354,11 @@ impl Workspace {
                 tab.history
                     .update(cx, |view, cx| view.set_settings(diff, cx));
             }
+        }
+        if settings.plugins != self.settings.plugins
+            || settings.general.locale != self.settings.general.locale
+        {
+            self.plugins_settings_changed(&settings);
         }
         self.settings = settings;
         cx.notify();

@@ -757,6 +757,7 @@ fn build_menu(view: &Entity<Workspace>, menu: &RefMenu, popup: PopupMenu, cx: &A
         .rposition(Option::is_none)
         .unwrap_or(entries.len());
     entries.splice(at..at, extra);
+    entries.extend(view.read(cx).plugin_ref_entries(menu));
     fill_menu(view, entries, popup)
 }
 

@@ -26,6 +26,7 @@ freekraken-git.workspace = true
 freekraken-graph-view.workspace = true
 freekraken-history-view.workspace = true
 freekraken-i18n.workspace = true
+freekraken-plugins.workspace = true
 freekraken-repo-state.workspace = true
 freekraken-settings.workspace = true
 freekraken-telemetry.workspace = true

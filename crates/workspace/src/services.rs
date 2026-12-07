@@ -10,6 +10,10 @@ use freekraken_telemetry::{Auditor, ConsentFlag, UsageRecorder};
 
 /// Dependencias de la UI que viven fuera de GPUI.
 #[derive(Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "interruptores independientes que los tests desactivan"
+)]
 pub struct Services {
     pub paths: AppPaths,
     pub db: Arc<Database>,

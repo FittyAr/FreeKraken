@@ -463,10 +463,7 @@ impl Workspace {
             no_verify: tab.commit.no_verify,
             allow_empty,
         };
-        if stage_all {
-            self.run_operation(Operation::StageAll, cx);
-        }
-        self.run_operation(Operation::Commit(options), cx);
+        self.commit_through_plugins(options, stage_all, window, cx);
     }
 
     /// Activa o no «enmendar». Al activarlo con la caja vacía, se copia el
@@ -526,6 +523,7 @@ impl Workspace {
             .find(|t| t.repo == *repo)
             .and_then(|t| t.db_id);
         self.after_hosting_operation(repo, outcome.kind, outcome.result.is_ok(), window, cx);
+        self.plugins_on_operation(repo, &outcome, cx);
         if outcome.op.as_ref().is_some_and(Operation::is_network) {
             let auth_failed = outcome
                 .result
@@ -1032,8 +1030,11 @@ fn wip_file_row(
                 .hint(action_tip)
                 .on_click(run(action)),
         )
-        .context_menu(move |menu, _, _| {
-            wip_file_menu(&menu_view, menu, &menu_path, side, menu_status)
+        .context_menu(move |menu, _, cx| {
+            let menu = wip_file_menu(&menu_view, menu, &menu_path, side, menu_status);
+            let origin = crate::plugins::FileOrigin::Wip(side);
+            let extra = menu_view.read(cx).plugin_file_entries(&menu_path, origin);
+            crate::ref_menu::fill_menu(&menu_view, extra, menu)
         })
         .into_any_element()
 }

@@ -67,6 +67,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     PinOff,
     Play,
     Plus,
+    Puzzle,
     Redo2,
     RefreshCw,
     RotateCcw,

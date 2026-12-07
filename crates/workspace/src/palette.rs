@@ -50,6 +50,7 @@ enum Target {
     Tab(usize),
     Repo(PathBuf),
     Commit(Oid),
+    Plugin(crate::plugins::PluginAction),
 }
 
 struct Entry {
@@ -144,6 +145,7 @@ impl Workspace {
             Target::Home => self.show_home(window, cx),
             Target::Tab(ix) => self.activate_tab(ix, window, cx),
             Target::Repo(path) => self.open_paths(vec![path], window, cx),
+            Target::Plugin(action) => self.run_plugin_action(action, window, cx),
             Target::Commit(oid) => {
                 self.home.open = false;
                 if let Some(tab) = self.active_tab() {
@@ -498,6 +500,15 @@ impl Workspace {
                 action("palette.zoom_reset", IconName::Rows2, Box::new(ZoomReset)),
             ]);
             entries.retain(|entry| entry.key.is_none_or(|key| self.palette_offers(key, cx)));
+            entries.extend(self.plugin_palette_entries().into_iter().map(
+                |(label, detail, action)| Entry {
+                    key: None,
+                    label,
+                    detail: (!detail.is_empty()).then_some(detail),
+                    icon: IconName::Puzzle,
+                    target: Target::Plugin(action),
+                },
+            ));
         }
         let titles = self.tab_titles(cx);
         for (ix, title) in titles.into_iter().enumerate() {
