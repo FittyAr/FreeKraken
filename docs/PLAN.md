@@ -323,7 +323,7 @@ Cada fase termina con una release interna usable y sus criterios de aceptación.
 - Consentimiento de telemetría y crash reporting (desactivados).
 - **Aceptación:** `cargo nextest run` en verde en las tres plataformas; la ventana abre en < 300 ms; los ajustes persisten.
 
-### Fase 1 — Visor (solo lectura) ✅ (2026-12-05)
+### Fase 1 — Visor (solo lectura) (base hecha el 2026-12-05; en curso hasta la 1.0)
 
 **Hecho (2026-12-04):** crates `git` (tipos, `RepoReader`, errores), `git_gix` (refs, upstream y ahead/behind, stashes, worktrees, submódulos, recorrido topológico, detalle de commit con renombres, hunks con imara-diff, status), `graph` (layout incremental de carriles con rama fijada, tests de propiedades), `repo_state` (snapshot inmutable, carga cancelable en segundo plano, WIP y stashes en el grafo, watcher y refresco al recuperar el foco), `graph_view` (lista virtualizada, carriles con curvas, nodos con iniciales, WIP punteado, etiquetas de refs, «mostrar todo», navegación con teclado) y en `workspace` las pestañas (abrir, cerrar, ciclar, restaurar sesión, `freekraken [ruta…]`), el panel izquierdo (carpetas por prefijo, filtro, secciones plegables) y el detalle del commit.
 
@@ -357,7 +357,7 @@ Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s 
 - Watcher + refresco al recuperar el foco.
 - **Aceptación:** abrir linux.git y pintar las primeras filas en < 1 s; desplazamiento a 60 fps; el grafo coincide con `git log --graph` en la suite de snapshots.
 
-### Fase 2 — Flujo diario (escritura) ✅ (2026-12-05)
+### Fase 2 — Flujo diario (escritura) (base hecha el 2026-12-05; en curso hasta la 1.0)
 
 **Hecho:** crate `git_cli` con todas las mutaciones por el binario `git` (sin terminal ni editor, rutas literales, progreso de red leído de stderr y cancelable); estado del WIP por archivo con gix; cola de operaciones por repo en segundo plano con progreso en la barra de estado; deshacer y rehacer con el diario de refs (instantánea de ramas, tags y HEAD antes y después; deshacer un commit equivale a un reset suave). Panel WIP con listas stageadas y sin stagear, filtro, stage/unstage/descartar por archivo o todo, menú por archivo (stash de un archivo, ignorar archivo, extensión o carpeta, copiar ruta, mostrar en el gestor). Diff del WIP con botón por bloque en el gutter y acciones sobre las líneas seleccionadas (stagear, quitar, descartar con confirmación). Descartar mueve los archivos a la papelera. Caja de commit con resumen y descripción, enmendar (recupera el mensaje), saltar hooks, signoff, commit vacío, plantilla `commit.template` y Ctrl+Enter. Ramas: crear (desde HEAD, un commit, una remota o un tag), cambiar con diálogo para los cambios locales (llevarlos, stash, descartar), seguir una remota, renombrar, borrar (local y remoto), quitar upstream. Tags ligeros y anotados, push y borrado remoto. Stash completo (todo o un archivo, aplicar, pop, borrar, renombrar). Fetch, pull según `[git] pull` (ff o merge, solo ff, rebase), push al upstream o publicando la rama, oferta de `--force-with-lease` si el remoto rechaza, fetch automático cada `auto_fetch_minutes`. Credenciales: el propio ejecutable hace de `GIT_ASKPASS`/`SSH_ASKPASS` y la pregunta (usuario, contraseña, passphrase, host desconocido) aparece en la ventana, por un socket de loopback con token; los credential helpers y ssh-agent del usuario siguen funcionando. Salida de los hooks en el Activity Log, errores en notificaciones y cada operación en la auditoría. Menús contextuales de ramas, remotos, tags, stashes y commits del grafo; barra de herramientas, paleta y atajos (Ctrl+Z, Ctrl+Shift+Z, Ctrl+B, Ctrl+Shift+L, Ctrl+Shift+K).
 
@@ -376,7 +376,7 @@ Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s 
 - Hooks con salida en el Activity Log y diálogo de fallo.
 - **Aceptación:** el flujo completo clonar → rama → editar → commit parcial → push → deshacer funciona contra GitHub, GitLab y un remoto SSH propio; suite de integración en verde.
 
-### Fase 3 — Operaciones avanzadas ✅ (2026-12-05)
+### Fase 3 — Operaciones avanzadas (base hecha el 2026-12-05; en curso hasta la 1.0)
 
 **Hecho:** en `git_cli`, merge (normal, sin avance rápido, solo avance rápido y squash), rebase (de la rama actual o de otra), rebase interactivo sin editor (lista de tareas propia; los mensajes reescritos se aplican con `exec git commit --amend`), cherry-pick, revert (también de merges), reset suave, mixto y duro, y continuar, abortar o saltar en merge, rebase, cherry-pick, revert y `am`. Detección de la operación a medias por los archivos de `.git` (paso actual, rama que se rebasa, asunto del merge) y aviso sobre el grafo con continuar (bloqueado mientras haya conflictos), saltar, abortar (con confirmación) y resolver. Una operación que se detiene por conflictos no se muestra como error. Predicción de conflictos con `git merge-tree` antes de fusionar, con la lista de archivos. Herramienta de conflictos: el archivo se muestra con las partes actual, base común y entrante (regenerado en estilo diff3 desde las etapas del índice), resolución por bloque (actual, entrante o ambas), tomar un lado entero (también si ese lado borró el archivo), guardar y marcar resuelto, marcar resuelto tal cual, navegación entre archivos en conflicto y herramienta de merge externa. Menús del grafo y del panel izquierdo: fusionar, squash y rebase sobre una rama, tag o commit; cherry-pick, revertir, reset, rebase interactivo desde un commit, guardar como parche; actualizar la rama actual desde la rama por defecto del remoto. Arrastrar una rama sobre otra en el panel izquierdo ofrece fusionar o hacer rebase. Rebase interactivo visual: reordenar, usar, reescribir (con el mensaje completo), unir, unir sin mensaje y quitar. Clonar (superficial, sin blobs, con submódulos) con progreso y cancelación, y crear repos desde el inicio. Worktrees (crear para una rama, abrir en pestaña, quitar) y submódulos (abrir, actualizar). Aplicar parches con `git am`. Restaurar un archivo a la versión de un commit. Insignia de firma (válida, sin confianza, caducada, no verificable, no válida). Herramientas externas de diff y merge configurables en `[git] diff_tool` / `merge_tool`. Descarga de archivos LFS.
 
@@ -395,7 +395,7 @@ Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s 
 - Herramientas externas de diff y merge.
 - **Aceptación:** todos los escenarios de conflicto de la suite (modify/modify, delete/modify, binario, submódulo) se resuelven sin salir de la app.
 
-### Fase 4 — Integraciones de hosting ✅ (2026-12-05)
+### Fase 4 — Integraciones de hosting (base hecha el 2026-12-05; en curso hasta la 1.0)
 
 **Hecho:** crate `hosting` sin GPUI con un trait `Host` y clientes REST (ureq) para GitHub (y Enterprise), GitLab (y self-managed), Bitbucket, Azure DevOps y Forgejo/Gitea: usuario, repos, PRs (lista, detalle con comentarios y checks, crear, fusionar con merge/squash/rebase, relanzar checks donde la API lo permite), issues (lista, crear, editar, cerrar y reabrir, con sus comentarios), comentarios, crear repos y forks. Paginación por `Link`, por `next` en el cuerpo y por `value`. Parseo de URLs remotas (https, ssh, scp y los formatos de Azure) que reconoce también hosts propios con cuenta. Tokens en el llavero del sistema (`keyring`), nunca en la base ni en los ajustes; cuentas y asignación por repo en SQLite. Inicio de sesión con token o con el flujo de dispositivo OAuth (GitHub y GitLab, si se configura `[hosting] github_client_id` / `gitlab_client_id`). En la UI: diálogo de cuentas; secciones de pull requests e issues en el panel izquierdo (con filtro y una fila para conectar cuenta); detalle de PR e issue en el panel derecho con checks, comentarios, caja de comentario, fusionar con confirmación, relanzar checks y abrir en el navegador; checkout de un PR (rama del mismo repo, ref del PR o rama del fork) en la copia actual o en un worktree nuevo; crear rama desde una issue; crear PR desde el menú de una rama (plantilla del repo, revisores, etiquetas, borrador; publica la rama antes si hace falta); lista de repos de las cuentas en el diálogo de clonado; publicar un repo sin remotos y hacer fork (añadiendo el remoto). Launchpad con los PRs e issues abiertos de los repos abiertos con cuenta, filtros, fijar y posponer un día (persistidos). Refresco según `[hosting] refresh_minutes` al cambiar de pestaña o de estado del repo, y a mano.
 
@@ -412,7 +412,7 @@ Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s 
 - Avatares del proveedor y enlaces «ver en el proveedor».
 - **Aceptación:** flujo de PR de punta a punta en los cinco proveedores contra cuentas de prueba; todo funciona sin conexión con datos en caché.
 
-### Fase 5 — Productividad y pulido ✅ (2026-12-05)
+### Fase 5 — Productividad y pulido (base hecha el 2026-12-05; en curso hasta la 1.0)
 
 **Hecho:** crate `launcher` sin GPUI con la detección de editores y terminales externos por sistema operativo (más una línea de comando propia con `{path}` en `[tools]`), «Abrir con…» en los menús de archivo, mostrar en el gestor de archivos, enlaces `freekraken://open`, `clone` y `focus`, argumentos de línea de comando (rutas o enlaces) e instancia única por directorio de datos sobre un socket local (las ejecuciones siguientes pasan sus peticiones a la ventana abierta; `--new-instance` lo evita). Perfiles con `--profile NOMBRE` (configuración, cuentas, recientes y sesión propios). Terminal integrada (`alacritty_terminal`, Apache-2.0) bajo el área central con Ctrl+`, colores ANSI y 256 colores, scrollback configurable, pegado con corchetes y tamaño según el panel. Editor integrado (crate `editor_view`) con resaltado por extensión, detección de codificación (`chardetng` + `encoding_rs`, conserva BOM y codificación al guardar), rechazo de binarios y archivos de más de 4 MB, vista previa de Markdown, guardar y «guardar y preparar». Mantenimiento del repo (`git maintenance run`) como operación. Temas: claro, oscuro, según el sistema, alto contraste claro y oscuro, y temas propios en JSON desde la carpeta `themes` con recarga en caliente; selector de temas. Bienvenida en el primer arranque con identidad global de git y primeros pasos, y repositorio de práctica con commits, una rama y un cambio pendiente. Asistente de IA opcional con clave propia (crate `ai` sin GPUI: API de mensajes de Anthropic, por defecto `claude-opus-5-5` con esfuerzo bajo y respaldo del servidor ante rechazos, o cualquier servidor compatible con la API de chat de OpenAI, incluidos modelos locales): mensaje de commit a partir de lo preparado, explicación de un commit y título y descripción de PR. Está apagado hasta aceptar un aviso que dice qué se envía y a quién; la clave vive en el llavero; nunca recorta en silencio (avisa si el diff supera el máximo). Registro del esquema `freekraken://` en Windows desde el instalador, archivo `.desktop` con `x-scheme-handler/freekraken` e icono.
 
@@ -434,11 +434,29 @@ Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s 
 - Temas (claro, oscuro, alto contraste, personalizados), accesibilidad completa, auto-update verificado con minisign, instaladores.
 - **Aceptación:** release 1.0 publicada con instaladores en las tres plataformas y auto-update verificado de 1.0 a 1.0.1.
 
-### Posterior a 1.0 (opcional)
-- Sesiones de agentes de código en worktrees (tarjetas de estado por worktree).
-- Minimapa del grafo, operadores de búsqueda avanzados (`author:`, `file:`, `after:`…).
-- Soporte para Jujutsu (jj) como backend alternativo.
-- Plugins o extensiones.
+### Fase 6 — Completar la 1.0
+
+La 1.0 sale cuando las Fases 1 a 6 estén terminadas y sus criterios de aceptación se cumplan. Hasta entonces se publican builds 0.x.
+
+- **Sesiones de agentes de código en worktrees:** cada worktree muestra una tarjeta de estado (rama, cambios, último commit, si hay un proceso del agente activo en su terminal) y permite crear un worktree para una tarea, abrirlo en una pestaña o en una terminal con el agente configurado, revisar su diff contra la rama base y fusionarlo o descartarlo. El agente es una línea de comando configurable en `[tools]`; la app no depende de ningún proveedor.
+- **Minimapa del grafo y operadores de búsqueda** (GRAPH-21): `author:`, `message:`, `file:`, `after:`, `before:`, `is:merge` y `@me`, combinables con texto libre.
+- **Jujutsu (jj) como backend alternativo:** detectar repos colocados (`.jj` junto a `.git`) y operar con el binario `jj` para las mutaciones (igual que con `git`), mostrando changes, el working copy commit, bookmarks y el operation log. Lectura del grafo por `jj log` con plantilla propia. Detrás de un trait para no tocar el backend Git.
+- **Plugins** con el mismo modelo de distribución que Pairee (ver la propuesta abajo).
+- **Aceptación:** cada punto con tests; un plugin de ejemplo publicado en el registro y verificado al instalarlo; un repo jj colocado se abre, se commitea y se deshace desde la app.
+
+#### Propuesta de plugins (a confirmar)
+
+**Distribución (igual que Pairee):**
+- Rama huérfana `plugin-registry` como almacén: `registry/index.toml` y `registry/blocklist.toml`, cada uno con su `.minisig`, y una carpeta por plugin en `registry/plugins/<inicial>/<autor>/<nombre>/` con `manifest.toml` (y su `.minisig`), código, `sha256.sum`, `LICENSE`, icono, capturas, ayuda y traducciones en español e inglés.
+- La firma la hace un flujo de CI en esa rama con la clave de release (la misma de minisign que ya usa el actualizador). El comentario de confianza lleva un número de serie y una fecha: la app rechaza índices con un serial anterior al visto (repetición) o más viejos que `registry_max_age_days` (congelados).
+- Solo entra lo revisado por PR. La lista de bloqueo permite retirar un plugin o una versión; la app la consulta al arrancar y desactiva lo bloqueado.
+- Rama `plugin-template` con el esqueleto de un plugin, y comandos de desarrollo (`freekraken plugin new | check | pack`) que validan el manifiesto, los permisos y las traducciones antes del PR.
+
+**Ejecución (propuesta):** Lua 5.4 con `mlua` (MIT), como en Pairee, para reutilizar la experiencia y las herramientas. Alternativa considerada: WebAssembly con `wasmtime` (aislamiento más fuerte y cualquier lenguaje, pero más pesado y con una API de UI más costosa); queda como opción si Lua se queda corto.
+- **Sandbox por defecto:** sin `io`, `os` ni red; la API solo da lo que el manifiesto declara en `permissions` (`repo:read`, `repo:write` vía las operaciones de la app con su deshacer, `net:<host>`, `fs:<ruta del repo>`). La instalación muestra los permisos y pide confirmación. Modo de confianza opcional por plugin y un modo seguro global que lo prohíbe.
+- **Puntos de extensión:** comandos en la paleta y en los menús contextuales (commit, rama, archivo); hooks de ciclo de vida (repo abierto, antes y después de commit, fetch, push, cambio de rama); proveedores del mensaje de commit; columnas del grafo; acciones sobre el diff; paneles declarativos sencillos (listas, formularios, texto) que la app dibuja con sus propios componentes, sin acceso directo a GPUI.
+- **Hilos:** cada plugin corre en su propio hilo con una cola de mensajes hacia la UI y límites de tiempo y memoria; un plugin que falla o se pasa del límite se desactiva con un aviso, sin tirar la app.
+- **Ajustes, ayuda e i18n** declarados en el manifiesto, como en Pairee: formulario en el gestor de plugins, ayuda integrada y textos con la misma resolución de idioma que la app.
 
 ---
 
@@ -458,10 +476,11 @@ Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s 
 
 ---
 
-## 14. Decisiones pendientes
+## 14. Decisiones
 
-1. **Licencia del proyecto:** propuesta MIT OR Apache-2.0.
+1. ~~**Licencia del proyecto**~~: resuelto, MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
 2. ~~**Endpoint de telemetría y crashes**~~: resuelto, Atalaya (`atalaya.fitty.ar`), propio del proyecto.
-3. **Registro de OAuth apps** (GitHub, GitLab, Bitbucket, Azure): ¿a nombre de quién?
-4. **Repositorio remoto:** ¿publicar en GitHub desde el inicio, público o privado?
-5. **Alcance de la Fase 1:** ¿empezar por Linux solamente y abrir Windows/macOS en la Fase 2 para ir más rápido?
+3. **Registro de OAuth apps** (GitHub, GitLab, Bitbucket, Azure): ¿a nombre de quién? Pendiente. Mientras tanto, el flujo de dispositivo funciona si se configura `[hosting] github_client_id` / `gitlab_client_id`, y el token personal sirve siempre.
+4. ~~**Repositorio remoto**~~: resuelto, público en GitHub (`FittyAr/FreeKraken`).
+5. ~~**Alcance de la Fase 1**~~: resuelto, las tres plataformas desde el inicio (las builds se publican para Linux, Windows y macOS).
+6. **Sistema de ejecución de plugins:** Lua (`mlua`) o WebAssembly (`wasmtime`). Propuesta: Lua, como Pairee (ver Fase 6).

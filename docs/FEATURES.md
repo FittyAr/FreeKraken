@@ -1,6 +1,6 @@
 # FreeKraken — Catálogo funcional
 
-Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoja de ruta](PLAN.md#12-hoja-de-ruta) (0–5, `+` = posterior a 1.0). Todas las funciones son gratuitas.
+Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoja de ruta](PLAN.md#12-hoja-de-ruta) (0–6; todas forman parte de la 1.0). Todas las funciones son gratuitas.
 
 ---
 
@@ -65,7 +65,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | GRAPH-18 | Indicadores de commits y tags sin publicar | 2 |
 | GRAPH-19 | Insignia de firma (verificada, no verificada, desconocida) con detalle al hover | 3 |
 | GRAPH-20 | Atribución de co-autores y bots en el nodo y el detalle | 2 |
-| GRAPH-21 | Minimapa del grafo y operadores de búsqueda (`author:`, `message:`, `file:`, `after:`, `before:`, `is:merge`, `@me`) | + |
+| GRAPH-21 | Minimapa del grafo y operadores de búsqueda (`author:`, `message:`, `file:`, `after:`, `before:`, `is:merge`, `@me`) | 6 |
 | GRAPH-22 | Ocultar notes, prefetch refs y refs ambiguas del grafo | 1 |
 
 ## 4. Panel izquierdo
@@ -171,7 +171,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | OP-14 | Detección de conflictos con una rama objetivo: indicador en la barra con acción de merge o rebase | 3 |
 | OP-15 | Gitflow sin la extensión, con comandos `git`: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borra la rama, rebase sobre develop en features, mensaje del tag) | 3 |
 | OP-16 | Parches: crear desde un commit, varios commits o archivos; aplicar un `.patch` | 3 |
-| OP-17 | Más acciones al soltar: rebase interactivo, fast-forward, reset, crear PR; rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | + |
+| OP-17 | Más acciones al soltar: rebase interactivo, fast-forward, reset, crear PR; rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | 3 |
 
 ## 9. Conflictos
 
@@ -336,6 +336,20 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda | 5 |
 | UPD-02 | Diálogo «Acerca de» (paleta y versión de la barra de estado): versión, plataforma y git, enlaces de soporte, copiar la información para un reporte, buscar actualizaciones a mano, licencia propia y lista filtrable de librerías de terceros con su licencia | 5 |
 | ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar) | 2 |
+
+## 20. Agentes, Jujutsu y plugins
+
+| ID | Función | F |
+|---|---|---|
+| AGENT-01 | Tarjeta de estado por worktree: rama, cambios, último commit y si el agente de su terminal sigue activo | 6 |
+| AGENT-02 | Crear un worktree para una tarea y abrirlo en una pestaña o en una terminal con el agente configurado en `[tools]` | 6 |
+| AGENT-03 | Revisar el diff del worktree contra su rama base, fusionarlo o descartarlo (con deshacer) | 6 |
+| JJ-01 | Detectar repos jj colocados y mostrar changes, el working copy commit, bookmarks y el operation log | 6 |
+| JJ-02 | Mutaciones con el binario `jj` (nuevo change, describir, squash, rebase, abandonar, deshacer por el operation log) | 6 |
+| PLUG-01 | Registro de plugins en la rama huérfana `plugin-registry`: índice y lista de bloqueo firmados con minisign, con serial y fecha | 6 |
+| PLUG-02 | Gestor de plugins: buscar, instalar (verificando firma y `sha256.sum`), actualizar, desactivar y desinstalar; permisos declarados con confirmación | 6 |
+| PLUG-03 | Runtime en sandbox con puntos de extensión: comandos, menús, hooks, mensaje de commit, columnas del grafo, acciones del diff y paneles declarativos | 6 |
+| PLUG-04 | Plantilla (`plugin-template`) y comandos de desarrollo `freekraken plugin new | check | pack` | 6 |
 
 ---
 
