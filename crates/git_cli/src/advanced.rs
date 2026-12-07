@@ -740,6 +740,19 @@ impl GitCli {
         self.run(&["remote", "add", "--", name, url], None)
     }
 
+    /// Pasa a usar un fork: el remoto `origin` se renombra a `upstream` (el
+    /// repo original) y el fork entra como `origin`. Las ramas que seguían a
+    /// `origin` siguen al original.
+    pub fn use_fork(&self, fork_url: &str) -> Result<CmdOutput> {
+        if fork_url.starts_with('-') {
+            return Err(GitError::Backend(format!(
+                "URL de remoto no válida: {fork_url}"
+            )));
+        }
+        self.run(&["remote", "rename", "origin", "upstream"], None)?;
+        self.run(&["remote", "add", "--", "origin", fork_url], None)
+    }
+
     /// Trae `refspec` de `remote` (por ejemplo, la rama de un pull request).
     pub fn fetch_refspec(
         &self,

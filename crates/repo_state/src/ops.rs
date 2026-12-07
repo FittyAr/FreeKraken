@@ -191,6 +191,12 @@ pub enum Operation {
         name: String,
         url: String,
     },
+    /// El fork pasa a ser `origin` y el original, `upstream`.
+    UseFork {
+        url: String,
+    },
+    /// Borra las ramas fusionadas cuyo upstream desapareció del remoto.
+    PruneGoneBranches,
     /// Trae una ref concreta (la rama de un pull request).
     FetchRefspec {
         remote: String,
@@ -347,6 +353,8 @@ impl Operation {
             Operation::Maintenance => t("ops.maintenance"),
             Operation::WriteCommitGraph => t("ops.write_commit_graph"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
+            Operation::UseFork { .. } => t("ops.use_fork"),
+            Operation::PruneGoneBranches => t("ops.prune_gone"),
             Operation::FetchRefspec { remote, .. } => one("ops.fetch_ref", remote),
             Operation::SparseCheckout(Some(_)) => t("ops.sparse"),
             Operation::SparseCheckout(None) => t("ops.sparse_off"),
@@ -421,6 +429,8 @@ impl Operation {
             Operation::Maintenance => "maintenance",
             Operation::WriteCommitGraph => "write_commit_graph",
             Operation::AddRemote { .. } => "add_remote",
+            Operation::UseFork { .. } => "use_fork",
+            Operation::PruneGoneBranches => "prune_gone",
             Operation::FetchRefspec { .. } => "fetch_ref",
             Operation::SparseCheckout(_) | Operation::SparseReapply => "sparse_checkout",
             Operation::Unshallow => "unshallow",
@@ -609,6 +619,8 @@ impl Operation {
             Operation::Maintenance => git.maintenance(cancel, on_progress),
             Operation::WriteCommitGraph => git.write_commit_graph(cancel, on_progress),
             Operation::AddRemote { name, url } => git.remote_add(name, url),
+            Operation::UseFork { url } => git.use_fork(url),
+            Operation::PruneGoneBranches => git.prune_gone_branches(),
             Operation::FetchRefspec { remote, refspec } => {
                 git.fetch_refspec(remote, refspec, cancel, on_progress)
             }

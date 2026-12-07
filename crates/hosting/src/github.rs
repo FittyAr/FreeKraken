@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict, ServerInfo};
 
 pub(crate) struct GitHub {
     http: Http,
@@ -44,6 +44,9 @@ pub(crate) fn repo_of(v: &Value) -> RemoteRepo {
         fork: v.bool_at("/fork"),
         description: v.opt_string("/description"),
         default_branch: v.opt_string("/default_branch"),
+        archived: v.bool_at("/archived"),
+        // `parent` solo viene en la ficha de un repo, no en los listados.
+        parent_clone_url: v.opt_string("/parent/clone_url"),
     }
 }
 
@@ -103,6 +106,11 @@ pub(crate) fn issue_of(v: &Value) -> Issue {
         web_url: v.string("/html_url"),
         updated: timestamp(v.str_at("/updated_at")),
         author_avatar: v.opt_string("/user/avatar_url"),
+        assignees: v
+            .list("/assignees")
+            .iter()
+            .map(|a| a.string("/login"))
+            .collect(),
     }
 }
 
@@ -118,7 +126,38 @@ pub(crate) fn issue_patch(update: &IssueUpdate) -> Value {
     if let Some(open) = update.open {
         body.insert("state".into(), if open { "open" } else { "closed" }.into());
     }
+    if let Some(assignees) = &update.assignees {
+        body.insert("assignees".into(), json!(assignees));
+    }
     Value::Object(body)
+}
+
+/// Cuerpo de `PATCH pulls/N` (GitHub y Gitea).
+pub(crate) fn pull_patch(update: &PullUpdate) -> Value {
+    issue_patch(&IssueUpdate {
+        title: update.title.clone(),
+        body: update.body.clone(),
+        open: update.open,
+        assignees: None,
+    })
+}
+
+/// Ruta para crear un repo (GitHub y Gitea): en una organización o en la
+/// cuenta.
+pub(crate) fn create_repo_path(new: &NewRepo) -> String {
+    new.owner.as_deref().map_or_else(
+        || "user/repos".to_owned(),
+        |org| format!("orgs/{org}/repos"),
+    )
+}
+
+/// Cuerpo para crear un repo (GitHub y Gitea).
+pub(crate) fn create_repo_body(new: &NewRepo) -> Value {
+    let mut body = json!({ "name": new.name, "private": new.private });
+    if let Some(description) = &new.description {
+        body["description"] = description.clone().into();
+    }
+    body
 }
 
 /// Revisión de la API de GitHub o de Gitea. Las pendientes (borradores)
@@ -230,11 +269,14 @@ impl Host for GitHub {
     }
 
     fn my_items(&self) -> Result<AccountItems> {
+        // Todas las páginas (hasta el límite general), lo más reciente
+        // primero.
         let search = |q: &str| -> Result<Vec<Value>> {
-            let v = self
-                .http
-                .get("search/issues", &[("q", q), ("per_page", "50")])?;
-            Ok(v.list("/items").into_iter().cloned().collect())
+            self.http.get_all(
+                "search/issues",
+                &[("q", q), ("per_page", "100"), ("sort", "updated")],
+                Paging::LinkItems,
+            )
         };
         let repo = |v: &Value| {
             repo_from_api_url(
@@ -342,6 +384,14 @@ impl Host for GitHub {
                 &json!({ "labels": new.labels }),
             )?;
         }
+        // Los PRs se asignan como issues.
+        if !new.assignees.is_empty() {
+            self.http.send(
+                "POST",
+                &Self::repo_path(repo, &format!("issues/{}/assignees", pr.number)),
+                &json!({ "assignees": new.assignees }),
+            )?;
+        }
         Ok(pr)
     }
 
@@ -377,7 +427,12 @@ impl Host for GitHub {
         let v = self.http.send(
             "POST",
             &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "body": new.body, "labels": new.labels }),
+            &json!({
+                "title": new.title,
+                "body": new.body,
+                "labels": new.labels,
+                "assignees": new.assignees,
+            }),
         )?;
         Ok(issue_of(&v))
     }
@@ -414,6 +469,20 @@ impl Host for GitHub {
         Ok(issue_of(&v))
     }
 
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        let v = self.http.send(
+            "PATCH",
+            &Self::repo_path(repo, &format!("pulls/{number}")),
+            &pull_patch(update),
+        )?;
+        Ok(pull_of(&v))
+    }
+
     fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
         Ok(self
             .http
@@ -447,13 +516,35 @@ impl Host for GitHub {
         Ok(())
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
-        let v = self.http.send(
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        Ok(repo_of(&self.http.send(
             "POST",
-            "user/repos",
-            &json!({ "name": name, "private": private }),
-        )?;
-        Ok(repo_of(&v))
+            &create_repo_path(new),
+            &create_repo_body(new),
+        )?))
+    }
+
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all("user/orgs", &[("per_page", "100")], Paging::Link)?
+            .iter()
+            .filter_map(|o| o.opt_string("/login"))
+            .collect())
+    }
+
+    /// `meta` solo trae `installed_version` en GitHub Enterprise Server.
+    fn server_info(&self) -> Result<ServerInfo> {
+        let v = self.http.get("meta", &[])?;
+        let version = v.opt_string("/installed_version");
+        Ok(ServerInfo {
+            features: version
+                .is_some()
+                .then(|| "enterprise".to_owned())
+                .into_iter()
+                .collect(),
+            version,
+        })
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

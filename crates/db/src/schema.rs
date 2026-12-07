@@ -94,6 +94,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    launchpad_views (name) {
+        name -> Text,
+        show -> Text,
+        filter -> Text,
+        created_at_ms -> BigInt,
+    }
+}
+
+diesel::table! {
     hosting_cache (cache_key) {
         cache_key -> Text,
         payload -> Text,
@@ -134,6 +143,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     accounts,
     repository_accounts,
     launchpad_items,
+    launchpad_views,
     hosting_cache,
     app_state,
     repo_settings,

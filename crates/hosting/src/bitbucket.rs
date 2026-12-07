@@ -8,7 +8,12 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
+
+/// Repos recorridos al buscar PRs con revisión pedida e issues asignadas:
+/// Bitbucket no tiene una búsqueda global, así que se miran los repos de la
+/// cuenta cambiados más recientemente. Lo de repos más antiguos no aparece.
+const MAX_SCANNED_REPOS: &str = "20";
 
 pub(crate) struct Bitbucket {
     http: Http,
@@ -33,6 +38,14 @@ fn repo_of(v: &Value) -> RemoteRepo {
         fork: v.get("parent").is_some_and(|p| !p.is_null()),
         description: v.opt_string("/description"),
         default_branch: v.opt_string("/mainbranch/name"),
+        // Bitbucket no archiva repos.
+        archived: false,
+        parent_clone_url: v.get("parent").filter(|p| !p.is_null()).and_then(|p| {
+            clone_link(p, "https").or_else(|| {
+                p.opt_string("/links/html/href")
+                    .map(|html| format!("{}.git", html.trim_end_matches('/')))
+            })
+        }),
     }
 }
 
@@ -80,7 +93,21 @@ fn issue_of(v: &Value) -> Issue {
         web_url: v.string("/links/html/href"),
         updated: timestamp(v.str_at("/updated_on")),
         author_avatar: v.opt_string("/reporter/links/avatar/href"),
+        // Bitbucket admite un solo asignado.
+        assignees: v
+            .get("assignee")
+            .filter(|a| !a.is_null())
+            .map(user_login)
+            .into_iter()
+            .collect(),
     }
+}
+
+/// Login de un usuario de Bitbucket: el apodo (`nickname`) o, si falta, el
+/// nombre visible.
+fn user_login(v: &Value) -> String {
+    v.opt_string("/nickname")
+        .unwrap_or_else(|| v.string("/display_name"))
 }
 
 impl Bitbucket {
@@ -104,6 +131,43 @@ impl Bitbucket {
     fn repo_path(repo: &RepoRef, rest: &str) -> String {
         format!("repositories/{}/{}/{rest}", repo.owner, repo.name)
     }
+
+    /// Usuarios que pueden participar en el repo: los miembros del
+    /// workspace o, si la cuenta no puede verlos (404 o 403), los que tienen
+    /// permiso explícito en el repo. Si tampoco, `Unsupported`.
+    fn members(&self, repo: &RepoRef) -> Result<Vec<Value>> {
+        let users = |path: &str| -> Result<Vec<Value>> {
+            Ok(self
+                .http
+                .get_all(path, &[("pagelen", "50")], Paging::BodyNext)?
+                .into_iter()
+                .filter_map(|m| m.get("user").cloned())
+                .collect())
+        };
+        match users(&format!("workspaces/{}/members", repo.owner)) {
+            Err(HostError::NotFound | HostError::Status { code: 403, .. }) => {}
+            other => return other,
+        }
+        users(&Self::repo_path(repo, "permissions-config/users"))
+            .map_err(|_| HostError::Unsupported)
+    }
+
+    /// Valor de `assignee` para el primero de `logins`. Bitbucket admite un
+    /// solo asignado y lo identifica por `uuid` o `account_id`, no por apodo:
+    /// se busca entre los miembros y, si no aparece, no se asigna.
+    fn assignee(&self, repo: &RepoRef, logins: &[String]) -> Option<Value> {
+        let login = logins.first()?;
+        let members = self.members(repo).ok()?;
+        let user = members.iter().find(|u| {
+            u.str_at("/nickname") == Some(login.as_str())
+                || u.str_at("/display_name") == Some(login.as_str())
+        })?;
+        let ids: serde_json::Map<String, Value> = ["uuid", "account_id"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), user.get(key)?.clone())))
+            .collect();
+        (!ids.is_empty()).then_some(Value::Object(ids))
+    }
 }
 
 impl Host for Bitbucket {
@@ -120,8 +184,27 @@ impl Host for Bitbucket {
         })
     }
 
-    /// Los PRs abiertos de la cuenta. Las issues de Bitbucket no tienen una
-    /// búsqueda por asignado fuera de cada repo.
+    /// Miembros del workspace del repo o, si no se pueden ver, los usuarios
+    /// con permiso en el repo.
+    fn collaborators(&self, repo: &RepoRef) -> Result<Vec<User>> {
+        let mut users: Vec<User> = Vec::new();
+        for v in self.members(repo)? {
+            let login = user_login(&v);
+            if login.is_empty() || users.iter().any(|u| u.login == login) {
+                continue;
+            }
+            users.push(User {
+                login,
+                name: v.opt_string("/display_name"),
+                avatar_url: v.opt_string("/links/avatar/href"),
+            });
+        }
+        Ok(users)
+    }
+
+    /// Los PRs abiertos propios en todos los repos y, en los
+    /// [`MAX_SCANNED_REPOS`] repos cambiados más recientemente, los PRs con
+    /// revisión pedida y las issues asignadas. Un repo que falla se salta.
     fn my_items(&self) -> Result<AccountItems> {
         let mut items = AccountItems::default();
         let pulls = self.http.get_all(
@@ -144,6 +227,54 @@ impl Host for Bitbucket {
             };
             items.pulls.push((repo, pull_of(v)));
         }
+        let uuid = self.http.get("user", &[])?.string("/uuid");
+        let repos = self.http.get(
+            "repositories",
+            &[
+                ("role", "member"),
+                ("sort", "-updated_on"),
+                ("pagelen", MAX_SCANNED_REPOS),
+            ],
+        )?;
+        let reviewing = format!(r#"reviewers.uuid="{uuid}" AND state="OPEN""#);
+        let assigned = format!(r#"assignee.uuid="{uuid}" AND (state="new" OR state="open")"#);
+        for v in repos.list("/values") {
+            let Some((owner, name)) = v.str_at("/full_name").and_then(|f| f.split_once('/')) else {
+                continue;
+            };
+            let repo = RepoRef {
+                kind: ProviderKind::Bitbucket,
+                host: self.host.clone(),
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+            };
+            let query = |rest: &str, q: &str| {
+                self.http
+                    .get(
+                        &Self::repo_path(&repo, rest),
+                        &[("q", q), ("pagelen", "50")],
+                    )
+                    .map(|page| {
+                        page.list("/values")
+                            .into_iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+            };
+            if let Ok(pulls) = query("pullrequests", &reviewing) {
+                for pr in &pulls {
+                    items.pulls.push((repo.clone(), pull_of(pr)));
+                }
+            }
+            if v.bool_at("/has_issues")
+                && let Ok(issues) = query("issues", &assigned)
+            {
+                for issue in &issues {
+                    items.issues.push((repo.clone(), issue_of(issue)));
+                }
+            }
+        }
+        items.dedup();
         Ok(items)
     }
 
@@ -269,23 +400,26 @@ impl Host for Bitbucket {
         } else {
             vec![("q", query)]
         };
-        // Sin gestor de issues activado, el repo no tiene issues.
+        // Sin gestor de issues activado, Bitbucket responde 404: el repo no
+        // admite issues y la interfaz lo explica.
         match self
             .http
             .get_all(&Self::repo_path(repo, "issues"), &params, Paging::BodyNext)
         {
             Ok(items) => Ok(items.iter().map(issue_of).collect()),
-            Err(HostError::NotFound) => Ok(Vec::new()),
+            Err(HostError::NotFound) => Err(HostError::Unsupported),
             Err(err) => Err(err),
         }
     }
 
     fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue> {
-        let v = self.http.send(
-            "POST",
-            &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "content": { "raw": new.body } }),
-        )?;
+        let mut body = json!({ "title": new.title, "content": { "raw": new.body } });
+        if let Some(user) = self.assignee(repo, &new.assignees) {
+            body["assignee"] = user;
+        }
+        let v = self
+            .http
+            .send("POST", &Self::repo_path(repo, "issues"), &body)?;
         Ok(issue_of(&v))
     }
 
@@ -334,12 +468,60 @@ impl Host for Bitbucket {
                 if open { "open" } else { "resolved" }.into(),
             );
         }
+        match update.assignees.as_deref() {
+            Some([]) => {
+                body.insert("assignee".into(), Value::Null);
+            }
+            Some(logins) => {
+                if let Some(user) = self.assignee(repo, logins) {
+                    body.insert("assignee".into(), user);
+                }
+            }
+            None => {}
+        }
         let v = self.http.send(
             "PUT",
             &Self::repo_path(repo, &format!("issues/{number}")),
             &serde_json::Value::Object(body),
         )?;
         Ok(issue_of(&v))
+    }
+
+    /// Cerrar es rechazar (`decline`); Bitbucket no deja reabrir un PR
+    /// rechazado, así que reabrir es `Unsupported`.
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        if update.open == Some(true) {
+            return Err(HostError::Unsupported);
+        }
+        let path = Self::repo_path(repo, &format!("pullrequests/{number}"));
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            body.insert("title".into(), title.clone().into());
+        }
+        if let Some(text) = &update.body {
+            body.insert("description".into(), text.clone().into());
+        }
+        let mut v = if body.is_empty() {
+            None
+        } else {
+            Some(self.http.send("PUT", &path, &Value::Object(body))?)
+        };
+        if update.open == Some(false) {
+            v = Some(
+                self.http
+                    .send("POST", &format!("{path}/decline"), &Value::Null)?,
+            );
+        }
+        let v = match v {
+            Some(v) => v,
+            None => self.http.get(&path, &[])?,
+        };
+        Ok(pull_of(&v))
     }
 
     /// Bitbucket guarda el estado de cada participante, no un historial.
@@ -392,13 +574,34 @@ impl Host for Bitbucket {
         Ok(())
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
+    /// El repo va al workspace `owner` o al del usuario.
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        let workspace = new.owner.as_deref().unwrap_or(&self.username);
+        let mut body = json!({ "scm": "git", "is_private": new.private });
+        if let Some(description) = &new.description {
+            body["description"] = description.clone().into();
+        }
         let v = self.http.send(
             "POST",
-            &format!("repositories/{}/{name}", self.username),
-            &json!({ "scm": "git", "is_private": private }),
+            &format!("repositories/{workspace}/{}", new.name),
+            &body,
         )?;
         Ok(repo_of(&v))
+    }
+
+    /// Workspaces de la cuenta, sin el personal.
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all(
+                "user/permissions/workspaces",
+                &[("pagelen", "50")],
+                Paging::BodyNext,
+            )?
+            .iter()
+            .filter_map(|p| p.opt_string("/workspace/slug"))
+            .filter(|slug| *slug != self.username)
+            .collect())
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

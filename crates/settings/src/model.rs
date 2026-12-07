@@ -274,6 +274,9 @@ pub struct GitSettings {
     pub auto_fast_forward: bool,
     /// Pedir confirmación antes de un force push.
     pub confirm_force_push: bool,
+    /// Tras cada fetch, borrar las ramas locales ya fusionadas cuyo
+    /// upstream desapareció del remoto (por ejemplo, al fusionar su PR).
+    pub prune_gone_branches: bool,
 }
 
 impl Default for GitSettings {
@@ -288,6 +291,7 @@ impl Default for GitSettings {
             summary_limit: 72,
             auto_fast_forward: true,
             confirm_force_push: true,
+            prune_gone_branches: false,
         }
     }
 }
@@ -306,6 +310,10 @@ pub enum LocalChangesPolicy {
 }
 
 /// Integraciones con proveedores de hosting.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "interruptores independientes de las preferencias"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct HostingSettings {
@@ -325,6 +333,9 @@ pub struct HostingSettings {
     pub notify_reviews: bool,
     /// Aviso del sistema cuando alguien comenta en un PR propio.
     pub notify_comments: bool,
+    /// Seguir revisando las cuentas (y avisando) con la ventana cerrada:
+    /// cerrarla la oculta o la minimiza en lugar de salir.
+    pub keep_running: bool,
 }
 
 impl HostingSettings {
@@ -343,6 +354,7 @@ impl Default for HostingSettings {
             notify_checks: false,
             notify_reviews: false,
             notify_comments: false,
+            keep_running: false,
         }
     }
 }

@@ -357,6 +357,7 @@ mod tests {
             web_url: String::new(),
             updated: 0,
             author_avatar: None,
+            assignees: Vec::new(),
         };
         assert!(PullFilter::parse("autor:ana", me).matches_issue(&issue));
         assert!(!PullFilter::parse("revisor:ana", me).matches_issue(&issue));

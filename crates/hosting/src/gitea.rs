@@ -2,13 +2,17 @@
 
 use serde_json::{Value, json};
 
-use crate::github::{comment_of, issue_of, issue_patch, pull_of, repo_of, review_of, user_of};
+use crate::ServerInfo;
+use crate::github::{
+    comment_of, create_repo_body, create_repo_path, issue_of, issue_patch, pull_of, pull_patch,
+    repo_of, review_of, user_of,
+};
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Host, Issue, ListState, MergeMethod, NewIssue, NewPullRequest,
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
-use crate::{AccountItems, Comment, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, Comment, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Gitea {
     http: Http,
@@ -168,11 +172,14 @@ impl Host for Gitea {
         let v = self.http.send(
             "POST",
             &Self::repo_path(repo, "pulls"),
+            // `assignees` va en la creación: Gitea lo acepta en los PRs igual
+            // que en las issues.
             &json!({
                 "title": title,
                 "body": new.body,
                 "head": new.source_branch,
                 "base": new.target_branch,
+                "assignees": new.assignees,
             }),
         )?;
         let pr = pull_of(&v);
@@ -217,7 +224,7 @@ impl Host for Gitea {
         let v = self.http.send(
             "POST",
             &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "body": new.body }),
+            &json!({ "title": new.title, "body": new.body, "assignees": new.assignees }),
         )?;
         Ok(issue_of(&v))
     }
@@ -254,6 +261,20 @@ impl Host for Gitea {
         Ok(issue_of(&v))
     }
 
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        let v = self.http.send(
+            "PATCH",
+            &Self::repo_path(repo, &format!("pulls/{number}")),
+            &pull_patch(update),
+        )?;
+        Ok(pull_of(&v))
+    }
+
     fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
         Ok(self
             .http
@@ -287,13 +308,32 @@ impl Host for Gitea {
         Ok(())
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
-        let v = self.http.send(
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        Ok(repo_of(&self.http.send(
             "POST",
-            "user/repos",
-            &json!({ "name": name, "private": private }),
-        )?;
-        Ok(repo_of(&v))
+            &create_repo_path(new),
+            &create_repo_body(new),
+        )?))
+    }
+
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all("user/orgs", &[("limit", "50")], Paging::Link)?
+            .iter()
+            .filter_map(|o| o.opt_string("/username").or_else(|| o.opt_string("/name")))
+            .collect())
+    }
+
+    /// Forgejo publica su versión con el sufijo de la de Gitea de la que
+    /// parte (`7.0.0+gitea-1.21.0`): así se distinguen.
+    fn server_info(&self) -> Result<ServerInfo> {
+        let version = self.http.get("version", &[])?.opt_string("/version");
+        let forgejo = version.as_deref().is_some_and(|v| v.contains("+gitea"));
+        Ok(ServerInfo {
+            version,
+            features: forgejo.then(|| "forgejo".to_owned()).into_iter().collect(),
+        })
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

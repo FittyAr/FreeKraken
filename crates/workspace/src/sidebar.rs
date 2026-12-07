@@ -380,7 +380,8 @@ impl Workspace {
             _ => None,
         };
         let buttons = filter_key.map(|k| self.filter_buttons(&group, &k, cx));
-        let add_issue = (id == "issues").then(|| {
+        let issues_supported = self.active_hosting().is_none_or(|h| !h.issues_unsupported);
+        let add_issue = (id == "issues" && issues_supported).then(|| {
             Button::new("issues-new")
                 .ghost()
                 .xsmall()

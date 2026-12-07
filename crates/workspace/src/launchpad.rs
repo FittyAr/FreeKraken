@@ -1,18 +1,25 @@
 //! Launchpad: los PRs e issues abiertos de todos los repos con cuenta y los
-//! de la cuenta en otros repos, en una sola lista, con fijar y posponer; y
-//! los cambios sin confirmar de las pestañas abiertas.
+//! de la cuenta en otros repos, en una sola lista, con fijar y posponer, un
+//! filtro de texto, vistas filtradas guardadas y el estado de CI y de
+//! revisión de cada PR; y los cambios sin confirmar de las pestañas
+//! abiertas.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use freekraken_i18n::t;
+use freekraken_hosting::{Account, PullFilter};
+use freekraken_i18n::{t, t_with};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, EntityId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, EntityId, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    img, px,
 };
 
 use freekraken_hosting::{Issue, PullRequest, RepoRef};
@@ -32,15 +39,70 @@ pub(crate) enum Show {
     Issues,
     /// Cambios sin confirmar de los repos abiertos.
     Wips,
+    /// Solo lo pospuesto.
+    Snoozed,
+}
+
+impl Show {
+    const ALL: [Show; 5] = [
+        Show::All,
+        Show::Pulls,
+        Show::Issues,
+        Show::Wips,
+        Show::Snoozed,
+    ];
+
+    /// Identificador estable (vistas guardadas).
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Show::All => "all",
+            Show::Pulls => "pulls",
+            Show::Issues => "issues",
+            Show::Wips => "wips",
+            Show::Snoozed => "snoozed",
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.id() == id)
+            .unwrap_or_default()
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Show::All => "launchpad.all",
+            Show::Pulls => "launchpad.pulls",
+            Show::Issues => "launchpad.issues",
+            Show::Wips => "launchpad.wips",
+            Show::Snoozed => "launchpad.snoozed",
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct LaunchpadState {
     pub open: bool,
     pub show: Show,
-    pub show_snoozed: bool,
     /// Fijados y pospuestos, por clave de elemento.
     pub marks: HashMap<String, freekraken_db::accounts::LaunchpadState>,
+    /// Caja del filtro y su texto.
+    pub filter: Option<gpui::Entity<InputState>>,
+    pub filter_text: String,
+    pub filter_changes: Option<gpui::Subscription>,
+    /// Vistas guardadas.
+    pub views: Vec<freekraken_db::accounts::LaunchpadView>,
+}
+
+impl LaunchpadState {
+    /// Vista guardada que coincide con lo que se muestra ahora.
+    pub(crate) fn current_view(&self) -> Option<&str> {
+        self.views
+            .iter()
+            .find(|v| v.show == self.show.id() && v.filter.trim() == self.filter_text.trim())
+            .map(|v| v.name.as_str())
+    }
 }
 
 /// Fila del Launchpad.
@@ -51,13 +113,52 @@ pub(crate) struct LaunchItem {
     pub repo: Option<EntityId>,
     pub web_url: String,
     pub repo_name: String,
+    /// Repo en el proveedor y cuenta con la que se ve (para pedir su CI).
+    pub remote: RepoRef,
+    pub account: Option<Account>,
     pub item: Item,
     pub title: String,
     pub author: String,
+    pub avatar: Option<String>,
+    /// Rama del PR.
+    pub branch: Option<String>,
+    pub reviewers: Vec<String>,
     pub updated: i64,
     pub draft: bool,
     pub pinned: bool,
     pub snoozed: bool,
+}
+
+/// Si una fila pasa el filtro. Las palabras del texto deben estar todas en
+/// el título, el repo o la rama (o ser el número); `@yo` es cualquiera de
+/// las cuentas conectadas.
+pub(crate) fn matches_filter(filter: &PullFilter, item: &LaunchItem, mine: &[String]) -> bool {
+    let is = |value: &str, name: &str| {
+        let name = name.to_lowercase();
+        if matches!(value, "yo" | "me") {
+            mine.iter().any(|m| m.eq_ignore_ascii_case(&name))
+        } else {
+            name.contains(value)
+        }
+    };
+    let number = match item.item {
+        Item::Pull(n) | Item::Issue(n) => n.to_string(),
+    };
+    let haystack = format!(
+        "{} {} {}",
+        item.title.to_lowercase(),
+        item.repo_name.to_lowercase(),
+        item.branch.as_deref().unwrap_or_default().to_lowercase()
+    );
+    let text = filter
+        .text
+        .split_whitespace()
+        .all(|word| haystack.contains(word) || word.trim_start_matches('#') == number);
+    let author = filter.author.as_deref().is_none_or(|a| is(a, &item.author));
+    let reviewer = filter.reviewer.as_deref().is_none_or(|r| {
+        matches!(item.item, Item::Pull(_)) && item.reviewers.iter().any(|name| is(r, name))
+    });
+    text && author && reviewer
 }
 
 /// Clave estable de un PR o issue (no depende de la pestaña).
@@ -85,6 +186,7 @@ pub(crate) fn dedup_items<R: Ord>(items: &mut Vec<LaunchItem>, rank: impl Fn(Ent
 /// posponer: eso se marca después.
 pub(crate) fn launch_items<'a>(
     repo: Option<EntityId>,
+    account: Option<&Account>,
     pulls: impl Iterator<Item = (&'a RepoRef, &'a PullRequest)>,
     issues: impl Iterator<Item = (&'a RepoRef, &'a Issue)>,
     show: Show,
@@ -94,27 +196,36 @@ pub(crate) fn launch_items<'a>(
         repo,
         web_url: String::new(),
         repo_name: remote.full_name(),
+        remote: remote.clone(),
+        account: account.cloned(),
         item,
         title: title.to_owned(),
         author: author.to_owned(),
+        avatar: None,
+        branch: None,
+        reviewers: Vec::new(),
         updated: 0,
         draft: false,
         pinned: false,
         snoozed: false,
     };
     let mut items = Vec::new();
-    if matches!(show, Show::All | Show::Pulls) {
+    if matches!(show, Show::All | Show::Pulls | Show::Snoozed) {
         items.extend(pulls.map(|(remote, pr)| LaunchItem {
             web_url: pr.web_url.clone(),
             updated: pr.updated,
             draft: pr.draft,
+            avatar: pr.author_avatar.clone(),
+            branch: Some(pr.source_branch.clone()).filter(|b| !b.is_empty()),
+            reviewers: pr.reviewers.clone(),
             ..row(remote, Item::Pull(pr.number), &pr.title, &pr.author)
         }));
     }
-    if matches!(show, Show::All | Show::Issues) {
+    if matches!(show, Show::All | Show::Issues | Show::Snoozed) {
         items.extend(issues.map(|(remote, issue)| LaunchItem {
             web_url: issue.web_url.clone(),
             updated: issue.updated,
+            avatar: issue.author_avatar.clone(),
             ..row(
                 remote,
                 Item::Issue(issue.number),
@@ -171,6 +282,100 @@ pub(crate) fn sort_items(items: &mut [LaunchItem]) {
 }
 
 impl Workspace {
+    /// Crea la caja del filtro del Launchpad.
+    pub(crate) fn init_launchpad(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("launchpad.filter")));
+        self.hosting.launchpad.filter_changes = Some(cx.subscribe(
+            &filter,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.hosting.launchpad.filter_text = input.read(cx).value().to_string();
+                    this.refresh_pull_statuses(cx);
+                    cx.notify();
+                }
+            },
+        ));
+        self.hosting.launchpad.filter = Some(filter);
+    }
+
+    fn load_launchpad_views(&mut self) {
+        match freekraken_db::accounts::launchpad_views(&self.services.db) {
+            Ok(views) => self.hosting.launchpad.views = views,
+            Err(err) => tracing::warn!(%err, "no se pudieron leer las vistas del Launchpad"),
+        }
+    }
+
+    /// Aplica una vista guardada.
+    fn apply_launchpad_view(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let launchpad = &mut self.hosting.launchpad;
+        let Some(view) = launchpad.views.iter().find(|v| v.name == name).cloned() else {
+            return;
+        };
+        launchpad.show = Show::from_id(&view.show);
+        launchpad.filter_text.clone_from(&view.filter);
+        if let Some(filter) = launchpad.filter.clone() {
+            filter.update(cx, |input, cx| input.set_value(view.filter, window, cx));
+        }
+        self.refresh_pull_statuses(cx);
+        cx.notify();
+    }
+
+    /// Pide un nombre y guarda lo que se muestra como vista.
+    fn save_launchpad_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = self
+            .hosting
+            .launchpad
+            .current_view()
+            .map_or_default(str::to_owned);
+        self.prompt_text(
+            t("launchpad.save_view"),
+            t("launchpad.view_name"),
+            initial,
+            Rc::new(|this, name, _, cx| {
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
+                }
+                let launchpad = &this.hosting.launchpad;
+                let saved = freekraken_db::accounts::save_launchpad_view(
+                    &this.services.db,
+                    name,
+                    launchpad.show.id(),
+                    launchpad.filter_text.trim(),
+                );
+                match saved {
+                    Ok(()) => tracing::info!(
+                        target: freekraken_telemetry::ACTIVITY_TARGET,
+                        "{}",
+                        t_with("launchpad.view_saved", &[("name", name)])
+                    ),
+                    Err(err) => tracing::warn!(%err, "no se pudo guardar la vista"),
+                }
+                this.load_launchpad_views();
+                cx.notify();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn delete_launchpad_view(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Err(err) = freekraken_db::accounts::delete_launchpad_view(&self.services.db, name) {
+            tracing::warn!(%err, "no se pudo borrar la vista");
+        }
+        self.load_launchpad_views();
+        cx.notify();
+    }
+
+    /// Usuarios de las cuentas conectadas (para `@yo`).
+    fn my_logins(&self) -> Vec<String> {
+        self.hosting
+            .accounts
+            .iter()
+            .map(|(_, a)| a.username.clone())
+            .collect()
+    }
+
     pub(crate) fn load_launchpad_marks(&mut self) {
         match freekraken_db::accounts::launchpad_states(&self.services.db) {
             Ok(states) => {
@@ -190,11 +395,13 @@ impl Workspace {
         if launchpad.open {
             self.preferences = None;
             self.load_launchpad_marks();
+            self.load_launchpad_views();
             let repos: Vec<_> = self.tabs.iter().map(|t| t.repo.clone()).collect();
             for repo in repos {
                 self.sync_hosting(&repo, false, cx);
             }
             self.sync_account_items(false, cx);
+            self.refresh_pull_statuses(cx);
         }
         cx.notify();
     }
@@ -214,13 +421,25 @@ impl Workspace {
             let issues = hosting.issues.ready().map_or(&[][..], Vec::as_slice);
             let pulls = pulls.iter().map(|pr| (&hosting.repo, pr));
             let issues = issues.iter().map(|issue| (&hosting.repo, issue));
-            items.extend(launch_items(Some(*repo), pulls, issues, launchpad.show));
+            let account = hosting.account.as_ref();
+            items.extend(launch_items(
+                Some(*repo),
+                account,
+                pulls,
+                issues,
+                launchpad.show,
+            ));
         }
-        for account in self.hosting.accounts_items.values() {
-            if let Some(mine) = account.items.ready() {
+        for (id, entry) in &self.hosting.accounts_items {
+            let account = self
+                .hosting
+                .accounts
+                .iter()
+                .find_map(|(a, account)| (a == id).then_some(account));
+            if let Some(mine) = entry.items.ready() {
                 let pulls = mine.pulls.iter().map(|(repo, pr)| (repo, pr));
                 let issues = mine.issues.iter().map(|(repo, issue)| (repo, issue));
-                items.extend(launch_items(None, pulls, issues, launchpad.show));
+                items.extend(launch_items(None, account, pulls, issues, launchpad.show));
             }
         }
         for item in &mut items {
@@ -229,7 +448,10 @@ impl Workspace {
                 .and_then(|m| m.snoozed_until_ms)
                 .is_some_and(|until| until > now);
         }
-        items.retain(|i| launchpad.show_snoozed || !i.snoozed);
+        let filter = PullFilter::parse(&launchpad.filter_text, None);
+        let mine = self.my_logins();
+        let snoozed = launchpad.show == Show::Snoozed;
+        items.retain(|i| i.snoozed == snoozed && matches_filter(&filter, i, &mine));
         // Un clon y un worktree del mismo remoto traen los mismos elementos:
         // se muestran una vez, desde la pestaña activa o la primera.
         let rank = |repo: EntityId| {
@@ -313,12 +535,54 @@ impl Workspace {
             .repos
             .values()
             .any(|h| matches!(h.prs, crate::hosting::Remote::Loading));
-        let shows = [
-            (Show::All, "launchpad.all"),
-            (Show::Pulls, "launchpad.pulls"),
-            (Show::Issues, "launchpad.issues"),
-            (Show::Wips, "launchpad.wips"),
-        ];
+        let views_menu = {
+            let view = cx.entity();
+            let views: Vec<String> = launchpad.views.iter().map(|v| v.name.clone()).collect();
+            let current = launchpad.current_view().map(str::to_owned);
+            Button::new("launchpad-views")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(IconName::Layers))
+                .label(current.clone().unwrap_or_else(|| t("launchpad.views")))
+                .selected(current.is_some())
+                .dropdown_menu(move |mut menu, _, _| {
+                    if views.is_empty() {
+                        menu =
+                            menu.item(PopupMenuItem::new(t("launchpad.no_views")).disabled(true));
+                    }
+                    for name in &views {
+                        let (apply, view) = (name.clone(), view.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(current.as_deref() == Some(name.as_str()))
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.apply_launchpad_view(&apply, window, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu = menu.separator();
+                    let save = view.clone();
+                    menu = menu.item(PopupMenuItem::new(t("launchpad.save_view")).on_click(
+                        move |_, window, cx| {
+                            save.update(cx, |this, cx| this.save_launchpad_view(window, cx));
+                        },
+                    ));
+                    if let Some(name) = current.clone() {
+                        let delete = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(t_with("launchpad.delete_view", &[("name", &name)]))
+                                .on_click(move |_, _, cx| {
+                                    delete.update(cx, |this, cx| {
+                                        this.delete_launchpad_view(&name, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+        };
         let header = h_flex()
             .h(px(40.))
             .px_3()
@@ -332,30 +596,27 @@ impl Workspace {
                     .child(t("launchpad.title")),
             )
             .child(div().w(px(12.)))
-            .children(shows.into_iter().map(|(show, key)| {
-                Button::new(SharedString::from(key))
+            .children(Show::ALL.into_iter().map(|show| {
+                Button::new(SharedString::from(show.label()))
                     .xsmall()
                     .ghost()
-                    .label(t(key))
+                    .label(t(show.label()))
                     .selected(launchpad.show == show)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hosting.launchpad.show = show;
+                        this.refresh_pull_statuses(cx);
                         cx.notify();
                     }))
             }))
-            .child(
-                Button::new("launchpad-snoozed")
-                    .xsmall()
-                    .ghost()
-                    .label(t("launchpad.show_snoozed"))
-                    .selected(launchpad.show_snoozed)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let launchpad = &mut this.hosting.launchpad;
-                        launchpad.show_snoozed = !launchpad.show_snoozed;
-                        cx.notify();
-                    })),
-            )
             .child(div().flex_1())
+            .when_some(launchpad.filter.clone(), |header, filter| {
+                header.child(
+                    div()
+                        .w(px(260.))
+                        .child(Input::new(&filter).xsmall().cleanable(true)),
+                )
+            })
+            .child(views_menu)
             .child(
                 Button::new("launchpad-refresh")
                     .xsmall()
@@ -387,108 +648,140 @@ impl Workspace {
         } else {
             None
         };
-        let rows = items.into_iter().enumerate().map(|(ix, item)| {
-            let (icon, number) = match item.item {
-                Item::Pull(n) if item.draft => (IconName::GitPullRequestArrow, n),
-                Item::Pull(n) => (IconName::GitMerge, n),
-                Item::Issue(n) => (IconName::CircleAlert, n),
-            };
-            let date = jiff::Timestamp::from_second(item.updated).map_or_default(|ts| {
-                ts.to_zoned_datetime(jiff::tz::TimeZone::system())
-                    .strftime("%Y-%m-%d")
-                    .to_string()
-            });
-            let (pin_key, snooze_key) = (item.key.clone(), item.key.clone());
-            let (pinned, snoozed) = (item.pinned, item.snoozed);
-            let elsewhere = item.repo.is_none();
-            let open = item.clone();
-            h_flex()
-                .id(("launch-item", ix))
-                .h(px(34.))
-                .px_3()
-                .gap_2()
-                .text_sm()
-                .border_b_1()
-                .border_color(theme.border)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.list_hover))
-                .when(snoozed, |s| s.opacity(0.6))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_launch_item(&open, window, cx);
-                }))
-                .child(Icon::new(icon).xsmall().text_color(theme.muted_foreground))
-                .child(
-                    div()
-                        .w(px(200.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} #{number}", item.repo_name)),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(item.title))
-                .when(elsewhere, |row| {
-                    row.child(
+        let rows: Vec<_> = items
+            .into_iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                let (icon, number) = match item.item {
+                    Item::Pull(n) if item.draft => (IconName::GitPullRequestArrow, n),
+                    Item::Pull(n) => (IconName::GitMerge, n),
+                    Item::Issue(n) => (IconName::CircleAlert, n),
+                };
+                let date = jiff::Timestamp::from_second(item.updated).map_or_default(|ts| {
+                    ts.to_zoned_datetime(jiff::tz::TimeZone::system())
+                        .strftime("%Y-%m-%d")
+                        .to_string()
+                });
+                let (pin_key, snooze_key) = (item.key.clone(), item.key.clone());
+                let (pinned, snoozed) = (item.pinned, item.snoozed);
+                let elsewhere = item.repo.is_none();
+                let status = match item.item {
+                    Item::Pull(n) => self.pull_status(&item.remote, n),
+                    Item::Issue(_) => None,
+                };
+                let avatar = self.provider_avatar(item.avatar.as_deref(), cx);
+                let open = item.clone();
+                h_flex()
+                    .id(("launch-item", ix))
+                    .h(px(34.))
+                    .px_3()
+                    .gap_2()
+                    .text_sm()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .when(snoozed, |s| s.opacity(0.6))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_launch_item(&open, window, cx);
+                    }))
+                    .child(Icon::new(icon).xsmall().text_color(theme.muted_foreground))
+                    .child(
                         div()
-                            .id(("launch-web", ix))
+                            .w(px(200.))
                             .flex_shrink_0()
-                            .child(
-                                Icon::new(IconName::ExternalLink)
-                                    .xsmall()
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .tooltip(|window, cx| {
-                                gpui::component::tooltip::Tooltip::new(t("launchpad.not_open"))
-                                    .build(window, cx)
-                            }),
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} #{number}", item.repo_name)),
                     )
-                })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} · {date}", item.author)),
-                )
-                .child(
-                    Button::new(("launch-pin", ix))
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(if pinned {
-                            IconName::PinOff
-                        } else {
-                            IconName::Pin
-                        }))
-                        .hint(t(if pinned {
-                            "launchpad.unpin"
-                        } else {
-                            "launchpad.pin"
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_pinned(&pin_key, !pinned, cx);
-                        })),
-                )
-                .child(
-                    Button::new(("launch-snooze", ix))
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(if snoozed {
-                            IconName::Eye
-                        } else {
-                            IconName::EyeOff
-                        }))
-                        .hint(t(if snoozed {
-                            "launchpad.unsnooze"
-                        } else {
-                            "launchpad.snooze"
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.snooze(&snooze_key, !snoozed, cx);
-                        })),
-                )
-        });
+                    .child(status_cell(ix, status, &theme))
+                    .child(div().flex_1().min_w_0().truncate().child(item.title))
+                    .when_some(item.branch.clone(), |row, branch| {
+                        row.child(
+                            div()
+                                .id(("launch-branch", ix))
+                                .max_w(px(180.))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(branch.clone())
+                                .tooltip(move |window, cx| {
+                                    gpui::component::tooltip::Tooltip::new(t_with(
+                                        "launchpad.branch",
+                                        &[("branch", &branch)],
+                                    ))
+                                    .build(window, cx)
+                                }),
+                        )
+                    })
+                    .when(elsewhere, |row| {
+                        row.child(
+                            div()
+                                .id(("launch-web", ix))
+                                .flex_shrink_0()
+                                .child(
+                                    Icon::new(IconName::ExternalLink)
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .tooltip(|window, cx| {
+                                    gpui::component::tooltip::Tooltip::new(t("launchpad.not_open"))
+                                        .build(window, cx)
+                                }),
+                        )
+                    })
+                    .when_some(avatar, |row, image| {
+                        row.child(img(image).size(px(16.)).rounded_full().flex_shrink_0())
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} · {date}", item.author)),
+                    )
+                    .child(
+                        Button::new(("launch-pin", ix))
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(if pinned {
+                                IconName::PinOff
+                            } else {
+                                IconName::Pin
+                            }))
+                            .hint(t(if pinned {
+                                "launchpad.unpin"
+                            } else {
+                                "launchpad.pin"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_pinned(&pin_key, !pinned, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("launch-snooze", ix))
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(if snoozed {
+                                IconName::Eye
+                            } else {
+                                IconName::EyeOff
+                            }))
+                            .hint(t(if snoozed {
+                                "launchpad.unsnooze"
+                            } else {
+                                "launchpad.snooze"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.snooze(&snooze_key, !snoozed, cx);
+                            })),
+                    )
+            })
+            .collect();
         let wip_rows = wips.into_iter().map(|wip| {
             let tab = wip.tab;
             let counts = freekraken_i18n::t_with(
@@ -584,6 +877,49 @@ impl Workspace {
     }
 }
 
+/// Celda de estado de un PR: checks y revisiones (vacía en las issues o
+/// mientras no se conoce).
+pub(crate) fn status_cell(
+    ix: usize,
+    status: Option<crate::pull_status::PullStatus>,
+    theme: &gpui::component::Theme,
+) -> AnyElement {
+    use crate::pull_status::{checks_icon, review_icon};
+    let mut cell = h_flex().w(px(36.)).flex_shrink_0().gap_0p5();
+    let Some(status) = status else {
+        return cell.into_any_element();
+    };
+    if let Some(checks) = status.checks {
+        let (icon, key) = checks_icon(checks);
+        let color = match checks {
+            freekraken_hosting::CheckStatus::Success => theme.success,
+            freekraken_hosting::CheckStatus::Failure => theme.danger,
+            freekraken_hosting::CheckStatus::Pending => theme.warning,
+            freekraken_hosting::CheckStatus::Neutral => theme.muted_foreground,
+        };
+        cell = cell.child(
+            div()
+                .id(("launch-ci", ix))
+                .child(Icon::new(icon).xsmall().text_color(color))
+                .tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(t(key)).build(window, cx)
+                }),
+        );
+    }
+    if let Some(review) = status.review {
+        let (icon, key) = review_icon(review);
+        cell = cell.child(
+            div()
+                .id(("launch-review", ix))
+                .child(Icon::new(icon).xsmall().text_color(theme.muted_foreground))
+                .tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(t(key)).build(window, cx)
+                }),
+        );
+    }
+    cell.into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,14 +930,62 @@ mod tests {
             repo: Some(EntityId::from(1u64)),
             web_url: String::new(),
             repo_name: "a/b".into(),
+            remote: freekraken_hosting::RepoRef {
+                kind: freekraken_hosting::ProviderKind::GitHub,
+                host: "github.com".into(),
+                owner: "a".into(),
+                name: "b".into(),
+            },
+            account: None,
             item: Item::Pull(1),
             title: String::new(),
             author: String::new(),
+            avatar: None,
+            branch: None,
+            reviewers: Vec::new(),
             updated,
             draft: false,
             pinned,
             snoozed: false,
         }
+    }
+
+    #[test]
+    fn rows_are_filtered_by_text_author_and_reviewer() {
+        let mut pr = item("a", false, 1);
+        pr.item = Item::Pull(42);
+        pr.title = "Arreglar el login".into();
+        pr.author = "Ana".into();
+        pr.branch = Some("fix/acceso".into());
+        pr.reviewers = vec!["yo".into(), "luis".into()];
+        let mine = vec!["yo".to_owned()];
+        let passes = |text: &str| matches_filter(&PullFilter::parse(text, None), &pr, &mine);
+        assert!(passes(""));
+        assert!(passes("login"));
+        assert!(passes("LOGIN a/b"), "palabras en el título y el repo");
+        assert!(passes("acceso"), "la rama cuenta");
+        assert!(passes("#42"));
+        assert!(!passes("login otra"));
+        assert!(passes("autor:ana"));
+        assert!(!passes("autor:@yo"));
+        assert!(passes("revisor:@yo"));
+        assert!(passes("reviewer:@me login"));
+        assert!(!passes("revisor:pepe"));
+        let mut issue = pr.clone();
+        issue.item = Item::Issue(3);
+        assert!(!matches_filter(
+            &PullFilter::parse("revisor:@yo", None),
+            &issue,
+            &mine
+        ));
+    }
+
+    #[test]
+    fn show_ids_round_trip() {
+        for show in Show::ALL {
+            assert_eq!(Show::from_id(show.id()), show);
+        }
+        assert_eq!(Show::from_id("otra"), Show::All);
     }
 
     #[test]
@@ -657,6 +1041,7 @@ mod tests {
         let issues = [(remote, issue)];
         let all = launch_items(
             None,
+            None,
             pulls.iter().map(|(r, p)| (r, p)),
             issues.iter().map(|(r, i)| (r, i)),
             Show::All,
@@ -669,12 +1054,14 @@ mod tests {
         assert_eq!(all[1].web_url, "https://gitlab.com/ana/api/-/issues/4");
         let only_issues = launch_items(
             None,
+            None,
             pulls.iter().map(|(r, p)| (r, p)),
             issues.iter().map(|(r, i)| (r, i)),
             Show::Issues,
         );
         assert_eq!(only_issues.len(), 1);
         let wips = launch_items(
+            None,
             None,
             pulls.iter().map(|(r, p)| (r, p)),
             issues.iter().map(|(r, i)| (r, i)),

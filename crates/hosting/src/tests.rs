@@ -319,7 +319,11 @@ fn gitea_bitbucket_and_azure() {
     let target = repo(ProviderKind::Bitbucket, "eq", "app");
     let prs = bb.pull_requests(&target, ListState::Open).unwrap();
     assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(bb.issues(&target, ListState::Open).unwrap(), []);
+    // Sin gestor de issues, el repo no las admite.
+    assert_eq!(
+        bb.issues(&target, ListState::Open),
+        Err(HostError::Unsupported)
+    );
     let auth = server
         .requests()
         .iter()
@@ -345,6 +349,7 @@ fn gitea_bitbucket_and_azure() {
         prs[0].web_url,
         "https://dev.azure.com/miorg/Proyecto/_git/app/pullrequest/8"
     );
+    // Sin la API de work items (404), el repo no admite issues.
     assert_eq!(
         az.issues(&target, ListState::Open),
         Err(HostError::Unsupported)
@@ -529,4 +534,946 @@ fn pull_request_reviews_are_listed_and_submitted() {
         .unwrap();
     let sent: serde_json::Value = serde_json::from_str(&server.requests()[0].body).unwrap();
     assert_eq!(sent["event"], "APPROVED");
+}
+
+#[test]
+fn account_items_follow_every_page() {
+    let s = MockServer::start();
+    let item = |number: u64| {
+        format!(
+            r#"{{"number":{number},"title":"PR {number}","state":"open","user":{{"login":"yo"}},
+                "repository_url":"{}/repos/o/r","html_url":"x","pull_request":{{}}}}"#,
+            s.base
+        )
+    };
+    let next = format!(r#"<{}/search/page2>; rel="next""#, s.base);
+    s.route_with(
+        "GET",
+        "/search/issues",
+        200,
+        &format!(r#"{{"items":[{}]}}"#, item(1)),
+        &[("Link", &next)],
+    );
+    s.route(
+        "GET",
+        "/search/page2",
+        200,
+        &format!(r#"{{"items":[{}]}}"#, item(2)),
+    );
+    let host = connect(&account(ProviderKind::GitHub, &s), "t");
+    let mine = host.my_items().unwrap();
+    let numbers: Vec<u64> = mine.pulls.iter().map(|(_, pr)| pr.number).collect();
+    assert_eq!(numbers, [1, 2]);
+    let first = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.starts_with("/search/issues"))
+        .unwrap();
+    assert!(first.target.contains("per_page=100"), "{}", first.target);
+    assert!(first.target.contains("sort=updated"), "{}", first.target);
+}
+
+#[test]
+fn gitlab_account_items_follow_every_page() {
+    let s = MockServer::start();
+    let mr = |iid: u64| {
+        format!(
+            r#"{{"iid":{iid},"title":"MR {iid}","state":"opened","author":{{"username":"yo"}},
+                "references":{{"full":"g/app!{iid}"}},"web_url":"x"}}"#
+        )
+    };
+    let next = format!(r#"<{}/merge_requests_p2>; rel="next""#, s.base);
+    s.route_with(
+        "GET",
+        "/merge_requests",
+        200,
+        &format!("[{}]", mr(1)),
+        &[("Link", &next)],
+    );
+    s.route("GET", "/merge_requests_p2", 200, &format!("[{}]", mr(2)));
+    s.route("GET", "/issues", 200, "[]");
+    let host = connect(&account(ProviderKind::GitLab, &s), "t");
+    let mine = host.my_items().unwrap();
+    let numbers: Vec<u64> = mine.pulls.iter().map(|(_, pr)| pr.number).collect();
+    assert_eq!(numbers, [1, 2]);
+}
+
+#[test]
+fn remote_repos_know_if_archived_and_their_parent() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/user/repos",
+        200,
+        r#"[{"full_name":"yo/app","clone_url":"c","html_url":"h","archived":true,"fork":true,
+            "parent":{"clone_url":"https://github.com/org/app.git"}}]"#,
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    let repos = gh.repos().unwrap();
+    assert!(repos[0].archived && repos[0].fork);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://github.com/org/app.git")
+    );
+    assert_eq!(repos[0].owner(), "yo");
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/projects",
+        200,
+        r#"[{"path_with_namespace":"grupo/sub/app","http_url_to_repo":"c","web_url":"w",
+            "archived":true,"forked_from_project":{"http_url_to_repo":"https://gitlab.com/o/app.git"}}]"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    let repos = gl.repos().unwrap();
+    assert!(repos[0].archived && repos[0].fork);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://gitlab.com/o/app.git")
+    );
+    assert_eq!(repos[0].owner(), "grupo/sub");
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/repositories",
+        200,
+        r#"{"values":[{"full_name":"eq/app","links":{"html":{"href":"h"}},
+            "parent":{"full_name":"otro/app","links":{"html":{"href":"https://bitbucket.org/otro/app"}}}},
+            {"full_name":"eq/b","parent":null}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let repos = bb.repos().unwrap();
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://bitbucket.org/otro/app.git")
+    );
+    assert_eq!(repos[1].parent_clone_url, None);
+    assert!(!repos[1].fork);
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/_apis/git/repositories",
+        200,
+        r#"{"value":[{"name":"app","project":{"name":"P"},"remoteUrl":"r","isDisabled":true,
+            "isFork":true,"parentRepository":{"remoteUrl":"https://dev.azure.com/o/P/_git/base"}}]}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    let repos = az.repos().unwrap();
+    assert!(repos[0].archived && repos[0].fork);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://dev.azure.com/o/P/_git/base")
+    );
+    assert_eq!(repos[0].owner(), "P");
+}
+
+/// Cuerpo JSON de la primera petición `method` a `path`.
+fn sent_to(server: &MockServer, method: &str, path: &str) -> serde_json::Value {
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|r| r.method == method && r.target.split('?').next() == Some(path))
+        .unwrap_or_else(|| panic!("falta {method} {path}"));
+    serde_json::from_str(&request.body).unwrap()
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "rutas simuladas y llamadas esperadas"
+)]
+fn assignees_are_read_and_sent() {
+    use crate::{IssueUpdate, NewIssue};
+    use serde_json::json;
+
+    // GitHub: en las issues van en el cuerpo; en los PRs, después, con el
+    // endpoint de asignados de la issue.
+    let s = MockServer::start();
+    let issue = r#"{"number":4,"title":"t","state":"open","user":{"login":"ana"},
+        "assignees":[{"login":"luis"},{"login":"eva"}],"html_url":"i"}"#;
+    s.route("POST", "/repos/o/r/issues", 201, issue);
+    s.route("PATCH", "/repos/o/r/issues/4", 200, issue);
+    s.route(
+        "POST",
+        "/repos/o/r/pulls",
+        201,
+        r#"{"number":3,"title":"t","state":"open","user":{"login":"yo"},"html_url":"u"}"#,
+    );
+    s.route("POST", "/repos/o/r/issues/3/assignees", 201, "{}");
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    let target = repo(ProviderKind::GitHub, "o", "r");
+    let created = gh
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "t".into(),
+                assignees: vec!["luis".into()],
+                ..NewIssue::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.assignees, ["luis", "eva"]);
+    assert_eq!(
+        sent_to(&s, "POST", "/repos/o/r/issues")["assignees"],
+        json!(["luis"])
+    );
+    gh.update_issue(
+        &target,
+        4,
+        &IssueUpdate {
+            assignees: Some(Vec::new()),
+            ..IssueUpdate::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "PATCH", "/repos/o/r/issues/4"),
+        json!({ "assignees": [] })
+    );
+    gh.create_pull_request(
+        &target,
+        &NewPullRequest {
+            title: "t".into(),
+            assignees: vec!["eva".into()],
+            ..NewPullRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/repos/o/r/issues/3/assignees"),
+        json!({ "assignees": ["eva"] })
+    );
+
+    // GitLab: los asignados van por id.
+    let s = MockServer::start();
+    s.route("GET", "/users", 200, r#"[{"id":42,"username":"luis"}]"#);
+    let issue = r#"{"iid":5,"title":"t","state":"opened","author":{"username":"ana"},
+        "assignees":[{"username":"luis"}],"web_url":"w"}"#;
+    s.route("POST", "/projects/g%2Fapp/issues", 201, issue);
+    s.route("PUT", "/projects/g%2Fapp/issues/5", 200, issue);
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    let target = repo(ProviderKind::GitLab, "g", "app");
+    let created = gl
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "t".into(),
+                assignees: vec!["luis".into()],
+                ..NewIssue::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.assignees, ["luis"]);
+    assert_eq!(
+        sent_to(&s, "POST", "/projects/g%2Fapp/issues")["assignee_ids"],
+        json!([42])
+    );
+    gl.update_issue(
+        &target,
+        5,
+        &IssueUpdate {
+            assignees: Some(vec!["luis".into()]),
+            ..IssueUpdate::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "PUT", "/projects/g%2Fapp/issues/5"),
+        json!({ "assignee_ids": [42] })
+    );
+
+    // Bitbucket: uno solo, buscado entre los miembros por su apodo.
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/workspaces/eq/members",
+        200,
+        r#"{"values":[{"user":{"display_name":"Luis","nickname":"luis","uuid":"{u-1}","account_id":"a-1"}}]}"#,
+    );
+    let issue = r#"{"id":6,"title":"t","state":"new","reporter":{"display_name":"Ana"},
+        "assignee":{"display_name":"Luis","nickname":"luis"},"links":{"html":{"href":"i"}}}"#;
+    s.route("POST", "/repositories/eq/app/issues", 201, issue);
+    s.route("PUT", "/repositories/eq/app/issues/6", 200, issue);
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let target = repo(ProviderKind::Bitbucket, "eq", "app");
+    let created = bb
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "t".into(),
+                assignees: vec!["luis".into(), "eva".into()],
+                ..NewIssue::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.assignees, ["luis"]);
+    assert_eq!(
+        sent_to(&s, "POST", "/repositories/eq/app/issues")["assignee"],
+        json!({ "uuid": "{u-1}", "account_id": "a-1" })
+    );
+    bb.update_issue(
+        &target,
+        6,
+        &IssueUpdate {
+            assignees: Some(Vec::new()),
+            ..IssueUpdate::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "PUT", "/repositories/eq/app/issues/6"),
+        json!({ "assignee": null })
+    );
+
+    // Gitea: también en la creación del PR.
+    let s = MockServer::start();
+    s.route(
+        "POST",
+        "/repos/o/r/pulls",
+        201,
+        r#"{"number":3,"title":"t","state":"open","user":{"login":"yo"},"html_url":"u"}"#,
+    );
+    let gt = connect(&account(ProviderKind::Gitea, &s), "t");
+    gt.create_pull_request(
+        &repo(ProviderKind::Gitea, "o", "r"),
+        &NewPullRequest {
+            title: "t".into(),
+            assignees: vec!["eva".into()],
+            ..NewPullRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/repos/o/r/pulls")["assignees"],
+        json!(["eva"])
+    );
+}
+
+#[test]
+fn pull_requests_can_be_edited_closed_and_reopened() {
+    use crate::PullUpdate;
+    use serde_json::json;
+
+    let close = PullUpdate {
+        title: Some("Nuevo".into()),
+        open: Some(false),
+        ..PullUpdate::default()
+    };
+    let reopen = PullUpdate {
+        open: Some(true),
+        ..PullUpdate::default()
+    };
+
+    // GitHub y Gitea: `PATCH pulls/N` con el estado.
+    for kind in [ProviderKind::GitHub, ProviderKind::Gitea] {
+        let s = MockServer::start();
+        s.route(
+            "PATCH",
+            "/repos/o/r/pulls/3",
+            200,
+            r#"{"number":3,"title":"Nuevo","state":"closed","user":{"login":"yo"},"html_url":"u"}"#,
+        );
+        let host = connect(&account(kind, &s), "t");
+        let pr = host
+            .update_pull_request(&repo(kind, "o", "r"), 3, &close)
+            .unwrap();
+        assert_eq!(pr.state, PrState::Closed);
+        assert_eq!(
+            sent_to(&s, "PATCH", "/repos/o/r/pulls/3"),
+            json!({ "title": "Nuevo", "state": "closed" })
+        );
+    }
+
+    // GitLab: `state_event`.
+    let s = MockServer::start();
+    s.route(
+        "PUT",
+        "/projects/g%2Fapp/merge_requests/5",
+        200,
+        r#"{"iid":5,"title":"t","state":"opened","author":{"username":"yo"},"web_url":"w"}"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    let pr = gl
+        .update_pull_request(&repo(ProviderKind::GitLab, "g", "app"), 5, &reopen)
+        .unwrap();
+    assert_eq!(pr.state, PrState::Open);
+    assert_eq!(
+        sent_to(&s, "PUT", "/projects/g%2Fapp/merge_requests/5"),
+        json!({ "state_event": "reopen" })
+    );
+
+    // Bitbucket: el título con PUT y el cierre con `decline`; no reabre.
+    let s = MockServer::start();
+    let pull = r#"{"id":7,"title":"Nuevo","state":"OPEN","author":{"display_name":"Yo"}}"#;
+    s.route("PUT", "/repositories/eq/app/pullrequests/7", 200, pull);
+    s.route(
+        "POST",
+        "/repositories/eq/app/pullrequests/7/decline",
+        200,
+        &pull.replace("OPEN", "DECLINED"),
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let target = repo(ProviderKind::Bitbucket, "eq", "app");
+    let pr = bb.update_pull_request(&target, 7, &close).unwrap();
+    assert_eq!(pr.state, PrState::Closed);
+    assert_eq!(
+        sent_to(&s, "PUT", "/repositories/eq/app/pullrequests/7"),
+        json!({ "title": "Nuevo" })
+    );
+    assert_eq!(
+        bb.update_pull_request(&target, 7, &reopen),
+        Err(HostError::Unsupported)
+    );
+
+    // Azure DevOps: cerrar es abandonar.
+    let s = MockServer::start();
+    s.route(
+        "PATCH",
+        "/P/_apis/git/repositories/app/pullrequests/8",
+        200,
+        r#"{"pullRequestId":8,"title":"Nuevo","status":"abandoned"}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    let pr = az
+        .update_pull_request(&repo(ProviderKind::AzureDevOps, "o/P", "app"), 8, &close)
+        .unwrap();
+    assert_eq!(pr.state, PrState::Closed);
+    assert_eq!(
+        sent_to(&s, "PATCH", "/P/_apis/git/repositories/app/pullrequests/8"),
+        json!({ "title": "Nuevo", "status": "abandoned" })
+    );
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "rutas simuladas y llamadas esperadas"
+)]
+fn azure_work_items_are_issues() {
+    use crate::{IssueState, IssueUpdate, NewIssue};
+    use serde_json::json;
+
+    let s = MockServer::start();
+    let item = |id: u64, state: &str| {
+        format!(
+            r#"{{"id":{id},"fields":{{"System.Title":"Falla {id}","System.Description":"<p>Pasos</p>",
+                "System.State":"{state}","System.TeamProject":"Mi Proyecto",
+                "System.CreatedBy":{{"displayName":"Ana","imageUrl":"https://az.example/ana"}},
+                "System.AssignedTo":{{"displayName":"Luis","uniqueName":"luis@x.com"}},
+                "System.Tags":"ui; urgente","System.ChangedDate":"2026-01-02T03:04:05.123Z"}}}}"#
+        )
+    };
+    s.route(
+        "POST",
+        "/Mi%20Proyecto/_apis/wit/wiql",
+        200,
+        r#"{"workItems":[{"id":3},{"id":9}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/wit/workitems",
+        200,
+        &format!(r#"{{"value":[{},null]}}"#, item(3, "Active")),
+    );
+    s.route(
+        "GET",
+        "/Mi%20Proyecto/_apis/wit/workitemtypes",
+        200,
+        r#"{"value":[{"name":"Task"},{"name":"Bug"}]}"#,
+    );
+    s.route(
+        "POST",
+        "/Mi%20Proyecto/_apis/wit/workitems/$Bug",
+        200,
+        &item(10, "New"),
+    );
+    s.route(
+        "GET",
+        "/Mi%20Proyecto/_apis/wit/workItems/3/comments",
+        200,
+        r#"{"comments":[{"text":"segundo","createdBy":{"displayName":"Luis"},"createdDate":"2026-01-03T00:00:00Z"},
+            {"text":"primero","createdBy":{"displayName":"Ana"},"createdDate":"2026-01-02T00:00:00Z"},
+            {"text":"x","isDeleted":true,"createdDate":"2026-01-01T00:00:00Z"}]}"#,
+    );
+    s.route(
+        "POST",
+        "/Mi%20Proyecto/_apis/wit/workItems/3/comments",
+        200,
+        "{}",
+    );
+    s.route(
+        "GET",
+        "/_apis/wit/workitems/3",
+        200,
+        r#"{"id":3,"fields":{"System.WorkItemType":"User Story"}}"#,
+    );
+    s.route(
+        "GET",
+        "/Mi%20Proyecto/_apis/wit/workitemtypes/User%20Story/states",
+        200,
+        r#"{"value":[{"name":"New","category":"Proposed"},{"name":"Active","category":"InProgress"},
+            {"name":"Closed","category":"Completed"}]}"#,
+    );
+    s.route("PATCH", "/_apis/wit/workitems/3", 200, &item(3, "Closed"));
+
+    let mut org = account(ProviderKind::AzureDevOps, &s);
+    org.username = "miorg".into();
+    let az = connect(&org, "pat");
+    let target = repo(ProviderKind::AzureDevOps, "miorg/Mi Proyecto", "app");
+
+    let issues = az.issues(&target, ListState::Open).unwrap();
+    assert_eq!(issues.len(), 1, "el borrado (null) no cuenta");
+    let issue = &issues[0];
+    assert_eq!(issue.number, 3);
+    assert_eq!(issue.title, "Falla 3");
+    assert_eq!(issue.author, "Ana");
+    assert_eq!(issue.labels, ["ui", "urgente"]);
+    assert_eq!(issue.assignees, ["luis@x.com"]);
+    assert_eq!(issue.state, IssueState::Open);
+    assert_eq!(
+        issue.web_url,
+        format!("{}/Mi%20Proyecto/_workitems/edit/3", s.base)
+    );
+    let requests = s.requests();
+    let wiql = requests.iter().find(|r| r.method == "POST").unwrap();
+    assert!(wiql.target.contains("%24top=200") || wiql.target.contains("$top=200"));
+    let query: serde_json::Value = serde_json::from_str(&wiql.body).unwrap();
+    let query = query["query"].as_str().unwrap();
+    assert!(query.contains("[System.TeamProject] = @project"), "{query}");
+    assert!(query.contains("NOT IN ('Closed'"), "{query}");
+    assert!(
+        query.ends_with("ORDER BY [System.ChangedDate] DESC"),
+        "{query}"
+    );
+    let batch = requests
+        .iter()
+        .find(|r| r.target.starts_with("/_apis/wit/workitems?"))
+        .unwrap();
+    assert!(
+        batch.target.contains("ids=3%2C9") || batch.target.contains("ids=3,9"),
+        "{}",
+        batch.target
+    );
+
+    // Crear usa el primer tipo disponible y JSON Patch.
+    let created = az
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "Nueva".into(),
+                body: "Texto".into(),
+                labels: vec!["ui".into()],
+                assignees: vec!["luis@x.com".into()],
+            },
+        )
+        .unwrap();
+    assert_eq!(created.number, 10);
+    let create = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.contains("/workitems/$Bug"))
+        .unwrap();
+    assert_eq!(
+        create.header("content-type"),
+        Some("application/json-patch+json")
+    );
+    let ops: serde_json::Value = serde_json::from_str(&create.body).unwrap();
+    assert_eq!(
+        ops,
+        json!([
+            { "op": "add", "path": "/fields/System.Title", "value": "Nueva" },
+            { "op": "add", "path": "/fields/System.Description", "value": "Texto" },
+            { "op": "add", "path": "/fields/System.Tags", "value": "ui" },
+            { "op": "add", "path": "/fields/System.AssignedTo", "value": "luis@x.com" },
+        ])
+    );
+
+    // Comentarios, del más antiguo al más nuevo.
+    let comments = az.issue_comments(&target, 3).unwrap();
+    let bodies: Vec<&str> = comments.iter().map(|c| c.body.as_str()).collect();
+    assert_eq!(bodies, ["primero", "segundo"]);
+    az.comment(&target, Thread::Issue(3), "Lo miro").unwrap();
+    let post = s
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST" && r.target.contains("/comments"))
+        .unwrap();
+    assert!(post.target.contains("api-version=7.1-preview.4"));
+    assert_eq!(post.body, r#"{"text":"Lo miro"}"#);
+
+    // Cerrar busca el estado de la categoría «Completed» del tipo.
+    let closed = az
+        .update_issue(
+            &target,
+            3,
+            &IssueUpdate {
+                open: Some(false),
+                ..IssueUpdate::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(closed.state, IssueState::Closed);
+    let patch = s
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&patch.body).unwrap(),
+        json!([{ "op": "add", "path": "/fields/System.State", "value": "Closed" }])
+    );
+}
+
+#[test]
+fn azure_collaborators_and_assigned_work_items() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/_apis/projects/P/teams",
+        200,
+        r#"{"value":[{"id":"t1","name":"A"},{"id":"t2","name":"B"},{"id":"t3","name":"C"}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/projects/P/teams/t1/members",
+        200,
+        r#"{"value":[{"identity":{"displayName":"Ana","uniqueName":"ana@x.com","imageUrl":"i"}}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/projects/P/teams/t2/members",
+        200,
+        r#"{"value":[{"identity":{"displayName":"Ana","uniqueName":"ana@x.com"}},
+            {"identity":{"displayName":"Luis","uniqueName":"luis@x.com"}}]}"#,
+    );
+    // El equipo t3 falla (sin ruta): se salta.
+    s.route(
+        "GET",
+        "/_apis/connectionData",
+        200,
+        r#"{"authenticatedUser":{"id":"me"}}"#,
+    );
+    s.route("GET", "/_apis/git/pullrequests", 200, r#"{"value":[]}"#);
+    s.route(
+        "POST",
+        "/_apis/wit/wiql",
+        200,
+        r#"{"workItems":[{"id":4}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/wit/workitems",
+        200,
+        r#"{"value":[{"id":4,"fields":{"System.Title":"Mía","System.State":"New",
+            "System.TeamProject":"P"}}]}"#,
+    );
+    let mut org = account(ProviderKind::AzureDevOps, &s);
+    org.username = "miorg".into();
+    let az = connect(&org, "pat");
+    let target = repo(ProviderKind::AzureDevOps, "miorg/P", "app");
+
+    let people = az.collaborators(&target).unwrap();
+    let logins: Vec<&str> = people.iter().map(|u| u.login.as_str()).collect();
+    assert_eq!(logins, ["ana@x.com", "luis@x.com"]);
+    assert_eq!(people[0].avatar_url.as_deref(), Some("i"));
+
+    let mine = az.my_items().unwrap();
+    assert_eq!(mine.issues.len(), 1);
+    let (project, issue) = &mine.issues[0];
+    assert_eq!(project, &repo(ProviderKind::AzureDevOps, "miorg/P", "P"));
+    assert_eq!(issue.title, "Mía");
+    let wiql = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.starts_with("/_apis/wit/wiql"))
+        .unwrap();
+    assert!(
+        wiql.body.contains("[System.AssignedTo] = @Me"),
+        "{}",
+        wiql.body
+    );
+}
+
+#[test]
+fn bitbucket_people_fall_back_to_repo_permissions() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/workspaces/eq/members",
+        403,
+        r#"{"error":{"message":"Forbidden"}}"#,
+    );
+    s.route(
+        "GET",
+        "/repositories/eq/app/permissions-config/users",
+        200,
+        r#"{"values":[{"permission":"write","user":{"display_name":"Ana","nickname":"ana",
+            "links":{"avatar":{"href":"https://bb.example/ana"}}}},
+            {"permission":"read","user":{"display_name":"Ana","nickname":"ana"}}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let people = bb
+        .collaborators(&repo(ProviderKind::Bitbucket, "eq", "app"))
+        .unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].login, "ana");
+    assert_eq!(people[0].name.as_deref(), Some("Ana"));
+    assert_eq!(
+        people[0].avatar_url.as_deref(),
+        Some("https://bb.example/ana")
+    );
+    // Sin ninguna de las dos listas, no hay colaboradores.
+    assert_eq!(
+        bb.collaborators(&repo(ProviderKind::Bitbucket, "otro", "x")),
+        Err(HostError::Unsupported)
+    );
+}
+
+#[test]
+fn bitbucket_account_items_scan_recent_repos() {
+    let s = MockServer::start();
+    s.route("GET", "/pullrequests/yo", 200, r#"{"values":[]}"#);
+    s.route("GET", "/user", 200, r#"{"username":"yo","uuid":"{me}"}"#);
+    s.route(
+        "GET",
+        "/repositories",
+        200,
+        r#"{"values":[{"full_name":"eq/app","has_issues":true},
+            {"full_name":"eq/roto","has_issues":true},
+            {"full_name":"eq/sin","has_issues":false}]}"#,
+    );
+    s.route(
+        "GET",
+        "/repositories/eq/app/pullrequests",
+        200,
+        r#"{"values":[{"id":3,"title":"Revisar","state":"OPEN","author":{"display_name":"Ana"},
+            "destination":{"repository":{"full_name":"eq/app"}}}]}"#,
+    );
+    s.route(
+        "GET",
+        "/repositories/eq/app/issues",
+        200,
+        r#"{"values":[{"id":8,"title":"Mía","state":"open","reporter":{"display_name":"Ana"}}]}"#,
+    );
+    s.route("GET", "/repositories/eq/roto/pullrequests", 500, "{}");
+    s.route(
+        "GET",
+        "/repositories/eq/sin/pullrequests",
+        200,
+        r#"{"values":[]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let mine = bb.my_items().unwrap();
+    assert_eq!(mine.pulls.len(), 1);
+    assert_eq!(mine.pulls[0].0, repo(ProviderKind::Bitbucket, "eq", "app"));
+    assert_eq!(mine.issues.len(), 1);
+    assert_eq!(mine.issues[0].1.number, 8);
+
+    let requests = s.requests();
+    let listing = requests
+        .iter()
+        .find(|r| r.target.starts_with("/repositories?"))
+        .unwrap();
+    assert!(listing.target.contains("pagelen=20"), "{}", listing.target);
+    assert!(listing.target.contains("sort=-updated_on"));
+    let reviewing = requests
+        .iter()
+        .find(|r| r.target.starts_with("/repositories/eq/app/pullrequests"))
+        .unwrap();
+    assert!(
+        reviewing.target.contains("reviewers.uuid"),
+        "{}",
+        reviewing.target
+    );
+    // Sin gestor de issues no se pregunta por ellas.
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.target.starts_with("/repositories/eq/sin/issues"))
+    );
+}
+
+#[test]
+fn repos_are_created_in_organizations_with_a_description() {
+    use crate::NewRepo;
+    use serde_json::json;
+
+    let new = NewRepo {
+        name: "app".into(),
+        description: Some("Mi app".into()),
+        private: true,
+        owner: Some("org".into()),
+    };
+    let created = r#"{"full_name":"org/app","clone_url":"c","html_url":"h"}"#;
+
+    // GitHub y Gitea: `orgs/{org}/repos` y la lista de organizaciones.
+    for kind in [ProviderKind::GitHub, ProviderKind::Gitea] {
+        let s = MockServer::start();
+        s.route("POST", "/orgs/org/repos", 201, created);
+        s.route("POST", "/user/repos", 201, created);
+        s.route(
+            "GET",
+            "/user/orgs",
+            200,
+            r#"[{"login":"org","username":"org"},{"login":"otra","username":"otra"}]"#,
+        );
+        let host = connect(&account(kind, &s), "t");
+        assert_eq!(host.create_repo(&new).unwrap().full_name, "org/app");
+        assert_eq!(
+            sent_to(&s, "POST", "/orgs/org/repos"),
+            json!({ "name": "app", "private": true, "description": "Mi app" })
+        );
+        host.create_repo(&NewRepo {
+            name: "x".into(),
+            ..NewRepo::default()
+        })
+        .unwrap();
+        assert_eq!(
+            sent_to(&s, "POST", "/user/repos"),
+            json!({ "name": "x", "private": false })
+        );
+        assert_eq!(host.owners().unwrap(), ["org", "otra"]);
+    }
+
+    // GitLab: el grupo se convierte en `namespace_id`.
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/namespaces/grupo%2Fsub",
+        200,
+        r#"{"id":77,"full_path":"grupo/sub"}"#,
+    );
+    s.route(
+        "POST",
+        "/projects",
+        201,
+        r#"{"path_with_namespace":"grupo/sub/app","http_url_to_repo":"c","web_url":"w"}"#,
+    );
+    s.route("GET", "/groups", 200, r#"[{"full_path":"grupo/sub"}]"#);
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    gl.create_repo(&NewRepo {
+        owner: Some("grupo/sub".into()),
+        ..new.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/projects"),
+        json!({ "name": "app", "visibility": "private", "description": "Mi app", "namespace_id": 77 })
+    );
+    assert_eq!(gl.owners().unwrap(), ["grupo/sub"]);
+    let groups = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.starts_with("/groups"))
+        .unwrap();
+    assert!(groups.target.contains("min_access_level=30"));
+
+    // Bitbucket: el workspace va en la ruta; el personal no es un dueño
+    // aparte.
+    let s = MockServer::start();
+    s.route(
+        "POST",
+        "/repositories/eq/app",
+        200,
+        r#"{"full_name":"eq/app","links":{"html":{"href":"h"}}}"#,
+    );
+    s.route(
+        "GET",
+        "/user/permissions/workspaces",
+        200,
+        r#"{"values":[{"workspace":{"slug":"yo"}},{"workspace":{"slug":"eq"}}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    bb.create_repo(&NewRepo {
+        owner: Some("eq".into()),
+        ..new.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/repositories/eq/app"),
+        json!({ "scm": "git", "is_private": true, "description": "Mi app" })
+    );
+    assert_eq!(bb.owners().unwrap(), ["eq"]);
+
+    let s = MockServer::start();
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    assert_eq!(az.create_repo(&new), Err(HostError::Unsupported));
+    assert_eq!(az.owners().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn server_versions_are_detected() {
+    use crate::ServerInfo;
+
+    let s = MockServer::start();
+    s.route("GET", "/meta", 200, r#"{"installed_version":"3.14.2"}"#);
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    assert_eq!(
+        gh.server_info().unwrap(),
+        ServerInfo {
+            version: Some("3.14.2".into()),
+            features: vec!["enterprise".into()],
+        }
+    );
+    // github.com no publica versión.
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/meta",
+        200,
+        r#"{"verifiable_password_authentication":true}"#,
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    assert_eq!(gh.server_info().unwrap(), ServerInfo::default());
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/version",
+        200,
+        r#"{"version":"17.5.1-ee","revision":"abc","enterprise":true}"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    assert_eq!(
+        gl.server_info().unwrap(),
+        ServerInfo {
+            version: Some("17.5.1-ee".into()),
+            features: vec!["enterprise".into()],
+        }
+    );
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/version",
+        200,
+        r#"{"version":"9.0.0+gitea-1.22.0"}"#,
+    );
+    let forgejo = connect(&account(ProviderKind::Gitea, &s), "t");
+    assert_eq!(
+        forgejo.server_info().unwrap().features,
+        ["forgejo".to_owned()]
+    );
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/_apis/connectionData",
+        200,
+        r#"{"authenticatedUser":{"id":"me"},"deploymentType":"onPremises"}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    assert_eq!(
+        az.server_info().unwrap(),
+        ServerInfo {
+            version: None,
+            features: vec!["onPremises".into()],
+        }
+    );
+
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    assert_eq!(bb.server_info(), Err(HostError::Unsupported));
 }

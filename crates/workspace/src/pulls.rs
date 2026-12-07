@@ -5,7 +5,8 @@ use std::path::Path;
 
 use freekraken_hosting::{
     CheckStatus, Comment, HostError, Issue, IssueState, IssueUpdate, MergeMethod, NewIssue,
-    NewPullRequest, PullRequest, PullRequestDetail, Review, ReviewVerdict, Thread, latest_verdicts,
+    NewPullRequest, PullRequest, PullRequestDetail, PullUpdate, Review, ReviewVerdict, Thread,
+    latest_verdicts,
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, Repository};
@@ -473,6 +474,78 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// Cambia el título, la descripción o el estado de un PR en el proveedor.
+    fn update_pull(
+        &mut self,
+        number: u64,
+        update: PullUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosting_call(
+            t_with("pulls.updated", &[("number", &number.to_string())]),
+            false,
+            move |host, repo| host.update_pull_request(repo, number, &update).map(|_| ()),
+            window,
+            cx,
+        );
+    }
+
+    /// Formulario para editar el título y la descripción de `pr`.
+    #[allow(clippy::unused_self, reason = "parte de la vista")]
+    fn open_pull_edit(&mut self, pr: &PullRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let initial = NewIssue {
+            title: pr.title.clone(),
+            body: pr.body.clone(),
+            ..NewIssue::default()
+        };
+        let number = pr.number;
+        let form = cx.new(|cx| IssueForm::new(&initial, FormKind::EditPull, window, cx));
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let submit = {
+                let (this, form) = (this.clone(), form.clone());
+                Button::new("pull-edit-submit")
+                    .primary()
+                    .label(t("issues.save"))
+                    .on_click(move |_, window, cx| {
+                        let edited = form.read(cx).build(cx);
+                        if edited.title.trim().is_empty() {
+                            return;
+                        }
+                        let update = PullUpdate {
+                            title: Some(edited.title),
+                            body: Some(edited.body),
+                            ..PullUpdate::default()
+                        };
+                        let _ = this.update(cx, |this, cx| {
+                            this.update_pull(number, update, window, cx);
+                        });
+                        window.close_dialog(cx);
+                    })
+            };
+            dialog
+                .title(t("pulls.edit_title"))
+                .w(px(600.))
+                .child(form.clone())
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("pull-edit-cancel")
+                                .label(t("wip.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(submit),
+                )
+        });
     }
 
     fn rerun_checks(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1006,6 +1079,8 @@ impl Workspace {
                     ),
                 );
             }
+            let edit_pull = pr.clone();
+            let merged = pr.state == freekraken_hosting::PrState::Merged;
             // La rama de un PR fusionado o cerrado ya no se trabaja.
             body = body.child(
                 h_flex()
@@ -1042,6 +1117,42 @@ impl Workspace {
                                 this.preview_pull(number, cx);
                             })),
                     )
+                    .child(
+                        Button::new("pull-edit")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(IconName::Pencil))
+                            .hint(t("pulls.edit"))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_pull_edit(&edit_pull, window, cx);
+                            })),
+                    )
+                    .when(!merged, |this| {
+                        this.child(
+                            Button::new("pull-state")
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(if open {
+                                    IconName::CircleX
+                                } else {
+                                    IconName::RotateCcw
+                                }))
+                                .hint(if open {
+                                    t("pulls.close_pull")
+                                } else {
+                                    t("pulls.reopen")
+                                })
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let update = PullUpdate {
+                                        open: Some(!open),
+                                        ..PullUpdate::default()
+                                    };
+                                    this.update_pull(number, update, window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("pull-web")
                             .small()
@@ -1247,6 +1358,12 @@ impl Workspace {
         if !issue.labels.is_empty() {
             body = body.child(tags(&issue.labels, cx));
         }
+        if !issue.assignees.is_empty() {
+            body = body.child(muted(
+                t_with("issues.assigned", &[("names", &issue.assignees.join(", "))]),
+                cx,
+            ));
+        }
         let edit_issue = issue.clone();
         body = body.child(
             h_flex()
@@ -1402,9 +1519,15 @@ impl Workspace {
             title: editing.map_or_default(|i| i.title.clone()),
             body: editing.map_or_default(|i| i.body.clone()),
             labels: editing.map_or_default(|i| i.labels.clone()),
+            assignees: editing.map_or_default(|i| i.assignees.clone()),
         });
         let number = editing.map(|i| i.number);
-        let form = cx.new(|cx| IssueForm::new(&initial, number.is_none(), window, cx));
+        let kind = if number.is_some() {
+            FormKind::EditIssue
+        } else {
+            FormKind::NewIssue
+        };
+        let form = cx.new(|cx| IssueForm::new(&initial, kind, window, cx));
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let submit = {
@@ -1477,7 +1600,8 @@ impl Workspace {
                     &IssueUpdate {
                         title: Some(new.title),
                         body: Some(new.body),
-                        open: None,
+                        assignees: Some(new.assignees),
+                        ..IssueUpdate::default()
                     },
                 ),
                 None => host.create_issue(&target, &new),
@@ -1713,6 +1837,7 @@ pub(crate) struct PullForm {
     body: Entity<TextareaState>,
     target: Entity<InputState>,
     reviewers: Entity<InputState>,
+    assignees: Entity<InputState>,
     labels: Entity<InputState>,
     draft: bool,
 }
@@ -1747,6 +1872,7 @@ impl PullForm {
             title: input("pulls.title", title, window, cx),
             target: input("pulls.target", target, window, cx),
             reviewers: input("pulls.reviewers", "", window, cx),
+            assignees: input("pulls.assignees", "", window, cx),
             labels: input("pulls.labels", "", window, cx),
             body,
             workspace,
@@ -1767,6 +1893,7 @@ impl PullForm {
         set(&self.title, new.title.clone(), window, cx);
         set(&self.target, new.target_branch.clone(), window, cx);
         set(&self.reviewers, new.reviewers.join(", "), window, cx);
+        set(&self.assignees, new.assignees.join(", "), window, cx);
         set(&self.labels, new.labels.join(", "), window, cx);
         let body = new.body.clone();
         self.body
@@ -1814,6 +1941,7 @@ impl PullForm {
             draft: self.draft,
             reviewers: split_list(&text(&self.reviewers)),
             labels: split_list(&text(&self.labels)),
+            assignees: split_list(&text(&self.assignees)),
         }
     }
 }
@@ -1870,8 +1998,9 @@ impl Render for PullForm {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.reviewers)))
-                    .child(div().flex_1().child(Input::new(&self.labels))),
+                    .child(div().flex_1().child(Input::new(&self.assignees))),
             )
+            .child(Input::new(&self.labels))
             .child(
                 Checkbox::new("pull-draft")
                     .label(t("pulls.draft"))
@@ -1898,14 +2027,25 @@ pub(crate) struct IssueForm {
     title: Entity<InputState>,
     body: Entity<TextareaState>,
     labels: Entity<InputState>,
-    /// Las etiquetas solo se eligen al crearla.
-    with_labels: bool,
+    assignees: Entity<InputState>,
+    kind: FormKind,
+}
+
+/// Qué edita el formulario de título y descripción.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormKind {
+    /// Issue nueva: también etiquetas y asignados.
+    NewIssue,
+    /// Issue existente: también asignados (las etiquetas solo al crearla).
+    EditIssue,
+    /// Pull request existente: solo título y descripción.
+    EditPull,
 }
 
 impl IssueForm {
     fn new(
         initial: &NewIssue,
-        with_labels: bool,
+        kind: FormKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1929,7 +2069,8 @@ impl IssueForm {
             title,
             body,
             labels: input("pulls.labels", initial.labels.join(", "), window, cx),
-            with_labels,
+            assignees: input("pulls.assignees", initial.assignees.join(", "), window, cx),
+            kind,
         }
     }
 
@@ -1946,6 +2087,7 @@ impl IssueForm {
                 .filter(|l| !l.is_empty())
                 .map(str::to_owned)
                 .collect(),
+            assignees: split_list(self.assignees.read(cx).value().trim()),
         }
     }
 }
@@ -1956,8 +2098,11 @@ impl Render for IssueForm {
             .gap_2()
             .child(Input::new(&self.title))
             .child(Textarea::new(&self.body))
-            .when(self.with_labels, |this| {
+            .when(self.kind == FormKind::NewIssue, |this| {
                 this.child(Input::new(&self.labels))
+            })
+            .when(self.kind != FormKind::EditPull, |this| {
+                this.child(Input::new(&self.assignees))
             })
     }
 }

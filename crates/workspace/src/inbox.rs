@@ -26,9 +26,55 @@ use crate::autocomplete::{SourcesFn, hosting_sources};
 use crate::hosting::{AccountHosting, NoticeTarget, Remote, cache_key, recall, remember};
 use crate::services::SystemNotice;
 
-/// PRs propios que se siguen como máximo por cuenta y actualización (cada
-/// uno cuesta dos o tres llamadas a la API).
-const MAX_WATCHED: usize = 20;
+/// PRs propios que se vuelven a pedir como máximo por cuenta y
+/// actualización (cada uno cuesta dos o tres llamadas a la API). Se siguen
+/// todos: los que no caben se piden en la siguiente, porque siguen
+/// teniendo motivo.
+const MAX_FETCHED: usize = 30;
+
+/// Cada cuánto se repasa un PR sin cambios aparentes: relanzar un check no
+/// cambia la fecha de actualización del PR.
+const RECHECK_MS: i64 = 60 * 60 * 1000;
+
+/// Por qué hay que volver a pedir un PR propio, de más a menos urgente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Refetch {
+    /// Cambió desde la última vez (comentario, revisión, commit nuevo).
+    Changed,
+    /// Tenía checks en curso: pueden haber fallado.
+    Pending,
+    /// No se había visto nunca: solo se toma como referencia.
+    New,
+    /// Hace mucho que no se repasa.
+    Stale,
+}
+
+/// Si hay que volver a pedir `pr` dado lo que se guardó de él. Solo se
+/// pide lo que cambió desde la última vez, lo que tenía checks en curso y,
+/// de vez en cuando, el resto.
+pub(crate) fn refetch_reason(
+    prev: Option<&freekraken_db::hosting_cache::Cached<Watched>>,
+    pr: &freekraken_hosting::PullRequest,
+    now_ms: i64,
+) -> Option<Refetch> {
+    let Some(prev) = prev else {
+        return Some(Refetch::New);
+    };
+    let detail = &prev.value.detail;
+    if detail.pr.updated != pr.updated {
+        Some(Refetch::Changed)
+    } else if detail
+        .checks
+        .iter()
+        .any(|c| c.status == freekraken_hosting::CheckStatus::Pending)
+    {
+        Some(Refetch::Pending)
+    } else if now_ms.saturating_sub(prev.fetched_at_ms) >= RECHECK_MS {
+        Some(Refetch::Stale)
+    } else {
+        None
+    }
+}
 
 /// Qué avisos quiere el usuario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,20 +166,27 @@ pub(crate) fn watch_own_pulls(
                 author.eq_ignore_ascii_case(&me.login) || me.name.as_deref() == Some(author)
             })
     };
-    let mut events = Vec::new();
-    for (repo, pr) in items
+    let now = freekraken_db::now_ms();
+    let mut due: Vec<_> = items
         .pulls
         .iter()
         .filter(|(_, pr)| is_me(&pr.author))
-        .take(MAX_WATCHED)
-    {
+        .filter_map(|(repo, pr)| {
+            let key = cache_key(account, Some(repo), &format!("watch:{}", pr.number));
+            let prev = recall::<Watched>(db, &key);
+            let reason = refetch_reason(prev.as_ref(), pr, now)?;
+            Some((reason, repo, pr, key, prev.map(|c| c.value)))
+        })
+        .collect();
+    // Lo más urgente primero; a igualdad, lo actualizado más recientemente.
+    due.sort_by(|a, b| a.0.cmp(&b.0).then(b.2.updated.cmp(&a.2.updated)));
+    let mut events = Vec::new();
+    for (_, repo, pr, key, prev) in due.into_iter().take(MAX_FETCHED) {
         let Ok(detail) = host.pull_request(repo, pr.number) else {
             continue;
         };
         let reviews = host.reviews(repo, pr.number).unwrap_or_default();
         let next = Watched { detail, reviews };
-        let key = cache_key(account, Some(repo), &format!("watch:{}", pr.number));
-        let prev = recall::<Watched>(db, &key).map(|c| c.value);
         events.extend(
             watch_events(prev.as_ref(), &next, is_me)
                 .into_iter()
@@ -284,6 +337,7 @@ impl Workspace {
                     if let Ok((_, shown)) = result {
                         this.hosting.notices.extend(shown);
                     }
+                    this.refresh_pull_statuses(cx);
                     cx.notify();
                 });
             })
@@ -327,10 +381,11 @@ impl Workspace {
 
     /// Diálogo de un aviso: ir al PR o relanzar sus checks.
     pub fn open_notice(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        // El aviso de que la app sigue abierta solo devuelve la ventana.
         let Some(target) = self.hosting.notices.get(key).cloned() else {
             return;
         };
-        window.activate_window();
         if window.root::<gpui::base::Root>().flatten().is_none() {
             // Sin raíz de gpui-kit (tests): directamente al PR.
             self.go_to_notice(&target, window, cx);
@@ -489,6 +544,8 @@ mod tests {
         checks: std::sync::Mutex<CheckStatus>,
         comments: std::sync::Mutex<Vec<Comment>>,
         reviews: std::sync::Mutex<Vec<Review>>,
+        /// PRs pedidos en detalle.
+        fetched: std::sync::Mutex<Vec<u64>>,
     }
 
     impl Default for Fake {
@@ -497,7 +554,14 @@ mod tests {
                 checks: std::sync::Mutex::new(CheckStatus::Pending),
                 comments: std::sync::Mutex::default(),
                 reviews: std::sync::Mutex::default(),
+                fetched: std::sync::Mutex::default(),
             }
+        }
+    }
+
+    impl Fake {
+        fn take_fetched(&self) -> Vec<u64> {
+            std::mem::take(&mut *self.fetched.lock().unwrap())
         }
     }
 
@@ -527,6 +591,7 @@ mod tests {
             _: &RepoRef,
             number: u64,
         ) -> freekraken_hosting::Result<PullRequestDetail> {
+            self.fetched.lock().unwrap().push(number);
             Ok(PullRequestDetail {
                 pr: pull(number, "yo"),
                 comments: self.comments.lock().unwrap().clone(),
@@ -577,8 +642,7 @@ mod tests {
         }
         fn create_repo(
             &self,
-            _: &str,
-            _: bool,
+            _: &freekraken_hosting::NewRepo,
         ) -> freekraken_hosting::Result<freekraken_hosting::RemoteRepo> {
             Err(HostError::Unsupported)
         }
@@ -657,6 +721,92 @@ mod tests {
         assert_eq!(wanted, 2);
         // Nada nuevo la tercera vez.
         assert_eq!(watch_own_pulls(&fake, &db, &account, &items), []);
+    }
+
+    fn test_account() -> (Account, RepoRef) {
+        let account = Account {
+            kind: ProviderKind::GitHub,
+            host: "github.com".into(),
+            username: "yo".into(),
+            api_base: None,
+        };
+        let repo = RepoRef {
+            kind: ProviderKind::GitHub,
+            host: "github.com".into(),
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        (account, repo)
+    }
+
+    #[test]
+    fn only_what_changed_is_fetched_again() {
+        let db = Database::open_in_memory().unwrap();
+        let (account, repo) = test_account();
+        // Más PRs propios de los que caben en una actualización.
+        let count = MAX_FETCHED as u64 + 5;
+        let items = AccountItems {
+            pulls: (1..=count).map(|n| (repo.clone(), pull(n, "yo"))).collect(),
+            issues: Vec::new(),
+        };
+        let fake = Fake::default();
+        *fake.checks.lock().unwrap() = CheckStatus::Success;
+        watch_own_pulls(&fake, &db, &account, &items);
+        assert_eq!(fake.take_fetched().len(), MAX_FETCHED);
+        // Los que no cupieron entran en la siguiente; los demás no cambiaron.
+        watch_own_pulls(&fake, &db, &account, &items);
+        assert_eq!(fake.take_fetched().len(), 5);
+        watch_own_pulls(&fake, &db, &account, &items);
+        assert_eq!(fake.take_fetched(), Vec::<u64>::new());
+
+        // Uno cambió (comentario nuevo): solo se pide ese.
+        let mut changed = items.clone();
+        changed.pulls[3].1.updated = 99;
+        watch_own_pulls(&fake, &db, &account, &changed);
+        assert_eq!(fake.take_fetched(), [4]);
+    }
+
+    #[test]
+    fn refetch_reasons() {
+        use freekraken_db::hosting_cache::Cached;
+        let pr = pull(1, "yo");
+        let watched = |status: CheckStatus, updated: i64| Watched {
+            detail: PullRequestDetail {
+                pr: PullRequest {
+                    updated,
+                    ..pull(1, "yo")
+                },
+                comments: Vec::new(),
+                checks: vec![CheckRun {
+                    name: "ci".into(),
+                    status,
+                    url: None,
+                }],
+                head_sha: None,
+            },
+            reviews: Vec::new(),
+        };
+        let cached = |value, fetched_at_ms| Cached {
+            value,
+            fetched_at_ms,
+        };
+        let now = 10 * RECHECK_MS;
+        assert_eq!(refetch_reason(None, &pr, now), Some(Refetch::New));
+        let fresh = cached(watched(CheckStatus::Success, 0), now);
+        assert_eq!(refetch_reason(Some(&fresh), &pr, now), None);
+        let moved = cached(watched(CheckStatus::Success, 5), now);
+        assert_eq!(
+            refetch_reason(Some(&moved), &pr, now),
+            Some(Refetch::Changed)
+        );
+        let running = cached(watched(CheckStatus::Pending, 0), now);
+        assert_eq!(
+            refetch_reason(Some(&running), &pr, now),
+            Some(Refetch::Pending)
+        );
+        let old = cached(watched(CheckStatus::Failure, 0), now - RECHECK_MS);
+        assert_eq!(refetch_reason(Some(&old), &pr, now), Some(Refetch::Stale));
+        assert!(Refetch::Changed < Refetch::Pending && Refetch::New < Refetch::Stale);
     }
 
     #[test]

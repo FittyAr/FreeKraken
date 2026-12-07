@@ -42,12 +42,14 @@ local_changes = "ask"
 summary_limit = 72
 auto_fast_forward = true
 confirm_force_push = true
+prune_gone_branches = false
 
 [hosting]
 refresh_minutes = 5
 notify_checks = false
 notify_reviews = false
 notify_comments = false
+keep_running = false
 
 [tools]
 

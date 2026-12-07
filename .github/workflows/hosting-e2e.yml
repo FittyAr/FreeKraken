@@ -1,0 +1,64 @@
+# Aceptación de las integraciones de hosting contra cuentas reales.
+#
+# Opcional: solo se ejecuta a mano (o cada semana) y cada proveedor solo si
+# tiene sus secretos. Sin secretos, sus tests no hacen nada. Qué cuenta y qué
+# token necesita cada uno: docs/HOSTING-E2E.md.
+name: Hosting e2e
+
+on:
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Escribir en los repos de prueba (issues y PRs)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  real-providers:
+    name: Proveedores reales
+    runs-on: ubuntu-24.04
+    # Los forks no tienen los secretos.
+    if: github.repository_owner == github.event.repository.owner.login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Tests contra los proveedores
+        run: cargo nextest run -p freekraken-hosting --locked --run-ignored only --no-capture real_
+        env:
+          FREEKRAKEN_E2E_WRITE: ${{ inputs.write && '1' || '0' }}
+          FREEKRAKEN_E2E_GITHUB_TOKEN: ${{ secrets.FREEKRAKEN_E2E_GITHUB_TOKEN }}
+          FREEKRAKEN_E2E_GITHUB_USER: ${{ vars.FREEKRAKEN_E2E_GITHUB_USER }}
+          FREEKRAKEN_E2E_GITHUB_REPO: ${{ vars.FREEKRAKEN_E2E_GITHUB_REPO }}
+          FREEKRAKEN_E2E_GITHUB_PR_BRANCH: ${{ vars.FREEKRAKEN_E2E_GITHUB_PR_BRANCH }}
+          FREEKRAKEN_E2E_GITLAB_TOKEN: ${{ secrets.FREEKRAKEN_E2E_GITLAB_TOKEN }}
+          FREEKRAKEN_E2E_GITLAB_USER: ${{ vars.FREEKRAKEN_E2E_GITLAB_USER }}
+          FREEKRAKEN_E2E_GITLAB_REPO: ${{ vars.FREEKRAKEN_E2E_GITLAB_REPO }}
+          FREEKRAKEN_E2E_GITLAB_PR_BRANCH: ${{ vars.FREEKRAKEN_E2E_GITLAB_PR_BRANCH }}
+          FREEKRAKEN_E2E_BITBUCKET_TOKEN: ${{ secrets.FREEKRAKEN_E2E_BITBUCKET_TOKEN }}
+          FREEKRAKEN_E2E_BITBUCKET_USER: ${{ vars.FREEKRAKEN_E2E_BITBUCKET_USER }}
+          FREEKRAKEN_E2E_BITBUCKET_REPO: ${{ vars.FREEKRAKEN_E2E_BITBUCKET_REPO }}
+          FREEKRAKEN_E2E_BITBUCKET_PR_BRANCH: ${{ vars.FREEKRAKEN_E2E_BITBUCKET_PR_BRANCH }}
+          FREEKRAKEN_E2E_AZURE_TOKEN: ${{ secrets.FREEKRAKEN_E2E_AZURE_TOKEN }}
+          FREEKRAKEN_E2E_AZURE_USER: ${{ vars.FREEKRAKEN_E2E_AZURE_USER }}
+          FREEKRAKEN_E2E_AZURE_REPO: ${{ vars.FREEKRAKEN_E2E_AZURE_REPO }}
+          FREEKRAKEN_E2E_AZURE_PR_BRANCH: ${{ vars.FREEKRAKEN_E2E_AZURE_PR_BRANCH }}
+          FREEKRAKEN_E2E_GITEA_TOKEN: ${{ secrets.FREEKRAKEN_E2E_GITEA_TOKEN }}
+          FREEKRAKEN_E2E_GITEA_USER: ${{ vars.FREEKRAKEN_E2E_GITEA_USER }}
+          FREEKRAKEN_E2E_GITEA_REPO: ${{ vars.FREEKRAKEN_E2E_GITEA_REPO }}
+          FREEKRAKEN_E2E_GITEA_HOST: ${{ vars.FREEKRAKEN_E2E_GITEA_HOST }}
+          FREEKRAKEN_E2E_GITEA_PR_BRANCH: ${{ vars.FREEKRAKEN_E2E_GITEA_PR_BRANCH }}

@@ -193,6 +193,8 @@ impl Workspace {
             placeholder_locale: freekraken_i18n::locale(),
             _subscriptions: subscriptions,
         };
+        Self::intercept_window_close(window, cx);
+        this.init_launchpad(window, cx);
         this.reload_repos(cx);
         this.load_accounts();
         if this.services.watch_files {
@@ -578,66 +580,79 @@ impl Workspace {
                 )
                 .context_menu(tab_menu(view.clone(), ix, tab_path.clone(), group_size))
         });
-        TitleBar::new().child(
-            h_flex()
-                .id("title-bar-content")
-                .w_full()
-                .pr_2()
-                .gap_2()
-                .justify_between()
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .min_w_0()
-                        .child(Icon::new(IconName::FolderGit2).text_color(cx.theme().primary))
-                        .child(div().text_sm().pr_2().child(t("app.name")))
-                        .child(
-                            Button::new("tab-launchpad")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Inbox))
-                                .label(t("tabs.launchpad"))
-                                .disabled(true)
-                                .tooltip(t("toolbar.coming_soon")),
-                        )
-                        .children(tabs)
-                        .when(self.home.open && !self.tabs.is_empty(), |this| {
-                            this.child(
-                                h_flex()
-                                    .id("home-tab")
-                                    .h(px(28.))
-                                    .px_3()
-                                    .gap_1()
-                                    .rounded_t(px(6.))
-                                    .text_sm()
-                                    .bg(cx.theme().background)
-                                    .text_color(cx.theme().foreground)
-                                    .child(Icon::new(IconName::House).xsmall())
-                                    .child(t("tabs.home")),
+        let workspace = cx.weak_entity();
+        TitleBar::new()
+            // Linux: el botón de cerrar lo dibuja la app.
+            .on_close_window(move |_, window, cx| {
+                if workspace
+                    .update(cx, |this, cx| this.close_window(window, cx))
+                    .is_err()
+                {
+                    window.remove_window();
+                }
+            })
+            .child(
+                h_flex()
+                    .id("title-bar-content")
+                    .w_full()
+                    .pr_2()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .min_w_0()
+                            .child(Icon::new(IconName::FolderGit2).text_color(cx.theme().primary))
+                            .child(div().text_sm().pr_2().child(t("app.name")))
+                            .child(
+                                Button::new("tab-launchpad")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Inbox))
+                                    .label(t("tabs.launchpad"))
+                                    .selected(self.hosting.launchpad.open)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_launchpad(cx);
+                                    })),
                             )
-                        })
-                        .child(
-                            Button::new("tab-new")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Plus))
-                                .hint(t("tabs.new_tab"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.show_home(window, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    Button::new("toggle-theme")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(theme_icon))
-                        .hint(t("toolbar.toggle_theme"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_theme(&ToggleTheme, window, cx);
-                        })),
-                ),
-        )
+                            .children(tabs)
+                            .when(self.home.open && !self.tabs.is_empty(), |this| {
+                                this.child(
+                                    h_flex()
+                                        .id("home-tab")
+                                        .h(px(28.))
+                                        .px_3()
+                                        .gap_1()
+                                        .rounded_t(px(6.))
+                                        .text_sm()
+                                        .bg(cx.theme().background)
+                                        .text_color(cx.theme().foreground)
+                                        .child(Icon::new(IconName::House).xsmall())
+                                        .child(t("tabs.home")),
+                                )
+                            })
+                            .child(
+                                Button::new("tab-new")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Plus))
+                                    .hint(t("tabs.new_tab"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_home(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Button::new("toggle-theme")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(theme_icon))
+                            .hint(t("toolbar.toggle_theme"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_toggle_theme(&ToggleTheme, window, cx);
+                            })),
+                    ),
+            )
     }
 
     #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
@@ -774,6 +789,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
             .children(self.render_prediction(cx))
+            .children(self.render_branch_pull(cx))
             .child(div().flex_1())
             .child(
                 Button::new("launchpad")
