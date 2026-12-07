@@ -272,7 +272,7 @@ impl RepoReader for GixRepo {
         let repo = self.local();
         let tips = self.log_tips(query)?;
         match query.limit {
-            Some(limit) if topo::needs_full_walk(&repo, &tips) => {
+            Some(limit) if topo::prefers_date_window(&repo, &tips) => {
                 match topo::date_window(&repo, &tips, limit, cancel)? {
                     Some(ids) => Ok((commit_infos(&repo, &ids, cancel)?, false)),
                     // El historial cabe entero: el orden exacto cuesta lo mismo.
@@ -381,6 +381,10 @@ impl RepoReader for GixRepo {
 
     fn has_commit_graph(&self) -> bool {
         topo::commit_graph(&self.local()).is_some()
+    }
+
+    fn tree_paths(&self, commit: Oid) -> Result<Vec<PathBuf>> {
+        search::tree_paths(&self.local(), commit)
     }
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary> {

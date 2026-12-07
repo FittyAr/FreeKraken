@@ -314,11 +314,19 @@ pub(crate) fn commit_graph(repo: &gix::Repository) -> Option<Graph> {
     repo.commit_graph_if_enabled().ok().flatten()
 }
 
-/// ¿Ordenar desde `tips` obliga a leer todo el historial? Pasa si no hay
-/// commit-graph (o no trae generaciones) y en él no está ninguno de los tips.
-pub(crate) fn needs_full_walk(repo: &gix::Repository, tips: &[ObjectId]) -> bool {
+/// Historial a partir del cual la primera página es aproximada aunque haya
+/// commit-graph: con cientos de refs (tags antiguos) el orden exacto tarda
+/// más de un segundo incluso en git (2 s para 50 filas de linux.git).
+pub(crate) const LARGE_HISTORY: u32 = 200_000;
+
+/// ¿Conviene una primera página por fecha y el orden exacto en segundo
+/// plano? Sí si ordenar obliga a leer todo el historial (no hay commit-graph
+/// con generaciones, o no trae ninguno de los tips) o si es muy grande.
+pub(crate) fn prefers_date_window(repo: &gix::Repository, tips: &[ObjectId]) -> bool {
     match commit_graph(repo).filter(Graph::generation_numbers_available) {
-        Some(graph) => !tips.iter().any(|t| graph.lookup(t).is_some()),
+        Some(graph) => {
+            graph.num_commits() > LARGE_HISTORY || !tips.iter().any(|t| graph.lookup(t).is_some())
+        }
         None => true,
     }
 }
