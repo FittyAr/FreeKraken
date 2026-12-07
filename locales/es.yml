@@ -834,6 +834,11 @@ prefs:
     full_file: "Archivo completo"
     wrap: "Ajustar líneas largas"
     context: "Líneas de contexto"
+    ignore_whitespace: "Ocultar cambios de espacios"
+    image_mode: "Comparar imágenes"
+    image_side_by_side: "Lado a lado"
+    image_swipe: "Deslizar"
+    image_onion_skin: "Piel de cebolla"
   git:
     title: "Git"
     pull: "Al hacer pull"

@@ -834,6 +834,11 @@ prefs:
     full_file: "Full file"
     wrap: "Wrap long lines"
     context: "Context lines"
+    ignore_whitespace: "Hide whitespace changes"
+    image_mode: "Compare images"
+    image_side_by_side: "Side by side"
+    image_swipe: "Swipe"
+    image_onion_skin: "Onion skin"
   git:
     title: "Git"
     pull: "When pulling"

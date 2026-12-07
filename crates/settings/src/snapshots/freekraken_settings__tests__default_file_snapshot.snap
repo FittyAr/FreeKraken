@@ -27,6 +27,8 @@ layout = "unified"
 full_file = false
 wrap = false
 context_lines = 3
+ignore_whitespace = false
+image_mode = "side_by_side"
 
 [git]
 pull = "fast_forward_or_merge"

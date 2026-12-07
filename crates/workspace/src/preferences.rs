@@ -412,6 +412,29 @@ impl Workspace {
                         f.switch(|s| s.diff.wrap, |s, v| s.diff.wrap = v),
                     ))
                     .item(item(
+                        "prefs.diff.ignore_whitespace",
+                        f.switch(
+                            |s| s.diff.ignore_whitespace,
+                            |s, v| s.diff.ignore_whitespace = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.diff.image_mode",
+                        f.choice(
+                            options(&[
+                                ("side_by_side", "prefs.diff.image_side_by_side"),
+                                ("swipe", "prefs.diff.image_swipe"),
+                                ("onion_skin", "prefs.diff.image_onion_skin"),
+                            ]),
+                            |s| variant_key(&s.diff.image_mode),
+                            |s, v| {
+                                if let Some(m) = variant_from(v) {
+                                    s.diff.image_mode = m;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
                         "prefs.diff.context",
                         f.number(
                             (0.0, 50.0, 1.0),
