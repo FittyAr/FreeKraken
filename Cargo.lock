@@ -2619,6 +2619,7 @@ dependencies = [
 name = "freekraken-git"
 version = "1.2.0"
 dependencies = [
+ "imara-diff",
  "pretty_assertions",
  "tempfile",
  "thiserror 2.0.21",
