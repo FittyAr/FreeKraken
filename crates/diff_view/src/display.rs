@@ -75,6 +75,21 @@ pub(crate) fn minimap_lines(diff: &FileDiff) -> Vec<MinimapLine> {
         .collect()
 }
 
+/// Límite suave (DIFF-10): por encima de estas líneas el diff no se pinta
+/// hasta que el usuario lo pide. El límite duro está en la lectura (8 MB por
+/// lado, `too_large`).
+pub(crate) const SOFT_LIMIT_LINES: usize = 20_000;
+
+/// Líneas que pintaría el diff.
+pub(crate) fn line_count(diff: &FileDiff) -> usize {
+    diff.hunks.iter().map(|h| h.lines.len()).sum()
+}
+
+/// ¿Supera el límite suave?
+pub(crate) fn exceeds_soft_limit(diff: &FileDiff) -> bool {
+    line_count(diff) > SOFT_LIMIT_LINES
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +164,20 @@ mod tests {
                 (DiffLineKind::Added, 2, false),
             ]
         );
+    }
+
+    #[test]
+    fn soft_limit_counts_every_line() {
+        let mut big = diff();
+        assert_eq!(line_count(&big), 3);
+        assert!(!exceeds_soft_limit(&big));
+        let lines = big.hunks[0].lines.clone();
+        while line_count(&big) <= SOFT_LIMIT_LINES {
+            big.hunks.push(Hunk {
+                lines: lines.clone(),
+                ..big.hunks[0].clone()
+            });
+        }
+        assert!(exceeds_soft_limit(&big));
     }
 }

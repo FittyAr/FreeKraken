@@ -581,3 +581,32 @@ fn images_switch_between_comparison_modes(cx: &mut TestAppContext) {
     });
     assert!((view.read_with(cx, DiffView::image_ratio) - 0.25).abs() < f32::EPSILON);
 }
+
+#[gpui::test]
+fn huge_diffs_wait_for_show_anyway(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("otro.txt", "1\n", "Base");
+    let lines: String = (0..crate::display::SOFT_LIMIT_LINES + 10)
+        .map(|n| format!("línea {n}\n"))
+        .collect();
+    let head = repo.commit("enorme.txt", &lines, "Enorme");
+    let (view, cx) = view(cx, &repo);
+    view.update_in(cx, |v, window, cx| {
+        v.open(target(&head, "enorme.txt", &[]), window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert!(v.held.is_some());
+        assert!(v.state().read(cx).files().is_empty());
+    });
+
+    view.update(cx, DiffView::show_held);
+    view.read_with(cx, |v, cx| {
+        assert!(v.held.is_none());
+        assert_eq!(v.state().read(cx).files().len(), 1);
+    });
+    // Recargar el mismo archivo no lo vuelve a esconder.
+    view.update_in(cx, DiffView::reload);
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert!(v.held.is_none()));
+}

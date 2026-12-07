@@ -212,6 +212,11 @@ pub struct DiffView {
     open_task: Option<Task<()>>,
     /// Cálculo de la imagen del modo diferencia.
     difference_task: Option<Task<()>>,
+    /// Diff que supera el límite suave: se guarda sin pintar hasta que el
+    /// usuario pide verlo (DIFF-10).
+    held: Option<Vec<DiffFile>>,
+    /// Archivo cuyo diff enorme el usuario pidió ver igualmente.
+    forced_large: Option<std::path::PathBuf>,
     /// El diff se vuelve a medir tras pintarse (el ancho de las columnas en
     /// «Dividido»); hay que redibujar cuando lo pide.
     _state_changed: gpui::Subscription,
@@ -274,6 +279,8 @@ impl DiffView {
             open_error: None,
             open_task: None,
             difference_task: None,
+            held: None,
+            forced_large: None,
             _state_changed: state_changed,
             _slider_changed: slider_changed,
         }
@@ -397,6 +404,7 @@ impl DiffView {
             return;
         }
         self.open_error = None;
+        self.held = None;
         self.content = match result {
             Ok(loaded) if loaded.is_binary() => {
                 self.whitespace_hidden = false;
@@ -416,8 +424,7 @@ impl DiffView {
                 }
                 self.whitespace_hidden = loaded.whitespace_hidden;
                 let reloading = matches!(self.content, Content::Text(_));
-                self.state
-                    .update(cx, |state, cx| state.set_files(loaded.files, cx));
+                self.show_files(&loaded.diff, loaded.files, cx);
                 if self.autofocus && !reloading {
                     let focus = self.state.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
@@ -431,6 +438,35 @@ impl DiffView {
         };
         self.difference_task = None;
         self.ensure_difference(cx);
+        self.refresh_search(cx);
+        cx.notify();
+    }
+
+    /// Pasa el diff al componente, salvo que supere el límite suave y el
+    /// usuario no haya pedido verlo: entonces se guarda.
+    fn show_files(&mut self, diff: &FileDiff, files: Vec<DiffFile>, cx: &mut Context<Self>) {
+        let hold = display::exceeds_soft_limit(diff)
+            && self.forced_large.as_deref() != Some(diff.path.as_path());
+        let (visible, kept) = if hold {
+            (Vec::new(), Some(files))
+        } else {
+            (files, None)
+        };
+        self.held = kept;
+        self.state
+            .update(cx, |state, cx| state.set_files(visible, cx));
+    }
+
+    /// «Mostrar de todos modos» en un diff enorme.
+    fn show_held(&mut self, cx: &mut Context<Self>) {
+        let Some(files) = self.held.take() else {
+            return;
+        };
+        if let Content::Text(diff) = &self.content {
+            self.forced_large = Some(diff.path.clone());
+        }
+        self.state
+            .update(cx, |state, cx| state.set_files(files, cx));
         self.refresh_search(cx);
         cx.notify();
     }
@@ -478,6 +514,7 @@ impl DiffView {
             self.load_task = None;
             self.search = None;
             self.open_error = None;
+            self.held = None;
             self.content = Content::Loading;
             self.state
                 .update(cx, |state, cx| state.set_files(Vec::new(), cx));
@@ -539,8 +576,7 @@ impl DiffView {
         match result {
             Ok(loaded) if !loaded.is_binary() => {
                 self.whitespace_hidden = loaded.whitespace_hidden;
-                self.state
-                    .update(cx, |state, cx| state.set_files(loaded.files, cx));
+                self.show_files(&loaded.diff, loaded.files, cx);
                 self.content = Content::Text(Arc::new(loaded.diff));
             }
             Ok(_) => {}
@@ -1467,6 +1503,25 @@ impl DiffView {
                 if self.whitespace_hidden && !diff.has_changes() && !diff.hunks.is_empty() =>
             {
                 message(t("diff.whitespace_only"), cx)
+            }
+            Content::Text(file_diff) if self.held.is_some() => {
+                let lines = display::line_count(file_diff).to_string();
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t_with("diff.large", &[("lines", &lines)]))
+                    .child(
+                        Button::new("diff-show-large")
+                            .small()
+                            .outline()
+                            .label(t("diff.show_anyway"))
+                            .on_click(cx.listener(|this, _, _, cx| this.show_held(cx))),
+                    )
+                    .into_any_element()
             }
             Content::Text(file_diff) => {
                 let minimap = self
