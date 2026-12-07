@@ -1,17 +1,24 @@
 //! Conexiones seguras (AUTH-02 y AUTH-05): CA propia global o por repo,
-//! servidores cuyo certificado se acepta sin verificar (durante la sesión o
-//! para siempre) y credenciales guardadas en el llavero.
+//! servidores cuyo certificado concreto se acepta (durante la sesión o para
+//! siempre) y credenciales guardadas en el llavero.
 //!
-//! Todo se guarda en la configuración de git (`http.sslCAInfo` y
-//! `http.<servidor>.sslVerify`), así que vale también para `git` en la
-//! terminal; la confianza de la sesión se pasa a cada comando con `-c`.
+//! Aceptar un certificado no desactiva sin más la verificación: la app lee
+//! el certificado del servidor, muestra su huella y, si el usuario lo
+//! acepta, fija su clave pública. Git deja de verificar la cadena de ese
+//! servidor pero corta la conexión si el certificado cambia.
+//!
+//! Todo se guarda en la configuración de git (`http.sslCAInfo`,
+//! `http.<servidor>.sslVerify` y `http.<servidor>.pinnedPubkey`), así que
+//! vale también para `git` en la terminal; la confianza de la sesión se
+//! pasa a cada comando con `-c`.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use freekraken_git_cli::{ConfigScope, GitCli, verify_key};
+use freekraken_askpass::ServerCertificate;
+use freekraken_git_cli::{ConfigScope, GitCli, pin_key, pinned_session_config, verify_key};
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{Operation, Repository};
+use freekraken_repo_state::Repository;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::setting::{SettingField, SettingGroup, SettingItem};
 use gpui::component::{
@@ -37,6 +44,8 @@ pub(crate) struct ConnectionInfo {
     pub repo_ca: Option<String>,
     /// Servidores sin verificación permanente.
     pub unverified: Vec<String>,
+    /// De ellos, los que tienen el certificado fijado.
+    pub pinned: Vec<String>,
     pub saved_credentials: usize,
 }
 
@@ -56,11 +65,18 @@ impl Workspace {
         let repo_ca = self
             .active_tab()
             .map(|tab| tab.repo.read(cx).git().ssl_ca_info(ConfigScope::Repo));
+        let unverified = base.unverified_servers();
+        let pinned = unverified
+            .iter()
+            .filter(|s| base.pinned_certificate(s).is_some())
+            .cloned()
+            .collect();
         self.credentials.connection = ConnectionInfo {
             global_ca: base.ssl_ca_info(ConfigScope::Global),
             repo_open: repo_ca.is_some(),
             repo_ca: repo_ca.flatten(),
-            unverified: base.unverified_servers(),
+            unverified,
+            pinned,
             saved_credentials: self.services.git_credentials.count(),
         };
     }
@@ -88,26 +104,49 @@ impl Workspace {
         result
     }
 
-    /// Acepta el certificado de `server` sin verificarlo: durante la sesión
-    /// (cada `git` lleva `-c http.<server>.sslVerify=false`) o para siempre
-    /// (en la configuración global de git).
+    /// Acepta el certificado concreto de `server`, con la clave pública
+    /// `pin`: durante la sesión (cada `git` lleva `-c` con la clave fijada y
+    /// sin verificar la cadena) o para siempre (en la configuración global
+    /// de git). Si ya estaba aceptado con otra clave, la reemplaza.
     pub fn trust_server(
         &mut self,
         server: &str,
+        pin: &str,
         persistent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if persistent {
             self.base_git_cli()
-                .set_server_verification(server, false)
+                .pin_server_certificate(server, pin)
                 .map_err(|err| err.to_string())?;
-        } else if !self.credentials.trusted_servers.iter().any(|s| s == server) {
-            self.credentials.trusted_servers.push(server.to_owned());
-            for tab in &self.tabs {
-                tab.repo.update(cx, |repo, _| {
-                    repo.configure_git(|git| git.with_config(verify_key(server), "false"));
+        } else {
+            self.credentials
+                .trusted_servers
+                .retain(|(s, _)| s != server);
+            self.credentials
+                .trusted_servers
+                .push((server.to_owned(), pin.to_owned()));
+        }
+        // La sesión también se actualiza al aceptar para siempre: si había
+        // otra clave fijada en la sesión, dejaría de servir.
+        if persistent {
+            self.credentials
+                .trusted_servers
+                .retain(|(s, _)| s != server);
+        }
+        for tab in &self.tabs {
+            tab.repo.update(cx, |repo, _| {
+                repo.configure_git(|git| {
+                    let git = git
+                        .without_config(&verify_key(server))
+                        .without_config(&pin_key(server));
+                    if persistent {
+                        git
+                    } else {
+                        apply_pin(git, server, pin)
+                    }
                 });
-            }
+            });
         }
         tracing::warn!(
             target: freekraken_telemetry::ACTIVITY_TARGET,
@@ -126,18 +165,16 @@ impl Workspace {
         server: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if let Some(ix) = self
-            .credentials
+        self.credentials
             .trusted_servers
-            .iter()
-            .position(|s| s == server)
-        {
-            self.credentials.trusted_servers.remove(ix);
-            for tab in &self.tabs {
-                tab.repo.update(cx, |repo, _| {
-                    repo.configure_git(|git| git.with_config(verify_key(server), "true"));
+            .retain(|(s, _)| s != server);
+        for tab in &self.tabs {
+            tab.repo.update(cx, |repo, _| {
+                repo.configure_git(|git| {
+                    git.without_config(&verify_key(server))
+                        .without_config(&pin_key(server))
                 });
-            }
+            });
         }
         // Solo se toca la configuración global si el servidor está en ella.
         let base = self.base_git_cli();
@@ -154,14 +191,24 @@ impl Workspace {
 
     /// Servidores aceptados solo durante esta sesión.
     pub fn session_trusted_servers(&self) -> Vec<String> {
-        self.credentials.trusted_servers.clone()
+        self.credentials
+            .trusted_servers
+            .iter()
+            .map(|(server, _)| server.clone())
+            .collect()
     }
 
     /// Aplica la confianza de la sesión a un repo recién abierto.
     pub(crate) fn apply_session_trust(&self, repo: &mut Repository) {
-        for server in &self.credentials.trusted_servers {
-            repo.configure_git(|git| git.with_config(verify_key(server), "false"));
-        }
+        repo.configure_git(|git| self.with_session_trust(git));
+    }
+
+    /// `git` con los certificados aceptados en la sesión.
+    pub(crate) fn with_session_trust(&self, git: GitCli) -> GitCli {
+        self.credentials
+            .trusted_servers
+            .iter()
+            .fold(git, |git, (server, pin)| apply_pin(git, server, pin))
     }
 
     /// Olvida todas las credenciales que la app guardó en el llavero.
@@ -176,30 +223,59 @@ impl Workspace {
         result
     }
 
-    /// Tras un fallo por un certificado no verificado: explica el riesgo y
-    /// ofrece aceptarlo durante la sesión o para siempre, y repetir `op`.
-    #[allow(
-        clippy::unused_self,
-        reason = "método de la vista por coherencia con el resto"
-    )]
+    /// Tras un fallo por un certificado no verificado (o que cambió
+    /// respecto al fijado): lee el certificado del servidor en segundo
+    /// plano, muestra su huella y el riesgo, ofrece aceptar ese certificado
+    /// durante la sesión o para siempre y, después, `retry`.
+    #[allow(clippy::unused_self, reason = "se llama como acción del Workspace")]
     pub(crate) fn offer_certificate_trust(
         &mut self,
-        repo: Entity<Repository>,
         server: String,
-        op: Operation,
         error: String,
+        retry: Retry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
+        let probe = server.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { freekraken_askpass::fetch_certificate(&probe) });
+        cx.spawn_in(window, async move |this, cx| {
+            let certificate = task.await.map_err(|err| err.to_string());
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_certificate_dialog(server, error, certificate, retry, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Diálogo del certificado leído (o del error al leerlo).
+    #[allow(
+        clippy::unused_self,
+        clippy::too_many_lines,
+        reason = "diálogo declarativo; se llama como acción del Workspace"
+    )]
+    fn show_certificate_dialog(
+        &mut self,
+        server: String,
+        error: String,
+        certificate: Result<ServerCertificate, String>,
+        retry: Retry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.entity().downgrade();
+        let changed = freekraken_git_cli::pinned_key_mismatch(&error);
+        let pin = certificate.as_ref().ok().map(|c| c.pin.clone());
         let trust = Rc::new(move |persistent: bool, window: &mut Window, cx: &mut App| {
-            let (server, op, repo) = (server.clone(), op.clone(), repo.clone());
+            let Some(pin) = pin.clone() else { return };
+            let (server, retry) = (server.clone(), retry.clone());
             let _ = this.update(cx, |this, cx| {
-                match this.trust_server(&server, persistent, cx) {
-                    Ok(()) => repo.update(cx, |repo, cx| repo.run(op, cx)),
+                match this.trust_server(&server, &pin, persistent, cx) {
+                    Ok(()) => retry(this, window, cx),
                     Err(err) => crate::view::notify_error(window, err, cx),
                 }
             });
@@ -208,20 +284,60 @@ impl Workspace {
         let host = error_host(&error);
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
+            let mono = cx.theme().mono_font_family.clone();
             let (session, always) = (trust.clone(), trust.clone());
+            let title = if changed {
+                "connection.changed_title"
+            } else {
+                "connection.untrusted_title"
+            };
+            let details = match &certificate {
+                Ok(cert) => v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t("connection.fingerprint")),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "cert-fingerprint".into())
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .child(cert.fingerprint.clone()),
+                    )
+                    .when(!cert.names.is_empty(), |this| {
+                        this.child(div().text_xs().text_color(muted).child(t_with(
+                            "connection.names",
+                            &[("names", &cert.names.join(", "))],
+                        )))
+                    }),
+                Err(err) => v_flex().child(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(t_with("connection.read_failed", &[("error", err)])),
+                ),
+            };
+            let can_trust = certificate.is_ok();
             dialog
-                .title(t_with("connection.untrusted_title", &[("server", &host)]))
-                .w(gpui::px(520.))
+                .title(t_with(title, &[("server", &host)]))
+                .w(gpui::px(560.))
                 .child(
                     v_flex()
                         .gap_2()
                         .text_sm()
-                        .child(t("connection.untrusted_body"))
+                        .child(t(if changed {
+                            "connection.changed_body"
+                        } else {
+                            "connection.untrusted_body"
+                        }))
                         .child(
                             div()
                                 .text_color(cx.theme().warning)
                                 .child(t("connection.untrusted_warning")),
                         )
+                        .child(details)
                         .child(t("connection.untrusted_ca_hint"))
                         .child(div().text_xs().text_color(muted).child(error.clone())),
                 )
@@ -235,21 +351,23 @@ impl Workspace {
                                 .label(t("wip.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(
-                            div().debug_selector(|| "cert-trust-session".into()).child(
-                                Button::new("cert-trust-session")
-                                    .label(t("connection.trust_session"))
-                                    .on_click(move |_, window, cx| session(false, window, cx)),
-                            ),
-                        )
-                        .child(
-                            div().debug_selector(|| "cert-trust-always".into()).child(
-                                Button::new("cert-trust-always")
-                                    .danger()
-                                    .label(t("connection.trust_always"))
-                                    .on_click(move |_, window, cx| always(true, window, cx)),
-                            ),
-                        ),
+                        .when(can_trust, |this| {
+                            this.child(
+                                div().debug_selector(|| "cert-trust-session".into()).child(
+                                    Button::new("cert-trust-session")
+                                        .label(t("connection.trust_session"))
+                                        .on_click(move |_, window, cx| session(false, window, cx)),
+                                ),
+                            )
+                            .child(
+                                div().debug_selector(|| "cert-trust-always".into()).child(
+                                    Button::new("cert-trust-always")
+                                        .danger()
+                                        .label(t("connection.trust_always"))
+                                        .on_click(move |_, window, cx| always(true, window, cx)),
+                                ),
+                            )
+                        }),
                 )
         });
     }
@@ -310,6 +428,17 @@ impl Workspace {
                     .description(t("connection.saved_hint")),
             )
     }
+}
+
+/// Qué hacer cuando el usuario acepta el certificado: repetir la
+/// operación o el clonado que falló.
+pub(crate) type Retry = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// `git` con el certificado de `server` aceptado por su clave `pin`.
+fn apply_pin(git: GitCli, server: &str, pin: &str) -> GitCli {
+    pinned_session_config(server, pin)
+        .into_iter()
+        .fold(git, |git, (key, value)| git.with_config(key, value))
 }
 
 /// Servidor del mensaje de error, para el título (`git.casa.test:8443`).
@@ -384,18 +513,18 @@ fn unverified_field(ws: &Entity<Workspace>) -> SettingField<SharedString> {
     let ws = ws.clone();
     SettingField::render(move |_, _, cx| {
         let workspace = ws.read(cx);
-        let mut servers: Vec<(String, bool)> = workspace
-            .credentials
-            .connection
+        let connection = &workspace.credentials.connection;
+        let mut servers: Vec<(String, bool)> = connection
             .unverified
             .iter()
             .map(|s| (s.clone(), true))
             .collect();
-        for server in &workspace.credentials.trusted_servers {
+        for (server, _) in &workspace.credentials.trusted_servers {
             if !servers.iter().any(|(s, _)| s == server) {
                 servers.push((server.clone(), false));
             }
         }
+        let pinned = connection.pinned.clone();
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_1()
@@ -413,10 +542,12 @@ fn unverified_field(ws: &Entity<Workspace>) -> SettingField<SharedString> {
                     .enumerate()
                     .map(|(ix, (server, persistent))| {
                         let ws = ws.clone();
-                        let label = if persistent {
-                            server.clone()
-                        } else {
+                        let label = if !persistent {
                             t_with("connection.session_only", &[("server", &server)])
+                        } else if pinned.contains(&server) {
+                            t_with("connection.pinned", &[("server", &server)])
+                        } else {
+                            t_with("connection.unpinned", &[("server", &server)])
                         };
                         h_flex().gap_2().child(div().text_xs().child(label)).child(
                             Button::new(("verify-again", ix))

@@ -389,6 +389,17 @@ impl Workspace {
                     this.open_issue_form(None, None, window, cx);
                 }))
         });
+        let add_remote = (id == "remote").then(|| {
+            Button::new("remote-add")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus))
+                .hint(t("sync.remote_add"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.prompt_add_remote(window, cx);
+                }))
+        });
         let header = h_flex()
             .group(group)
             .id(SharedString::from(key.clone()))
@@ -411,6 +422,7 @@ impl Workspace {
             .child(div().flex_1().child(t(label_key).to_uppercase()))
             .children(buttons)
             .children(add_issue)
+            .children(add_remote)
             .child(count.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_collapsed(key.clone(), cx)))
             .into_any_element();
@@ -721,7 +733,7 @@ impl Workspace {
             }
             let key = format!("remote:{}", remote.name);
             let open = !filter.is_empty() || !self.collapsed.contains(&key);
-            rows.push(self.folder_row(
+            let folder = self.folder_row(
                 0,
                 key,
                 remote.name.clone(),
@@ -729,7 +741,18 @@ impl Workspace {
                 own.len(),
                 Some(RefKey::WholeRemote(remote.name.clone())),
                 cx,
-            ));
+            );
+            let menu = RefMenu::RemoteRepo {
+                name: remote.name.clone(),
+                url: remote.url.clone(),
+            };
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("remote-menu-{}", remote.name)))
+                    .child(folder)
+                    .context_menu(ref_menu(cx.entity(), menu))
+                    .into_any_element(),
+            );
             if !open {
                 continue;
             }

@@ -95,6 +95,31 @@ impl Workspace {
         let sha = info.oid.to_string();
         let same_committer =
             info.author.name == info.committer.name && info.author.email == info.committer.email;
+        // Avatares de los co-autores, como en la caja de commit.
+        let co_author_rows: Vec<AnyElement> = match self.active_tab() {
+            Some(tab) => {
+                let source = tab.commit.co_authors.avatars.clone();
+                let provider = self
+                    .hosting
+                    .repos
+                    .get(&tab.repo.entity_id())
+                    .map_or_else(Vec::new, |h| h.people.clone());
+                detail
+                    .co_authors
+                    .iter()
+                    .map(|(name, email)| {
+                        let person = freekraken_git::Person::new(name.clone(), email.clone());
+                        h_flex()
+                            .gap_1p5()
+                            .text_xs()
+                            .child(source.render_with(&person, &provider, gpui::px(16.), cx))
+                            .child(format!("{name} <{email}>"))
+                            .into_any_element()
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
 
         v_flex()
             .p_3()
@@ -166,9 +191,7 @@ impl Workspace {
                     v_flex()
                         .gap_1()
                         .child(label(&t("right.co_authors"), cx))
-                        .children(detail.co_authors.iter().map(|(name, email)| {
-                            div().text_xs().child(format!("{name} <{email}>"))
-                        })),
+                        .children(co_author_rows),
                 )
             })
             .child(div().text_xs().text_color(theme.muted_foreground).child(t(

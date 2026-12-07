@@ -234,17 +234,31 @@ fn an_unverified_certificate_can_be_accepted_for_the_session(cx: &mut TestAppCon
     let err = active.read_with(h.cx, |r, _| r.last_outcome().unwrap().result.clone());
     assert!(err.is_err());
 
+    // El aviso muestra la huella del certificado que presenta el servidor.
+    assert!(h.cx.debug_bounds("cert-fingerprint").is_some());
     let accept = h.cx.debug_bounds("cert-trust-session").unwrap();
     h.cx.simulate_click(accept.center(), gpui::Modifiers::none());
     h.cx.run_until_parked();
     let server_url = server.url().trim_end_matches("repo.git").to_owned();
+    // Se acepta ese certificado concreto: sin verificar la cadena, pero con
+    // la clave pública fijada.
+    let pin = freekraken_askpass::fetch_certificate(&server_url)
+        .unwrap()
+        .pin;
+    let config = active.read_with(h.cx, |r, _| r.git().config_overrides().to_vec());
+    assert!(
+        config.contains(&(format!("http.{server_url}.pinnedPubkey"), pin)),
+        "{config:?}"
+    );
     assert_eq!(
         ws.read_with(h.cx, |w, _| w.session_trusted_servers()),
         std::slice::from_ref(&server_url)
     );
+    // Tras un fetch que sale bien va el avance rápido de las ramas que
+    // siguen a su upstream; solo ocurre si el fetch se repitió y funcionó.
     active.read_with(h.cx, |r, _| {
         let outcome = r.last_outcome().unwrap();
-        assert_eq!(outcome.kind, "fetch");
+        assert_eq!(outcome.kind, "fast_forward_tracking");
         assert!(outcome.result.is_ok(), "{:?}", outcome.result);
     });
 
@@ -255,6 +269,37 @@ fn an_unverified_certificate_can_be_accepted_for_the_session(cx: &mut TestAppCon
         ws.read_with(h.cx, |w, _| w.session_trusted_servers())
             .is_empty()
     );
+}
+
+/// Un clonado que falla por el certificado también ofrece aceptarlo; al
+/// hacerlo se repite y el repo se abre.
+#[gpui::test]
+fn cloning_offers_to_accept_the_certificate(cx: &mut TestAppContext) {
+    let Some(server) = freekraken_test_support::GitHttpServer::start_tls("ana", "s3creto") else {
+        eprintln!("sin git http-backend: test saltado");
+        return;
+    };
+    let repo = TestRepo::new();
+    repo.commit("README.md", "# demo\n", "Primer commit");
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    let tabs = ws.read_with(h.cx, |w, _| w.tab_count());
+    let dest = tempfile::tempdir().unwrap();
+    let options = freekraken_git_cli::CloneOptions {
+        url: server.url().replace("https://", "https://ana:s3creto@"),
+        dest: dest.path().join("clon"),
+        ..Default::default()
+    };
+    ws.update_in(h.cx, |w, window, cx| w.start_clone(options, window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), tabs);
+
+    assert!(h.cx.debug_bounds("cert-fingerprint").is_some());
+    let accept = h.cx.debug_bounds("cert-trust-session").unwrap();
+    h.cx.simulate_click(accept.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(dest.path().join("clon/.git").is_dir());
+    assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), tabs + 1);
 }
 
 /// La CA propia y los servidores aceptados para siempre se escriben en la
@@ -292,7 +337,7 @@ fn custom_ca_and_permanent_trust_go_to_the_git_config(cx: &mut TestAppContext) {
             )
             .is_err()
         );
-        w.trust_server("https://git.casa.test:8443/", true, cx)
+        w.trust_server("https://git.casa.test:8443/", "sha256//abc=", true, cx)
             .unwrap();
     });
     assert_eq!(
@@ -305,6 +350,7 @@ fn custom_ca_and_permanent_trust_go_to_the_git_config(cx: &mut TestAppContext) {
         global_text.contains("[http \"https://git.casa.test:8443/\"]"),
         "{global_text}"
     );
+    assert!(global_text.contains("sha256//abc="), "{global_text}");
 
     // La pantalla de preferencias se dibuja con todo eso.
     ws.update(h.cx, Workspace::toggle_preferences);
@@ -315,14 +361,152 @@ fn custom_ca_and_permanent_trust_go_to_the_git_config(cx: &mut TestAppContext) {
             .unwrap();
         w.set_custom_ca(ConfigScope::Repo, None, cx).unwrap();
     });
-    assert!(
-        !std::fs::read_to_string(&global)
-            .unwrap()
-            .contains("sslVerify")
-    );
+    let global_text = std::fs::read_to_string(&global).unwrap();
+    assert!(!global_text.contains("sslVerify"), "{global_text}");
+    assert!(!global_text.contains("pinnedPubkey"), "{global_text}");
     assert!(
         repo.git_output(&["config", "--local", "--get", "http.sslCAInfo"])
             .stdout
             .is_empty()
     );
+}
+
+/// Repo con un remoto desnudo y `main` publicada con upstream.
+fn repo_with_remote() -> (TestRepo, TestRepo) {
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+    (repo, remote)
+}
+
+/// Otro clon del remoto sube un commit a `main`.
+fn push_from_elsewhere(remote: &TestRepo) {
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join("otro");
+    let run = |args: &[&str], dir: &std::path::Path| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .envs(remote.isolated_env())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    run(
+        &["clone", "-q", remote.path().to_str().unwrap(), "otro"],
+        other.path(),
+    );
+    std::fs::write(path.join("b.txt"), "b\n").unwrap();
+    run(&["add", "b.txt"], &path);
+    run(&["commit", "-q", "-m", "De otra persona"], &path);
+    run(&["push", "-q", "origin", "main"], &path);
+}
+
+/// Un push rechazado porque el remoto tiene commits nuevos ofrece hacer
+/// pull y repetir el push; al aceptarlo, los dos commits llegan al remoto.
+#[gpui::test]
+fn a_rejected_push_offers_to_pull_and_retry(cx: &mut TestAppContext) {
+    let (repo, remote) = repo_with_remote();
+    push_from_elsewhere(&remote);
+    repo.commit("c.txt", "c\n", "Mío");
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    let push = freekraken_git_cli::PushOptions {
+        remote: "origin".into(),
+        branch: "main".into(),
+        ..Default::default()
+    };
+    ws.update(h.cx, |w, cx| {
+        w.run_operation(freekraken_repo_state::Operation::Push(push), cx);
+    });
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("push-rejected-force").is_some());
+    let pull = h.cx.debug_bounds("push-rejected-pull").unwrap();
+    h.cx.simulate_click(pull.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+
+    let log = remote.git(&["log", "--format=%s", "main"]);
+    assert!(log.contains("Mío"), "{log}");
+    assert!(log.contains("De otra persona"), "{log}");
+    assert!(repo.path().join("b.txt").exists());
+}
+
+/// El mensaje a medio escribir se guarda por rama: al cambiar de rama la
+/// caja queda limpia y al volver regresa.
+#[gpui::test]
+fn commit_drafts_are_kept_per_branch(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.git(&["branch", "tema"]);
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message("A medias", "Falta algo.", window, cx);
+    });
+    h.cx.run_until_parked();
+
+    ws.update(h.cx, |w, cx| w.checkout_branch("tema", cx));
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["branch", "--show-current"]), "tema");
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::commit_message),
+        Some(String::new())
+    );
+
+    ws.update(h.cx, |w, cx| w.checkout_branch("main", cx));
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, Workspace::commit_message),
+        Some("A medias\n\nFalta algo.".to_owned())
+    );
+}
+
+/// La caja cuenta los caracteres del resumen y avisa si pasa del límite de
+/// las preferencias.
+#[gpui::test]
+fn a_long_summary_shows_its_length(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.write("b.txt", "b\n");
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.update(h.cx, |r, cx| r.select(NodeId::Wip, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message("corto", "", window, cx);
+    });
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("wip-summary-length").is_some());
+    assert!(h.cx.debug_bounds("wip-summary-too-long").is_none());
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message(&"x".repeat(80), "", window, cx);
+    });
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("wip-summary-too-long").is_some());
+}
+
+/// Un `index.lock` que quedó de otro git: el aviso ofrece borrarlo y, al
+/// aceptarlo, la operación se repite y sale bien.
+#[gpui::test]
+fn a_leftover_lock_file_can_be_removed_and_retried(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.write("a.txt", "b\n");
+    let h = open_rooted(cx, &repo, |_| {});
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let ws = h.workspace.clone();
+    ws.update(h.cx, |w, cx| {
+        w.run_operation(freekraken_repo_state::Operation::StageAll, cx);
+    });
+    h.cx.run_until_parked();
+    let remove = h.cx.debug_bounds("lock-remove").unwrap();
+    h.cx.simulate_click(remove.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(!lock.exists());
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a.txt");
 }

@@ -198,12 +198,7 @@ impl Workspace {
     pub(crate) fn base_git_cli(&self) -> GitCli {
         let home = directories::UserDirs::new()
             .map_or_else(std::env::temp_dir, |d| d.home_dir().to_path_buf());
-        self.services
-            .git_env
-            .iter()
-            .fold(GitCli::new(home), |git, (key, value)| {
-                git.with_env(key.clone(), value.clone())
-            })
+        self.base_git(&home)
     }
 
     /// Crea (si hace falta) y abre el repo de práctica con el tutorial
