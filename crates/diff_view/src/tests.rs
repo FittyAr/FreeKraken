@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use freekraken_git::{FileStatus, Oid, RepoReader};
+use freekraken_git::{FileStatus, LfsPointer, LineSide, Oid, RepoReader, WipSide};
 use freekraken_git_gix::GixRepo;
-use freekraken_settings::{DiffLayout, DiffSettings};
+use freekraken_settings::{DiffLayout, DiffSettings, ImageDiffMode};
 use freekraken_test_support::TestRepo;
 use gpui::component::diff::{DiffFileStatus, DiffMode};
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -25,6 +25,15 @@ const PIXEL_PNG: &[u8] = &[
     0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0x0F, 0x00, 0x00,
     0x01, 0x01, 0x00, 0x05, 0x18, 0xD8, 0x4E, 0x2F, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
     0xAE, 0x42, 0x60, 0x82,
+];
+
+/// PNG de 2×1 píxeles (rojo y azul).
+const TWO_PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0xF4, 0x22, 0x7F,
+    0x8A, 0x00, 0x00, 0x00, 0x0E, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x42, 0xFF, 0x01, 0x0F, 0xF9, 0x03, 0xFD, 0x85, 0x11, 0x99, 0x76, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
 fn oid(hex: &str) -> Oid {
@@ -235,4 +244,327 @@ fn missing_files_report_an_error(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.error().is_some() && v.file_diff().is_none()));
+}
+
+/// Commit que cambia la sangría de dos líneas y el texto de otra.
+fn whitespace_repo() -> (TestRepo, String) {
+    let repo = TestRepo::new();
+    repo.commit("a.rs", "fn main() {\nuno();\ndos();\ntres();\n}\n", "Base");
+    let head = repo.commit(
+        "a.rs",
+        "fn main() {\n    uno();\n    dos();\n    TRES();\n}\n",
+        "Sangría",
+    );
+    (repo, head)
+}
+
+#[test]
+fn whitespace_changes_can_be_hidden() {
+    let (repo, head) = whitespace_repo();
+    let reader = reader(&repo);
+    let target = target(&head, "a.rs", &[]);
+    let shown = load_with(reader.as_ref(), &target, false).unwrap();
+    assert!(!shown.whitespace_hidden);
+    assert_eq!((shown.diff.additions(), shown.diff.deletions()), (3, 3));
+
+    let hidden = load_with(reader.as_ref(), &target, true).unwrap();
+    assert!(hidden.whitespace_hidden);
+    assert_eq!((hidden.diff.additions(), hidden.diff.deletions()), (1, 1));
+    assert_eq!(
+        (hidden.files[0].additions(), hidden.files[0].deletions()),
+        (1, 1)
+    );
+}
+
+#[gpui::test]
+fn hiding_whitespace_reloads_and_blocks_line_staging(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.rs", "uno\ndos\n", "Base");
+    repo.write("a.rs", "  uno\ndos\ntres\n");
+    let (view, cx) = view(cx, &repo);
+    let wip = DiffTarget {
+        commit: Oid::ZERO,
+        base: None,
+        path: PathBuf::from("a.rs"),
+        files: Arc::from([PathBuf::from("a.rs")]),
+        wip: Some(WipSide::Unstaged),
+    };
+    view.update_in(cx, |v, window, cx| v.open(wip, window, cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.can_pick_lines()));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.file_diff().unwrap().additions()),
+        2
+    );
+
+    view.update(cx, |v, cx| {
+        v.change_settings(|s| s.ignore_whitespace = true, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert!(v.whitespace_hidden());
+        assert_eq!(v.file_diff().unwrap().additions(), 1);
+        assert_eq!(v.state().read(cx).files()[0].additions(), 1);
+        // Sin espacios el parche no casa con el archivo: no hay staging parcial.
+        assert!(!v.can_pick_lines());
+        assert!(v.block_positions(cx).is_empty());
+    });
+
+    view.update(cx, |v, cx| {
+        v.change_settings(|s| s.ignore_whitespace = false, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(!v.whitespace_hidden());
+        assert!(v.can_pick_lines());
+    });
+}
+
+#[gpui::test]
+fn search_finds_and_steps_through_matches(cx: &mut TestAppContext) {
+    let (repo, head) = sample_repo();
+    let (view, cx) = view(cx, &repo);
+    view.update_in(cx, |v, window, cx| {
+        v.open(target(&head, "src/main.rs", &[]), window, cx);
+    });
+    cx.run_until_parked();
+
+    // Ctrl+F abre la búsqueda.
+    cx.dispatch_action(SearchDiff);
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.search_results()),
+        Some((0, None))
+    );
+
+    view.update_in(cx, |v, window, cx| {
+        v.set_search_query("LÍNEA 2", window, cx);
+    });
+    cx.run_until_parked();
+    // También se buscan las líneas borradas: «línea 2» y «línea 28» (del
+    // lado viejo) más «línea 20» a «línea 29» salvo la 28 (del nuevo).
+    assert_eq!(
+        view.read_with(cx, |v, _| v.search_results()),
+        Some((11, Some(0)))
+    );
+    view.read_with(cx, |v, cx| assert_eq!(v.search_highlights(cx).len(), 11));
+
+    view.update(cx, |v, cx| v.step_match(-1, cx));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.search_results()),
+        Some((11, Some(10)))
+    );
+    view.update(cx, |v, cx| v.step_match(1, cx));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.search_results()),
+        Some((11, Some(0)))
+    );
+
+    view.update_in(cx, |v, window, cx| {
+        v.set_search_query("veintiocho", window, cx);
+    });
+    assert_eq!(
+        view.read_with(cx, |v, _| v.search_results()),
+        Some((1, Some(0)))
+    );
+
+    // Esc dentro de la búsqueda la cierra sin cerrar el diff.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.search_results(), None);
+        assert!(v.is_open());
+    });
+    // Con el foco de vuelta en el diff, otro Esc sí lo cierra.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| !v.is_open()));
+}
+
+#[gpui::test]
+fn change_navigation_has_shortcuts(cx: &mut TestAppContext) {
+    let (repo, head) = sample_repo();
+    let (view, cx) = view(cx, &repo);
+    view.update_in(cx, |v, window, cx| {
+        v.open(target(&head, "src/main.rs", &[]), window, cx);
+    });
+    cx.run_until_parked();
+    let keys = |action: &dyn gpui::Action, cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .bindings_for_action(action)
+                .iter()
+                .map(|b| {
+                    b.keystrokes()
+                        .iter()
+                        .map(|k| {
+                            let shift = if k.modifiers().shift { "shift-" } else { "" };
+                            format!("{shift}{}", k.key())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(keys(&NextChange, cx), ["f7"]);
+    assert_eq!(keys(&PreviousChange, cx), ["shift-f7"]);
+    // Saltan sin cerrar ni recargar el diff.
+    cx.dispatch_action(NextChange);
+    cx.dispatch_action(NextChange);
+    cx.dispatch_action(PreviousChange);
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.file_diff().unwrap().additions()),
+        2
+    );
+}
+
+const LFS_POINTER: &str = "version https://git-lfs.github.com/spec/v1\n\
+    oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n\
+    size 12345\n";
+
+#[test]
+fn lfs_pointers_are_shown_as_lfs_files() {
+    let repo = TestRepo::new();
+    let head = repo.commit("video.mp4", LFS_POINTER, "Vídeo en LFS");
+    let loaded = load(reader(&repo).as_ref(), &target(&head, "video.mp4", &[])).unwrap();
+    assert!(loaded.is_binary());
+    let lfs = loaded.lfs.unwrap();
+    assert_eq!(lfs.old, None);
+    let pointer = lfs.new.unwrap();
+    assert_eq!(pointer.size, 12345);
+    assert!(pointer.oid.starts_with("4d7a2146"));
+    assert_eq!(lfs.new_local, None);
+
+    // Un archivo normal que pasa a LFS también se muestra como LFS.
+    repo.commit("normal.txt", "texto\n", "Normal");
+    let moved = repo.commit("normal.txt", LFS_POINTER, "A LFS");
+    let loaded = load(reader(&repo).as_ref(), &target(&moved, "normal.txt", &[])).unwrap();
+    let lfs = loaded.lfs.unwrap();
+    assert!(lfs.old.is_none() && lfs.new.is_some());
+}
+
+#[test]
+fn downloaded_lfs_images_are_previewed() {
+    let repo = TestRepo::new();
+    let pointer = LfsPointer {
+        algorithm: "sha256".into(),
+        oid: "ab".repeat(32),
+        size: PIXEL_PNG.len() as u64,
+    };
+    let text = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize {}\n",
+        pointer.oid, pointer.size
+    );
+    let head = repo.commit("logo.png", &text, "Logo en LFS");
+    let object = pointer.object_path(&repo.path().join(".git")).unwrap();
+    std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+    std::fs::write(&object, PIXEL_PNG).unwrap();
+
+    let reader = reader(&repo);
+    let target = target(&head, "logo.png", &[]);
+    let loaded = load(reader.as_ref(), &target).unwrap();
+    let lfs = loaded.lfs.clone().unwrap();
+    assert!(lfs.new_local.is_some());
+    assert_eq!(loaded.new_image.unwrap().bytes, PIXEL_PNG);
+
+    // «Abrir» copia el objeto a la carpeta temporal con su nombre.
+    let opened = binary::external_file(
+        reader.as_ref(),
+        &target,
+        &loaded.diff,
+        Some(&lfs),
+        LineSide::New,
+    )
+    .unwrap();
+    assert_eq!(opened.file_name().unwrap(), "logo.png");
+    assert_eq!(std::fs::read(opened).unwrap(), PIXEL_PNG);
+}
+
+#[test]
+fn binaries_open_from_a_temporary_copy_or_the_working_tree() {
+    let repo = TestRepo::new();
+    std::fs::write(repo.path().join("datos.bin"), [0u8, 1, 2, 3]).unwrap();
+    repo.git(&["add", "."]);
+    let head = repo.commit_staged("Binario");
+    std::fs::write(repo.path().join("datos.bin"), [0u8, 9]).unwrap();
+    let reader = reader(&repo);
+
+    let committed = target(&head, "datos.bin", &[]);
+    let loaded = load(reader.as_ref(), &committed).unwrap();
+    let path = binary::external_file(
+        reader.as_ref(),
+        &committed,
+        &loaded.diff,
+        None,
+        LineSide::New,
+    )
+    .unwrap();
+    assert_eq!(path.file_name().unwrap(), "datos.bin");
+    assert_eq!(std::fs::read(&path).unwrap(), [0u8, 1, 2, 3]);
+    assert!(path.starts_with(std::env::temp_dir()));
+    // El lado viejo de un archivo nuevo no existe.
+    assert!(
+        binary::external_file(
+            reader.as_ref(),
+            &committed,
+            &loaded.diff,
+            None,
+            LineSide::Old
+        )
+        .is_err()
+    );
+
+    let wip = DiffTarget {
+        commit: Oid::ZERO,
+        base: None,
+        path: PathBuf::from("datos.bin"),
+        files: Arc::from([]),
+        wip: Some(WipSide::Unstaged),
+    };
+    let loaded = load(reader.as_ref(), &wip).unwrap();
+    let path =
+        binary::external_file(reader.as_ref(), &wip, &loaded.diff, None, LineSide::New).unwrap();
+    assert_eq!(
+        path.canonicalize().unwrap(),
+        repo.path().join("datos.bin").canonicalize().unwrap()
+    );
+}
+
+#[gpui::test]
+fn images_switch_between_comparison_modes(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    std::fs::write(repo.path().join("logo.png"), PIXEL_PNG).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit_staged("Logo");
+    std::fs::write(repo.path().join("logo.png"), TWO_PIXEL_PNG).unwrap();
+    let (view, cx) = view(cx, &repo);
+    let wip = DiffTarget {
+        commit: Oid::ZERO,
+        base: None,
+        path: PathBuf::from("logo.png"),
+        files: Arc::from([]),
+        wip: Some(WipSide::Unstaged),
+    };
+    view.update_in(cx, |v, window, cx| v.open(wip, window, cx));
+    cx.run_until_parked();
+    // El lado del disco también se previsualiza.
+    assert!(view.read_with(cx, |v, _| v.has_both_images()));
+
+    for mode in [
+        ImageDiffMode::Swipe,
+        ImageDiffMode::OnionSkin,
+        ImageDiffMode::SideBySide,
+    ] {
+        view.update(cx, |v, cx| v.change_settings(|s| s.image_mode = mode, cx));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.settings().image_mode), mode);
+    }
+    view.update_in(cx, |v, window, cx| {
+        v.image_slider
+            .update(cx, |s, cx| s.set_value(25., window, cx));
+    });
+    assert!((view.read_with(cx, DiffView::image_ratio) - 0.25).abs() < f32::EPSILON);
 }

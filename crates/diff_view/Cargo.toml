@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 freekraken-git.workspace = true
 freekraken-i18n.workspace = true
+freekraken-launcher.workspace = true
 freekraken-settings.workspace = true
 freekraken-ui.workspace = true
 # `syntect`: resaltado de sintaxis en Rust puro (sin compilar gramáticas en C).

@@ -1,5 +1,6 @@
-//! Vista de diff de un archivo de un commit (DIFF-02, DIFF-03, DIFF-05, parte
-//! de DIFF-06 y la comparación lado a lado de DIFF-08).
+//! Vista de diff de un archivo de un commit (DIFF-02 a DIFF-09): unificada
+//! o dividida, sin espacios, con búsqueda, salto entre cambios, imágenes en
+//! tres modos, binarios que se abren fuera y punteros de Git LFS.
 //!
 //! El diff se calcula con gitoxide e imara-diff sobre el archivo completo y se
 //! pinta con el componente de diff de gpui-kit, que aporta la lista
@@ -8,9 +9,12 @@
 
 extern crate gpui_kit as gpui;
 
+mod binary;
 mod conflict;
 mod preview;
+mod search;
 
+pub use binary::LfsInfo;
 pub use conflict::{ConflictChoice, ConflictEvent, ConflictView};
 
 use std::path::PathBuf;
@@ -28,32 +32,56 @@ use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui::component::diff::{
     Diff, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide,
-    DiffState,
+    DiffSpanHighlight, DiffState,
 };
+use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui::component::slider::{SliderEvent, SliderState};
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui::component::{h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    Image, InteractiveElement as _, IntoElement, KeyBinding, ObjectFit, ParentElement as _, Render,
-    SharedString, Styled as _, StyledImage as _, Task, Window, actions, div, img, px,
+    Image, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
+    SharedString, Styled as _, Task, Window, actions, div, px,
 };
 
-use preview::format_size;
+use binary::BinaryContent;
 
 /// Contexto de teclado de la vista.
 pub const CONTEXT: &str = "DiffView";
+/// Contexto de la caja de búsqueda (Esc la cierra en vez de cerrar el diff).
+const SEARCH_CONTEXT: &str = "DiffSearch";
 
-actions!(diff_view, [CloseDiff, PreviousFile, NextFile]);
+actions!(
+    diff_view,
+    [
+        CloseDiff,
+        PreviousFile,
+        NextFile,
+        PreviousChange,
+        NextChange,
+        SearchDiff,
+        CloseSearch
+    ]
+);
 
 /// Registra los atajos de la vista.
 pub fn init(cx: &mut App) {
     let ctx = Some(CONTEXT);
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
     cx.bind_keys([
         KeyBinding::new("escape", CloseDiff, ctx),
         KeyBinding::new("alt-up", PreviousFile, ctx),
         KeyBinding::new("alt-down", NextFile, ctx),
+        KeyBinding::new("f7", NextChange, ctx),
+        KeyBinding::new("shift-f7", PreviousChange, ctx),
+        KeyBinding::new(find, SearchDiff, ctx),
+        KeyBinding::new("escape", CloseSearch, Some(SEARCH_CONTEXT)),
     ]);
 }
 
@@ -127,11 +155,7 @@ pub enum DiffViewEvent {
 enum Content {
     Loading,
     Text(Arc<FileDiff>),
-    Binary {
-        diff: Arc<FileDiff>,
-        old: Option<Arc<Image>>,
-        new: Option<Arc<Image>>,
-    },
+    Binary(BinaryContent),
     Failed(SharedString),
 }
 
@@ -141,6 +165,24 @@ struct Loaded {
     files: Vec<DiffFile>,
     old_image: Option<Arc<Image>>,
     new_image: Option<Arc<Image>>,
+    /// Los dos lados son punteros de Git LFS (o uno de ellos).
+    lfs: Option<LfsInfo>,
+    /// El diff se calculó sin los cambios de espacios.
+    whitespace_hidden: bool,
+}
+
+impl Loaded {
+    fn is_binary(&self) -> bool {
+        self.diff.binary || self.diff.too_large || self.lfs.is_some()
+    }
+}
+
+/// Caja de búsqueda del diff y sus coincidencias.
+struct SearchState {
+    input: Entity<InputState>,
+    matches: Vec<search::Match<DiffLinePosition>>,
+    current: Option<usize>,
+    _subscription: gpui::Subscription,
 }
 
 /// Diff de un archivo con su barra de herramientas.
@@ -156,9 +198,20 @@ pub struct DiffView {
     history_button: bool,
     /// Enfocar el diff al abrirlo. Dentro del historial el foco sigue en la lista.
     autofocus: bool,
+    /// El diff mostrado no tiene los cambios de espacios: no se pueden
+    /// elegir líneas para stagear.
+    whitespace_hidden: bool,
+    /// Búsqueda abierta (Ctrl+F).
+    search: Option<SearchState>,
+    /// Divisor (deslizar) u opacidad (piel de cebolla), de 0 a 100.
+    image_slider: Entity<SliderState>,
+    /// Error al abrir un binario con el programa del sistema.
+    open_error: Option<SharedString>,
+    open_task: Option<Task<()>>,
     /// El diff se vuelve a medir tras pintarse (el ancho de las columnas en
     /// «Dividido»); hay que redibujar cuando lo pide.
     _state_changed: gpui::Subscription,
+    _slider_changed: gpui::Subscription,
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -193,6 +246,14 @@ impl DiffView {
                 .with_context_lines(context_lines(&settings))
         });
         let state_changed = cx.observe(&state, |_, _, cx| cx.notify());
+        let image_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .step(1.)
+                .default_value(50.)
+        });
+        let slider_changed = cx.subscribe(&image_slider, |_, _, _: &SliderEvent, cx| cx.notify());
         Self {
             reader,
             target: None,
@@ -203,7 +264,13 @@ impl DiffView {
             load_task: None,
             history_button: true,
             autofocus: true,
+            whitespace_hidden: false,
+            search: None,
+            image_slider,
+            open_error: None,
+            open_task: None,
             _state_changed: state_changed,
+            _slider_changed: slider_changed,
         }
     }
 
@@ -232,9 +299,32 @@ impl DiffView {
     /// Diff cargado, si es de texto o binario.
     pub fn file_diff(&self) -> Option<&FileDiff> {
         match &self.content {
-            Content::Text(diff) | Content::Binary { diff, .. } => Some(diff),
+            Content::Text(diff) | Content::Binary(BinaryContent { diff, .. }) => Some(diff),
             Content::Loading | Content::Failed(_) => None,
         }
+    }
+
+    /// Punteros de Git LFS del archivo, si lo es.
+    pub fn lfs(&self) -> Option<&LfsInfo> {
+        match &self.content {
+            Content::Binary(content) => content.lfs.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Hay imagen en el lado viejo y en el nuevo.
+    pub fn has_both_images(&self) -> bool {
+        matches!(&self.content, Content::Binary(c) if c.both_images())
+    }
+
+    /// El diff mostrado oculta los cambios de espacios.
+    pub fn whitespace_hidden(&self) -> bool {
+        self.whitespace_hidden
+    }
+
+    /// Se muestra un diff de texto (se puede buscar y saltar entre cambios).
+    fn is_text(&self) -> bool {
+        matches!(self.content, Content::Text(_))
     }
 
     /// Error de la última carga.
@@ -276,7 +366,11 @@ impl DiffView {
 
     fn load_target(&mut self, target: DiffTarget, window: &mut Window, cx: &mut Context<Self>) {
         let reader = self.reader.clone();
-        let task = cx.background_spawn(async move { load(reader.as_ref(), &target) });
+        let ignore_whitespace = self.settings.ignore_whitespace;
+        let task =
+            cx.background_spawn(
+                async move { load_with(reader.as_ref(), &target, ignore_whitespace) },
+            );
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| this.apply(result, window, cx));
@@ -297,17 +391,24 @@ impl DiffView {
         if !still_wanted {
             return;
         }
+        self.open_error = None;
         self.content = match result {
-            Ok(loaded) if loaded.diff.binary || loaded.diff.too_large => Content::Binary {
-                diff: Arc::new(loaded.diff),
-                old: loaded.old_image,
-                new: loaded.new_image,
-            },
+            Ok(loaded) if loaded.is_binary() => {
+                self.whitespace_hidden = false;
+                Content::Binary(BinaryContent {
+                    diff: Arc::new(loaded.diff),
+                    old: loaded.old_image,
+                    new: loaded.new_image,
+                    lfs: loaded.lfs,
+                })
+            }
             Ok(loaded) => {
-                let same = matches!(&self.content, Content::Text(old) if **old == loaded.diff);
+                let same = matches!(&self.content, Content::Text(old) if **old == loaded.diff)
+                    && self.whitespace_hidden == loaded.whitespace_hidden;
                 if same {
                     return;
                 }
+                self.whitespace_hidden = loaded.whitespace_hidden;
                 let reloading = matches!(self.content, Content::Text(_));
                 self.state
                     .update(cx, |state, cx| state.set_files(loaded.files, cx));
@@ -322,6 +423,7 @@ impl DiffView {
                 Content::Failed(err.to_string().into())
             }
         };
+        self.refresh_search(cx);
         cx.notify();
     }
 
@@ -329,6 +431,8 @@ impl DiffView {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.target.take().is_some() {
             self.load_task = None;
+            self.search = None;
+            self.open_error = None;
             self.content = Content::Loading;
             self.state
                 .update(cx, |state, cx| state.set_files(Vec::new(), cx));
@@ -342,6 +446,8 @@ impl DiffView {
         if settings == self.settings {
             return;
         }
+        // Ocultar o mostrar los espacios exige recalcular el diff.
+        let rediff = settings.ignore_whitespace != self.settings.ignore_whitespace;
         let new_mode = mode(settings.layout);
         let new_context = context_lines(&settings);
         self.state.update(cx, |state, cx| {
@@ -353,6 +459,41 @@ impl DiffView {
             }
         });
         self.settings = settings;
+        if rediff && let Some(target) = self.target.clone() {
+            let reader = self.reader.clone();
+            let ignore_whitespace = self.settings.ignore_whitespace;
+            let task = cx.background_spawn(async move {
+                load_with(reader.as_ref(), &target, ignore_whitespace)
+            });
+            self.load_task = Some(cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| this.apply_settled(result, cx));
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Como [`Self::apply`], sin ventana (el foco no cambia al recalcular).
+    fn apply_settled(&mut self, result: Result<Loaded, GitError>, cx: &mut Context<Self>) {
+        let still_wanted = match (&result, &self.target) {
+            (Ok(loaded), Some(target)) => loaded.diff.path == target.path,
+            (Err(_), Some(_)) => true,
+            (_, None) => false,
+        };
+        if !still_wanted {
+            return;
+        }
+        match result {
+            Ok(loaded) if !loaded.is_binary() => {
+                self.whitespace_hidden = loaded.whitespace_hidden;
+                self.state
+                    .update(cx, |state, cx| state.set_files(loaded.files, cx));
+                self.content = Content::Text(Arc::new(loaded.diff));
+            }
+            Ok(_) => {}
+            Err(err) => self.content = Content::Failed(err.to_string().into()),
+        }
+        self.refresh_search(cx);
         cx.notify();
     }
 
@@ -398,6 +539,201 @@ impl DiffView {
         self.target
             .as_ref()
             .is_some_and(|t| t.wip.is_none() && !t.is_workdir())
+    }
+
+    /// Salta al cambio siguiente (`true`) o anterior del diff de texto.
+    pub fn step_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.is_text() {
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            if forward {
+                state.next_change(cx);
+            } else {
+                state.previous_change(cx);
+            }
+        });
+    }
+
+    /// Abre la búsqueda (o la enfoca si ya estaba abierta).
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_text() {
+            return;
+        }
+        if self.search.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder(t("diff.search_placeholder")));
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        this.refresh_search(cx);
+                        this.step_match(0, cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        this.step_match(if *shift { -1 } else { 1 }, cx);
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+            self.search = Some(SearchState {
+                input,
+                matches: Vec::new(),
+                current: None,
+                _subscription: subscription,
+            });
+        }
+        if let Some(search) = &self.search {
+            let focus = search.input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Cierra la búsqueda y devuelve el foco al diff.
+    pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            let focus = self.state.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Escribe una búsqueda, como si la tecleara el usuario.
+    pub fn set_search_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        if let Some(search) = &self.search {
+            search.input.update(cx, |input, cx| {
+                input.set_value(query.to_owned(), window, cx);
+            });
+        }
+        self.refresh_search(cx);
+        self.step_match(0, cx);
+    }
+
+    /// Coincidencias de la búsqueda y la actual, si hay búsqueda abierta.
+    pub fn search_results(&self) -> Option<(usize, Option<usize>)> {
+        self.search.as_ref().map(|s| (s.matches.len(), s.current))
+    }
+
+    /// Recalcula las coincidencias sobre las líneas del diff.
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self
+            .search
+            .as_ref()
+            .map(|s| s.input.read(cx).value().to_string())
+        else {
+            return;
+        };
+        let matches = if self.is_text() {
+            let state = self.state.read(cx);
+            search::find(
+                state
+                    .files()
+                    .iter()
+                    .flat_map(DiffFile::source_lines)
+                    .map(|(pos, text)| (pos, text.as_ref())),
+                &query,
+            )
+        } else {
+            Vec::new()
+        };
+        if let Some(search) = &mut self.search {
+            search.matches = matches;
+            search.current = None;
+        }
+        cx.notify();
+    }
+
+    /// Va a la coincidencia siguiente (`1`), anterior (`-1`) o a la primera (`0`).
+    pub fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        search.current = search::step(search.current, search.matches.len(), delta);
+        let position = search
+            .current
+            .and_then(|ix| search.matches.get(ix))
+            .map(|m| m.line.clone());
+        if let Some(position) = position {
+            self.state
+                .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        }
+        cx.notify();
+    }
+
+    /// Resaltado de las coincidencias; la actual, más intensa.
+    fn search_highlights(&self, cx: &App) -> Vec<DiffSpanHighlight> {
+        let Some(search) = &self.search else {
+            return Vec::new();
+        };
+        let theme = cx.theme();
+        search
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(ix, m)| {
+                let highlight = DiffSpanHighlight::new(m.line.clone(), m.span.clone());
+                if search.current == Some(ix) {
+                    highlight
+                        .with_background(theme.warning)
+                        .with_foreground(theme.warning_foreground)
+                } else {
+                    highlight
+                }
+            })
+            .collect()
+    }
+
+    /// Posición del deslizador de imágenes, de 0 a 1.
+    fn image_ratio(&self, cx: &App) -> f32 {
+        (self.image_slider.read(cx).value().start() / 100.).clamp(0., 1.)
+    }
+
+    /// Se puede abrir ese lado con el programa del sistema: hay blob, objeto
+    /// LFS descargado o archivo en disco.
+    fn can_open(&self, content: &BinaryContent, side: LineSide) -> bool {
+        let diff = &content.diff;
+        let lfs_local = content.lfs.as_ref().is_some_and(|l| match side {
+            LineSide::Old => l.old_local.is_some(),
+            LineSide::New => l.new_local.is_some(),
+        });
+        let on_disk = side == LineSide::New
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|t| t.wip == Some(WipSide::Unstaged) || t.is_workdir());
+        match side {
+            _ if content.lfs.is_some() => lfs_local || on_disk,
+            LineSide::Old => diff.old_blob.is_some(),
+            LineSide::New => diff.new_blob.is_some() || on_disk,
+        }
+    }
+
+    /// Abre un lado del binario con el programa predeterminado del sistema.
+    pub fn open_external(&mut self, side: LineSide, cx: &mut Context<Self>) {
+        let (Some(target), Content::Binary(content)) = (self.target.clone(), &self.content) else {
+            return;
+        };
+        let reader = self.reader.clone();
+        let diff = content.diff.clone();
+        let lfs = content.lfs.clone();
+        let task = cx.background_spawn(async move {
+            let path = binary::external_file(reader.as_ref(), &target, &diff, lfs.as_ref(), side)
+                .map_err(|err| err.to_string())?;
+            freekraken_launcher::open_default(&path).map_err(|err| err.to_string())
+        });
+        self.open_error = None;
+        self.open_task = Some(cx.spawn(async move |this, cx| {
+            if let Err(err) = task.await {
+                tracing::warn!(%err, "no se pudo abrir el binario");
+                let _ = this.update(cx, |this, cx| {
+                    this.open_error = Some(t_with("diff.open_failed", &[("error", &err)]).into());
+                    cx.notify();
+                });
+            }
+        }));
     }
 
     /// «base → destino» al comparar dos commits o un commit con el disco.
@@ -488,12 +824,9 @@ impl DiffView {
 
     /// Posición de la primera línea de cada bloque, para los marcadores.
     fn block_positions(&self, cx: &App) -> Vec<DiffLinePosition> {
-        let Some(diff) = self.file_diff() else {
+        let Some(diff) = self.file_diff().filter(|_| self.can_pick_lines()) else {
             return Vec::new();
         };
-        if diff.status != FileStatus::Modified {
-            return Vec::new();
-        }
         let Some(path) = self
             .state
             .read(cx)
@@ -517,22 +850,38 @@ impl DiffView {
             .collect()
     }
 
+    /// Se pueden elegir líneas o bloques para stagearlos: archivo de texto
+    /// modificado y con los espacios visibles (sin ellos el parche no casa).
+    fn can_pick_lines(&self) -> bool {
+        self.is_text()
+            && !self.whitespace_hidden
+            && self
+                .file_diff()
+                .is_some_and(|d| d.status == FileStatus::Modified)
+    }
+
     fn render_wip_actions(&self, side: WipSide, cx: &mut Context<Self>) -> impl IntoElement {
         let has_selection = !self.selection_picks(cx).is_empty();
-        let partial = self
-            .file_diff()
-            .is_some_and(|d| d.status == FileStatus::Modified && !d.binary && !d.too_large);
+        let partial = self.can_pick_lines();
+        let whitespace_blocks = self.whitespace_hidden
+            && self
+                .file_diff()
+                .is_some_and(|d| d.status == FileStatus::Modified);
         h_flex()
             .gap_1()
             .min_w_0()
-            .when(partial && !has_selection, |this| {
+            .when((partial && !has_selection) || whitespace_blocks, |this| {
                 this.child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t("diff.lines_hint")),
+                        .child(t(if whitespace_blocks {
+                            "diff.whitespace_no_lines"
+                        } else {
+                            "diff.lines_hint"
+                        })),
                 )
             })
             .map(|this| match side {
@@ -680,7 +1029,7 @@ impl DiffView {
                         )),
                 )
             })
-            .when_some(diff.filter(|d| !d.binary && !d.too_large), |this, diff| {
+            .when_some(diff.filter(|_| self.is_text()), |this, diff| {
                 this.child(
                     div()
                         .text_xs()
@@ -745,6 +1094,7 @@ impl DiffView {
                     .disabled(at_last)
                     .on_click(cx.listener(|this, _, window, cx| this.step_file(1, window, cx))),
             )
+            .child(self.render_change_nav(cx))
             .when(self.history_button && self.commit_side(), |this| {
                 this.child(
                     Button::new("diff-history")
@@ -830,17 +1180,144 @@ impl DiffView {
                         this.change_settings(|s| s.wrap = !s.wrap, cx);
                     })),
             )
+            .child(
+                Button::new("diff-whitespace")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::Space))
+                    .hint(t("diff.ignore_whitespace"))
+                    .selected(self.settings.ignore_whitespace)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_settings(|s| s.ignore_whitespace = !s.ignore_whitespace, cx);
+                    })),
+            )
+    }
+
+    /// Cambio anterior y siguiente y la búsqueda (solo en diffs de texto).
+    fn render_change_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self.is_text();
+        h_flex()
+            .child(
+                Button::new("diff-prev-change")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ArrowUp))
+                    .hint(t("diff.previous_change"))
+                    .disabled(!text)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_change(false, cx))),
+            )
+            .child(
+                Button::new("diff-next-change")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ArrowDown))
+                    .hint(t("diff.next_change"))
+                    .disabled(!text)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_change(true, cx))),
+            )
+            .child(
+                Button::new("diff-search")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Search))
+                    .hint(t("diff.search"))
+                    .disabled(!text)
+                    .selected(self.search.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.search.is_some() {
+                            this.close_search(window, cx);
+                        } else {
+                            this.open_search(window, cx);
+                        }
+                    })),
+            )
+    }
+
+    /// Caja de búsqueda con el contador y las flechas.
+    fn render_search(search: &SearchState, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let total = search.matches.len();
+        let count = match (search.current, total) {
+            (_, 0) if search.input.read(cx).value().is_empty() => String::new(),
+            (_, 0) => t("diff.search_none"),
+            (Some(ix), _) => t_with(
+                "diff.search_count",
+                &[("n", &(ix + 1).to_string()), ("total", &total.to_string())],
+            ),
+            (None, _) => t_with(
+                "diff.search_count",
+                &[("n", "0"), ("total", &total.to_string())],
+            ),
+        };
+        h_flex()
+            .key_context(SEARCH_CONTEXT)
+            .on_action(cx.listener(|this, _: &CloseSearch, window, cx| {
+                this.close_search(window, cx);
+            }))
+            .h(px(34.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .child(
+                div().w(px(320.)).flex_shrink_1().child(
+                    Input::new(&search.input)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).xsmall()),
+                ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count),
+            )
+            .child(
+                Button::new("diff-prev-match")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::ChevronUp))
+                    .hint(t("diff.previous_match"))
+                    .disabled(total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
+            )
+            .child(
+                Button::new("diff-next-match")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::ChevronDown))
+                    .hint(t("diff.next_match"))
+                    .disabled(total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("diff-close-search")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .hint(t("diff.close_search"))
+                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+            )
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.content {
             Content::Loading => message(t("diff.loading"), cx),
             Content::Failed(err) => message(err.clone(), cx),
+            Content::Text(diff)
+                if self.whitespace_hidden && !diff.has_changes() && !diff.hunks.is_empty() =>
+            {
+                message(t("diff.whitespace_only"), cx)
+            }
             Content::Text(_) => {
                 let diff = Diff::new(&self.state)
                     .header_visible(false)
                     .soft_wrap(self.settings.wrap)
                     .hover_highlight(DiffHoverHighlight::Line)
+                    .span_highlights(self.search_highlights(cx))
                     .size_full();
                 match self.wip_side() {
                     Some(side) => {
@@ -858,9 +1335,7 @@ impl DiffView {
                     None => diff.into_any_element(),
                 }
             }
-            Content::Binary { diff, old, new } => {
-                render_binary(diff, old.as_ref(), new.as_ref(), cx)
-            }
+            Content::Binary(content) => self.render_binary(content, cx),
         }
     }
 }
@@ -906,9 +1381,7 @@ impl DiffView {
 /// las líneas seleccionadas en el margen o el archivo entero.
 fn wip_menu(view: &Entity<DiffView>, side: WipSide, popup: PopupMenu, cx: &App) -> PopupMenu {
     let this = view.read(cx);
-    let partial = this
-        .file_diff()
-        .is_some_and(|d| d.status == FileStatus::Modified && !d.binary && !d.too_large);
+    let partial = this.can_pick_lines();
     // La selección se toma al abrir el menú: el clic en una opción puede
     // llegar al diff y deshacerla antes de que se ejecute.
     let picks = Rc::new(if partial {
@@ -965,7 +1438,17 @@ impl Render for DiffView {
                 this.step_file(-1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.step_file(1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_change(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousChange, _, cx| {
+                this.step_change(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchDiff, window, cx| {
+                this.open_search(window, cx);
+            }))
             .child(self.render_toolbar(cx))
+            .when_some(self.search.as_ref(), |this, search| {
+                this.child(Self::render_search(search, cx))
+            })
             .child(div().flex_1().min_h_0().child(self.render_body(cx)))
     }
 }
@@ -977,8 +1460,18 @@ fn neighbor<'a>(files: &'a [PathBuf], current: &PathBuf, delta: isize) -> Option
 }
 
 /// Calcula el diff y prepara lo que la vista necesita, fuera del hilo de la UI.
+#[cfg(test)]
 fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError> {
-    let diff = match (target.wip, target.base) {
+    load_with(reader, target, false)
+}
+
+/// Como `load`, ocultando o no los cambios de espacios.
+fn load_with(
+    reader: &dyn RepoReader,
+    target: &DiffTarget,
+    ignore_whitespace: bool,
+) -> Result<Loaded, GitError> {
+    let mut diff = match (target.wip, target.base) {
         (Some(side), _) => reader.wip_file_diff(&target.path, side, FULL_CONTEXT)?,
         (None, Some(base)) => {
             reader.compare_file_diff(base, target.commit, &target.path, FULL_CONTEXT)?
@@ -993,13 +1486,30 @@ fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError
         };
         let old_path = diff.old_path.as_deref().unwrap_or(&diff.path);
         let old_image = image(old_path, diff.old_blob);
-        let new_image = image(&diff.path, diff.new_blob);
+        let new_image =
+            image(&diff.path, diff.new_blob).or_else(|| worktree_image(reader, target, &diff));
         return Ok(Loaded {
             diff,
             files: Vec::new(),
             old_image,
             new_image,
+            lfs: None,
+            whitespace_hidden: false,
         });
+    }
+    if let Some(lfs) = binary::lfs_info(&diff, &reader.info().common_dir) {
+        let old_path = diff.old_path.clone().unwrap_or_else(|| diff.path.clone());
+        return Ok(Loaded {
+            old_image: binary::lfs_image(&old_path, lfs.old_local.as_ref()),
+            new_image: binary::lfs_image(&diff.path, lfs.new_local.as_ref()),
+            diff,
+            files: Vec::new(),
+            lfs: Some(lfs),
+            whitespace_hidden: false,
+        });
+    }
+    if ignore_whitespace {
+        diff = diff.ignoring_whitespace();
     }
     let files = DiffFile::parse(&diff.to_patch())
         .map_err(|err| GitError::Backend(err.message().to_string()))?;
@@ -1008,7 +1518,32 @@ fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError
         files,
         old_image: None,
         new_image: None,
+        lfs: None,
+        whitespace_hidden: ignore_whitespace,
     })
+}
+
+/// Imagen del árbol de trabajo (lado nuevo sin blob en el WIP o al comparar
+/// con el disco).
+fn worktree_image(
+    reader: &dyn RepoReader,
+    target: &DiffTarget,
+    diff: &FileDiff,
+) -> Option<Arc<Image>> {
+    let on_disk =
+        diff.new_blob.is_none() && (target.wip == Some(WipSide::Unstaged) || target.is_workdir());
+    if !on_disk {
+        return None;
+    }
+    let format = preview::image_format(&diff.path)?;
+    let full = reader.info().workdir?.join(&diff.path);
+    if std::fs::metadata(&full).ok()?.len() > preview::MAX_IMAGE_BYTES {
+        return None;
+    }
+    Some(Arc::new(Image::from_bytes(
+        format,
+        std::fs::read(full).ok()?,
+    )))
 }
 
 fn message(text: impl Into<SharedString>, cx: &App) -> AnyElement {
@@ -1020,88 +1555,6 @@ fn message(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
-        .into_any_element()
-}
-
-fn render_binary(
-    diff: &FileDiff,
-    old: Option<&Arc<Image>>,
-    new: Option<&Arc<Image>>,
-    cx: &App,
-) -> AnyElement {
-    if diff.too_large {
-        let size = format_size(diff.old_size.max(diff.new_size));
-        return message(t_with("diff.too_large", &[("size", &size)]), cx);
-    }
-    if old.is_none() && new.is_none() {
-        let sizes = t_with(
-            "diff.binary_sizes",
-            &[
-                ("before", &format_size(diff.old_size)),
-                ("after", &format_size(diff.new_size)),
-            ],
-        );
-        return message(format!("{} · {sizes}", t("diff.binary")), cx);
-    }
-    let theme = cx.theme();
-    let side = |title: String, image: Option<&Arc<Image>>, exists: bool, size: u64| {
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .gap_2()
-            .p_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(title.to_uppercase())
-                    .when(exists, |this| this.child(format_size(size))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius)
-                    .map(|this| match image {
-                        Some(image) => this.child(
-                            img(image.clone())
-                                .max_w_full()
-                                .max_h_full()
-                                .object_fit(ObjectFit::ScaleDown),
-                        ),
-                        None => {
-                            this.text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(if exists {
-                                    t("diff.binary")
-                                } else {
-                                    t("diff.missing")
-                                })
-                        }
-                    }),
-            )
-    };
-    h_flex()
-        .size_full()
-        .child(side(
-            t("diff.before"),
-            old,
-            diff.status != FileStatus::Added,
-            diff.old_size,
-        ))
-        .child(side(
-            t("diff.after"),
-            new,
-            diff.status != FileStatus::Deleted,
-            diff.new_size,
-        ))
         .into_any_element()
 }
 
