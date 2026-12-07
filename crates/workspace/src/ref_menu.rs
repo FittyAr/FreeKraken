@@ -11,6 +11,8 @@ use gpui::component::menu::{PopupMenu, PopupMenuItem};
 use gpui::component::{WindowExt as _, h_flex};
 use gpui::{App, ClipboardItem, Context, Entity, ParentElement as _, Styled as _, Window, div};
 
+use freekraken_hosting::WebTarget;
+
 use crate::Workspace;
 use crate::git_actions::push_branch_options;
 
@@ -266,6 +268,21 @@ impl Workspace {
                 },
             )
         };
+        // «Ver en <proveedor>» si el remoto es de un proveedor conocido.
+        let on_provider = |remote: Option<&str>, target: WebTarget| {
+            self.provider_url(remote, target, cx)
+                .map(|(url, provider)| {
+                    let action: MenuAction = Rc::new(
+                        move |_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                            cx.open_url(&url);
+                        },
+                    );
+                    (
+                        t_with("menu.open_provider", &[("provider", provider)]),
+                        action,
+                    )
+                })
+        };
         let new_branch = |start: String| -> MenuAction {
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -493,6 +510,10 @@ impl Workspace {
                     )));
                 }
                 entries.push(None);
+                let tracked = upstream.as_deref().and_then(|u| self.split_upstream(u, cx));
+                if let Some((remote, branch)) = tracked {
+                    entries.push(on_provider(Some(&remote), WebTarget::Branch(branch)));
+                }
                 entries.push(Some((t("menu.copy_name"), copy(name.clone()))));
             }
             RefMenu::Remote { remote, name } => {
@@ -524,6 +545,9 @@ impl Workspace {
                     ),
                 )));
                 entries.push(None);
+                if let Some(entry) = on_provider(Some(remote), WebTarget::Branch(name)) {
+                    entries.push(Some(entry));
+                }
                 entries.push(Some((t("menu.copy_name"), copy(short))));
             }
             RefMenu::Tag(name) => {
@@ -635,6 +659,9 @@ impl Workspace {
                     ),
                 )));
                 entries.push(None);
+                if let Some(entry) = on_provider(None, WebTarget::Commit(&sha)) {
+                    entries.push(Some(entry));
+                }
                 entries.push(Some((t("menu.copy_sha"), copy(sha))));
             }
             RefMenu::Worktree {

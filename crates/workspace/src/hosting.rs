@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use freekraken_db::hosting_cache;
 use freekraken_hosting::{
     Account, AccountItems, DeviceFlow, DevicePoll, Host, HostError, Issue, ListState, ProviderKind,
-    PullFilter, PullRequest, RepoRef, User, connect, parse_remote,
+    PullFilter, PullRequest, RepoRef, User, WebTarget, connect, parse_remote, web_url,
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
@@ -223,6 +223,21 @@ pub(crate) struct HostingState {
     pub statuses: crate::pull_status::PullStatuses,
     /// Cuentas sin token (sesión cerrada).
     pub signed_out: std::collections::HashSet<i32>,
+    /// Versión y rasgos del servidor de cada cuenta (instancias propias),
+    /// ya preparados para mostrar; vacío si no se publican.
+    pub servers: HashMap<i32, String>,
+}
+
+/// Texto de la versión del servidor: `17.2 · enterprise`. `None` si el
+/// proveedor no publica nada (servicios en la nube).
+pub(crate) fn server_label(info: &freekraken_hosting::ServerInfo) -> Option<String> {
+    let parts: Vec<&str> = info
+        .version
+        .iter()
+        .map(String::as_str)
+        .chain(info.features.iter().map(String::as_str))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Operación encadenada: se lanza cuando la de tipo `after` acaba bien.
@@ -430,6 +445,50 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Dirección de `target` en la web del proveedor del remoto `remote`
+    /// del repo activo (sin remoto: `origin` o el del hosting), con el
+    /// nombre del proveedor. `None` si el remoto no es de un proveedor
+    /// conocido.
+    pub(crate) fn provider_url(
+        &self,
+        remote: Option<&str>,
+        target: WebTarget,
+        cx: &App,
+    ) -> Option<(String, &'static str)> {
+        let tab = self.active_tab()?;
+        let snapshot = tab.repo.read(cx).snapshot()?;
+        let remotes = &snapshot.refs.remotes;
+        let found = match remote {
+            Some(name) => remotes.iter().find(|r| r.name == name),
+            None => remotes.iter().find(|r| r.name == "origin").or_else(|| {
+                let name = self.active_hosting()?.remote.as_str();
+                remotes.iter().find(|r| r.name == name)
+            }),
+        }?;
+        let accounts = &self.hosting.accounts;
+        let known = |host: &str| {
+            accounts
+                .iter()
+                .find(|(_, a)| a.serves_host(host))
+                .map(|(_, a)| a.kind)
+        };
+        let repo = parse_remote(found.url.as_deref()?, &known)?;
+        Some((web_url(&repo, target), repo.kind.name()))
+    }
+
+    /// Remoto y rama de un upstream (`origin/tema/x` → `origin`, `tema/x`).
+    pub(crate) fn split_upstream<'a>(
+        &self,
+        upstream: &'a str,
+        cx: &App,
+    ) -> Option<(String, &'a str)> {
+        let snapshot = self.active_tab()?.repo.read(cx).snapshot()?;
+        snapshot.refs.remotes.iter().find_map(|r| {
+            let branch = upstream.strip_prefix(r.name.as_str())?.strip_prefix('/')?;
+            Some((r.name.clone(), branch))
+        })
     }
 
     /// PRs e issues del repo activo.
@@ -891,6 +950,7 @@ impl Workspace {
         let github = self.settings.hosting.github_client_id.clone();
         let gitlab = self.settings.hosting.gitlab_client_id.clone();
         let suggested = self.active_hosting().map(|h| h.repo.clone());
+        self.load_server_info(cx);
         let form = cx.new(|cx| AccountsForm::new(workspace, github, gitlab, suggested, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
@@ -898,6 +958,37 @@ impl Workspace {
                 .w(px(620.))
                 .child(form.clone())
         });
+    }
+
+    /// Pide en segundo plano la versión del servidor de cada cuenta con
+    /// sesión que aún no la tenga.
+    fn load_server_info(&mut self, cx: &mut Context<Self>) {
+        let pending: Vec<(i32, Account)> = self
+            .hosting
+            .accounts
+            .iter()
+            .filter(|(id, _)| {
+                !self.hosting.servers.contains_key(id) && !self.hosting.signed_out.contains(id)
+            })
+            .cloned()
+            .collect();
+        for (id, account) in pending {
+            let Ok(host) = self.host_for(&account) else {
+                continue;
+            };
+            // Marca la cuenta para no repetir la consulta mientras llega.
+            self.hosting.servers.insert(id, String::new());
+            let task = cx.background_spawn(async move { host.server_info() });
+            cx.spawn(async move |this, cx| {
+                let info = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    let label = info.ok().as_ref().and_then(server_label);
+                    this.hosting.servers.insert(id, label.unwrap_or_default());
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Guarda una cuenta validada y su token.
@@ -1363,9 +1454,13 @@ impl Render for AccountsForm {
     #[allow(clippy::too_many_lines, reason = "formulario declarativo")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (accounts, signed_out) = self.workspace.upgrade().map_or_default(|ws| {
+        let (accounts, signed_out, servers) = self.workspace.upgrade().map_or_default(|ws| {
             let hosting = &ws.read(cx).hosting;
-            (hosting.accounts.clone(), hosting.signed_out.clone())
+            (
+                hosting.accounts.clone(),
+                hosting.signed_out.clone(),
+                hosting.servers.clone(),
+            )
         });
         let workspace = self.workspace.clone();
         let needs_user = matches!(
@@ -1401,6 +1496,12 @@ impl Render for AccountsForm {
                                     .truncate()
                                     .child(format!("{} · {}", account.username, account.host)),
                             )
+                            .children(servers.get(&id).filter(|v| !v.is_empty()).map(|v| {
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t_with("accounts.server", &[("version", v)]))
+                            }))
                             .when(out, |row| {
                                 row.child(
                                     div()
@@ -1588,5 +1689,22 @@ impl Render for PublishForm {
                         cx.notify();
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freekraken_hosting::ServerInfo;
+
+    use super::server_label;
+
+    #[test]
+    fn server_labels_join_version_and_features() {
+        let info = ServerInfo {
+            version: Some("17.2.1".into()),
+            features: vec!["enterprise".into()],
+        };
+        assert_eq!(server_label(&info).as_deref(), Some("17.2.1 · enterprise"));
+        assert_eq!(server_label(&ServerInfo::default()), None);
     }
 }
