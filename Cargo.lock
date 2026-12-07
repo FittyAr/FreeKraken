@@ -2081,6 +2081,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2563,6 +2572,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "freekraken-complete"
+version = "1.2.0"
+dependencies = [
+ "emojis",
+ "freekraken-fuzzy",
+ "pretty_assertions",
+]
+
+[[package]]
 name = "freekraken-db"
 version = "1.2.0"
 dependencies = [
@@ -2702,6 +2720,7 @@ dependencies = [
  "jiff",
  "keyring",
  "pretty_assertions",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "ureq",
