@@ -40,7 +40,9 @@ case "$arch" in
 esac
 case "$os" in
   Linux) target="$arch-unknown-linux-gnu" ;;
-  Darwin) target="$arch-apple-darwin" ;;
+  # No se publican builds para macOS hasta la 1.0. Al volver, la línea es:
+  # Darwin) target="$arch-apple-darwin" ;;
+  Darwin) fail "todavía no hay builds para macOS: llegarán con la 1.0 (mientras tanto, se puede compilar desde el código)" ;;
   *) fail "sistema no soportado: $os (en Windows usa install.ps1)" ;;
 esac
 

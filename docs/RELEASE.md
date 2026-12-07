@@ -5,7 +5,7 @@
 | Sistema | Instalación | Actualizaciones |
 | --- | --- | --- |
 | Linux | `curl -fsSL https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.sh \| sh` | La app se actualiza sola |
-| macOS | El mismo `install.sh` (instala en `~/Applications`) | La app se actualiza sola |
+| macOS | En pausa hasta la 1.0: no se publican builds (se puede compilar desde el código). Entonces volverá a ser el mismo `install.sh`, que instala en `~/Applications` | — |
 | Windows | Instalador `FreeKraken-X.Y.Z-setup.exe` (Inno Setup 7.1.1) o `irm https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.ps1 \| iex` | La app se actualiza sola |
 | Microsoft Store (más adelante) | Paquete de la tienda, compilado con `--features msstore` | Lo hace la tienda: la app no incluye su actualizador |
 
@@ -25,7 +25,7 @@ Cada archivo de una release lleva su firma minisign (`archivo.minisig`). El come
 
 - La **app** verifica la firma con la clave pública incluida al compilar (`packaging/minisign.pub`) antes de reemplazar su ejecutable.
 - **`install.sh` e `install.ps1`** verifican la firma si `minisign` está instalado. Si no, comprueban el SHA256 y avisan. Con `FREEKRAKEN_REQUIRE_SIGNATURE=1` fallan si no pueden verificar la firma.
-- Los ejecutables de Windows no llevan firma de Microsoft: la pondrá la tienda. La app de macOS se firma y notariza en cuanto existen los secretos de Apple (ver abajo); sin ellos se publica sin firmar, como hasta ahora.
+- Los ejecutables de Windows no llevan firma de Microsoft: la pondrá la tienda. Las builds de macOS están en pausa hasta la 1.0; cuando vuelvan, la app se firmará y notarizará en cuanto existan los secretos de Apple (ver abajo).
 
 ### Generar el par de claves (una sola vez)
 
@@ -40,6 +40,8 @@ gh secret set MINISIGN_SECRET_KEY -R FittyAr/FreeKraken < ~/.config/freekraken-r
 Después, la segunda línea de `packaging/minisign.pub` (la clave en base64) se copia en `PUBKEY_DEFAULT` de `scripts/install.sh` y en `$PubKeyDefault` de `scripts/install.ps1`. Un test (`install_scripts_embed_the_release_key`) comprueba que coinciden. Guarda una copia de la clave secreta fuera del repositorio: sin ella no se pueden firmar versiones que las instalaciones existentes acepten.
 
 ### Firma y notarización de Apple
+
+> **En pausa hasta la 1.0.** En `.github/workflows/release.yml` están comentadas las entradas `macos-15` de las matrices y los pasos de macOS, y en `.github/workflows/ci.yml` la entrada `macos-15` de los tests. `install.sh` avisa en macOS de que todavía no hay builds. Para volver a publicar para macOS, descomentar esas partes y la línea `Darwin) target=…` de `install.sh`.
 
 El paso «Firmar y notarizar (macOS)» de `.github/workflows/release.yml` llama a `scripts/macos-sign.sh`. El script crea un llavero temporal, firma `FreeKraken.app` con *hardened runtime* y sello de tiempo, la envía a notarizar con `notarytool`, grapa el ticket (`stapler`) y comprueba el resultado con `spctl`. Si no encuentra los secretos, avisa en el registro del flujo y sigue sin firmar.
 
@@ -75,11 +77,11 @@ La actualización automática reemplaza el paquete `FreeKraken.app` entero, no s
 2. Ensayo opcional: `gh workflow run release.yml`. Hace todo con una clave de usar y tirar y no publica nada.
 3. Etiquetar y subir: `git tag v0.4.0 && git push origin v0.4.0`.
 
-El flujo compila para Linux (x86_64 y aarch64), Windows x86_64 y macOS aarch64, y hace estas comprobaciones antes de publicar:
+El flujo compila para Linux (x86_64 y aarch64) y Windows x86_64 (macOS aarch64, en pausa hasta la 1.0), y hace estas comprobaciones antes de publicar:
 
 - Comprueba que la etiqueta coincide con la versión de `Cargo.toml`.
 - Firma los archivos y verifica cada firma.
-- Prueba `install.sh` en Linux y macOS, incluido que rechaza un paquete alterado.
+- Prueba `install.sh` en Linux, incluido que rechaza un paquete alterado (y en macOS cuando vuelvan sus builds).
 - Prueba `install.ps1` y el instalador en Windows: el ejecutable, el enlace `freekraken://` y la versión registrada.
 
 ## Variante para la tienda de Microsoft

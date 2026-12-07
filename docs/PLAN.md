@@ -521,5 +521,5 @@ La 1.0 sale cuando las Fases 1 a 6 estén terminadas y sus criterios de aceptaci
 2. ~~**Endpoint de telemetría y crashes**~~: resuelto, Atalaya (`atalaya.fitty.ar`), propio del proyecto.
 3. **Registro de OAuth apps** (GitHub, GitLab, Bitbucket, Azure): ¿a nombre de quién? Pendiente. Mientras tanto, el flujo de dispositivo funciona si se configura `[hosting] github_client_id` / `gitlab_client_id`, y el token personal sirve siempre.
 4. ~~**Repositorio remoto**~~: resuelto, público en GitHub (`FittyAr/FreeKraken`).
-5. ~~**Alcance de la Fase 1**~~: resuelto, las tres plataformas desde el inicio (las builds se publican para Linux, Windows y macOS).
+5. ~~**Alcance de la Fase 1**~~: resuelto. El código se mantiene para las tres plataformas, pero hasta la 1.0 solo se compilan, prueban en CI y publican builds para Linux y Windows; macOS vuelve con la 1.0 (ver `docs/RELEASE.md`).
 6. ~~**Sistema de ejecución de plugins**~~: resuelto, Lua 5.4 con `mlua`, como Pairee (ver Fase 6).

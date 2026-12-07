@@ -1125,11 +1125,13 @@ mod tests {
         assert_eq!(worktree_git_dir(&main), Some(main.join(".git")));
         let linked = dir.path().join("linked");
         std::fs::create_dir_all(&linked).unwrap();
-        std::fs::write(linked.join(".git"), "gitdir: /r/.git/worktrees/linked\n").unwrap();
-        assert_eq!(
-            worktree_git_dir(&linked),
-            Some(PathBuf::from("/r/.git/worktrees/linked"))
-        );
+        let target = dir.path().join("r/.git/worktrees/linked");
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", target.display()),
+        )
+        .unwrap();
+        assert_eq!(worktree_git_dir(&linked), Some(target));
         std::fs::write(linked.join(".git"), "gitdir: ../main/.git/worktrees/l\n").unwrap();
         assert_eq!(
             worktree_git_dir(&linked),

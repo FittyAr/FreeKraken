@@ -239,7 +239,7 @@ impl GitCli {
     /// Marca `path` como de confianza (`safe.directory`) en la configuración
     /// global: Git se niega a trabajar en repos de otro dueño si no está.
     pub fn add_safe_directory(&self, path: &Path) -> Result<()> {
-        let path = path.to_string_lossy();
+        let path = safe_directory_value(path);
         self.run(
             &["config", "--global", "--add", "safe.directory", &path],
             None,
@@ -661,6 +661,17 @@ impl GitCli {
 
 fn invalid_name(name: &str) -> GitError {
     GitError::Backend(format!("nombre no válido: «{name}»"))
+}
+
+/// Valor de `safe.directory` para `path`. En Windows, git compara con
+/// barras normales (`C:/ruta`), que es la forma que propone su propio aviso.
+pub(crate) fn safe_directory_value(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 /// Ramas de la salida de `for-each-ref` (nombre, seguimiento y HEAD

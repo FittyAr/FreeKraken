@@ -1261,12 +1261,10 @@ fn safe_directory_is_added_to_the_global_config() {
     git.add_safe_directory(&other).unwrap();
     git.add_safe_directory(repo.path()).unwrap();
     let config = std::fs::read_to_string(dir.path().join("gitconfig")).unwrap();
+    let value = |path: &Path| crate::ops::safe_directory_value(path);
     // Se añade sin pisar las anteriores.
-    assert!(config.contains(&other.display().to_string()), "{config}");
-    assert!(
-        config.contains(&repo.path().display().to_string()),
-        "{config}"
-    );
+    assert!(config.contains(&value(&other)), "{config}");
+    assert!(config.contains(&value(repo.path())), "{config}");
 }
 
 // ── Fase 2: avance rápido, remotos, stash parcial y tags ──────────────────
@@ -1480,7 +1478,13 @@ fn a_leftover_lock_file_is_found_in_the_error() {
         .stage(&[PathBuf::from("a.txt")])
         .unwrap_err()
         .to_string();
-    assert_eq!(crate::stale_lock_file(&err), Some(lock.clone()));
+    // Canonicalizadas: en macOS el temporal está bajo un enlace
+    // (`/var` → `/private/var`) y git da la ruta real.
+    let canonical = |path: PathBuf| path.canonicalize().unwrap();
+    assert_eq!(
+        crate::stale_lock_file(&err).map(canonical),
+        Some(canonical(lock.clone()))
+    );
     std::fs::remove_file(&lock).unwrap();
     assert_eq!(crate::stale_lock_file(&err), None);
     git.stage(&[PathBuf::from("a.txt")]).unwrap();
