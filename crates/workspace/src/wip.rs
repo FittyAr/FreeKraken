@@ -718,6 +718,20 @@ impl Workspace {
                     {
                         self.show_push_protection(blocked, window, cx);
                     }
+                    Some(Operation::Push(_))
+                        if let Some(scope) = freekraken_git_cli::push_missing_scope(err) =>
+                    {
+                        // SYNC-10: el token no tiene el scope `workflow`.
+                        self.confirm(
+                            t("accounts.scope_push_title"),
+                            t_with("accounts.scope_push_body", &[("scope", &scope)]),
+                            t("accounts.reconnect"),
+                            false,
+                            Rc::new(Self::open_accounts),
+                            window,
+                            cx,
+                        );
+                    }
                     Some(Operation::Push(_)) if freekraken_git_cli::push_denied(err) => {
                         self.offer_fork_after_push(err.clone(), window, cx);
                     }
@@ -1101,6 +1115,7 @@ impl Workspace {
                         cx,
                     )),
             )
+            .children(self.render_commit_warnings(cx))
             .child(
                 Button::new("wip-commit")
                     .primary()

@@ -381,6 +381,16 @@ impl Workspace {
                     Box::new(crate::actions::ManageAccounts),
                 ),
                 action(
+                    "palette.ssh_keys",
+                    IconName::KeyRound,
+                    Box::new(crate::actions::ManageSshKeys),
+                ),
+                action(
+                    "palette.issue_tracker",
+                    IconName::CircleDot,
+                    Box::new(crate::actions::ConfigureIssueTracker),
+                ),
+                action(
                     "palette.refresh_hosting",
                     IconName::RefreshCw,
                     Box::new(crate::actions::RefreshHosting),

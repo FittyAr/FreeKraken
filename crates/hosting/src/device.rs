@@ -23,9 +23,29 @@ pub enum DevicePoll {
     Pending,
     /// Consultar más despacio.
     SlowDown,
-    Token(String),
+    Token(Grant),
     Denied,
     Expired,
+}
+
+/// Token que entrega el proveedor. Los de vida corta traen con qué
+/// renovarlos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    /// Segundos de vida del token, si caduca.
+    pub expires_in: Option<u64>,
+}
+
+impl Grant {
+    fn from_json(v: &Value) -> Option<Self> {
+        Some(Self {
+            access_token: v.opt_string("/access_token")?,
+            refresh_token: v.opt_string("/refresh_token"),
+            expires_in: v.u64_at("/expires_in"),
+        })
+    }
 }
 
 /// Flujo de dispositivo de un proveedor que lo admite.
@@ -120,8 +140,8 @@ impl DeviceFlow {
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ],
         )?;
-        if let Some(token) = v.opt_string("/access_token") {
-            return Ok(DevicePoll::Token(token));
+        if let Some(grant) = Grant::from_json(&v) {
+            return Ok(DevicePoll::Token(grant));
         }
         Ok(match v.str_at("/error") {
             Some("authorization_pending") => DevicePoll::Pending,
@@ -134,5 +154,34 @@ impl DeviceFlow {
                 ));
             }
         })
+    }
+
+    /// URL donde se renuevan los tokens.
+    pub fn token_url(&self) -> &str {
+        &self.token_url
+    }
+
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+}
+
+/// Renueva un token de vida corta en `token_url` con su `refresh_token`
+/// (RFC 6749, sección 6). Bloquea.
+pub fn refresh_grant(token_url: &str, client_id: &str, refresh_token: &str) -> Result<Grant> {
+    let flow = DeviceFlow::with_urls(String::new(), token_url.to_owned(), client_id, "");
+    let v = flow.post(
+        token_url,
+        &[
+            ("client_id", client_id),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ],
+    )?;
+    match Grant::from_json(&v) {
+        Some(grant) => Ok(grant),
+        // `bad_refresh_token`, `invalid_grant`: hay que volver a entrar.
+        None if v.get("error").is_some() => Err(HostError::Unauthorized),
+        None => Err(HostError::Parse(v.to_string())),
     }
 }

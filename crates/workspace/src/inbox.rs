@@ -599,6 +599,7 @@ mod tests {
                     name: "ci".into(),
                     status: *self.checks.lock().unwrap(),
                     url: None,
+                    id: None,
                 }],
                 head_sha: Some("abc".into()),
             })
@@ -781,6 +782,7 @@ mod tests {
                     name: "ci".into(),
                     status,
                     url: None,
+                    id: None,
                 }],
                 head_sha: None,
             },

@@ -9,6 +9,7 @@ use crate::{
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
 use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict, ServerInfo};
+use crate::{BranchRules, CheckStep, PatternOperator, ReviewComment, RulePattern};
 
 pub(crate) struct GitHub {
     http: Http,
@@ -89,6 +90,7 @@ pub(crate) fn pull_of(v: &Value) -> PullRequest {
 
 pub(crate) fn issue_of(v: &Value) -> Issue {
     Issue {
+        key: None,
         number: v.u64_at("/number").unwrap_or_default(),
         title: v.string("/title"),
         body: v.string("/body"),
@@ -216,19 +218,59 @@ pub(crate) fn repo_from_api_url(kind: ProviderKind, host: &str, url: &str) -> Op
     })
 }
 
-fn check_of(v: &Value) -> CheckRun {
-    let status = match (v.str_at("/status"), v.str_at("/conclusion")) {
+/// Estado de un check o un paso de GitHub (y de Gitea Actions).
+pub(crate) fn run_status(v: &Value) -> CheckStatus {
+    match (v.str_at("/status"), v.str_at("/conclusion")) {
         (Some("completed"), Some("success")) => CheckStatus::Success,
         (Some("completed"), Some("failure" | "timed_out" | "cancelled" | "action_required")) => {
             CheckStatus::Failure
         }
         (Some("completed"), _) => CheckStatus::Neutral,
         _ => CheckStatus::Pending,
-    };
+    }
+}
+
+fn check_of(v: &Value) -> CheckRun {
     CheckRun {
         name: v.string("/name"),
-        status,
+        status: run_status(v),
         url: v.opt_string("/html_url"),
+        id: v.u64_at("/id").map(|id| id.to_string()),
+    }
+}
+
+/// Comentario de revisión de GitHub o Gitea.
+pub(crate) fn review_comment_of(v: &Value) -> ReviewComment {
+    ReviewComment {
+        author: v.string("/user/login"),
+        author_avatar: v.opt_string("/user/avatar_url"),
+        body: v.string("/body"),
+        path: v.string("/path"),
+        line: v.u64_at("/line").or_else(|| v.u64_at("/new_position")),
+        start_line: v.u64_at("/start_line"),
+        created: timestamp(v.str_at("/created_at")),
+    }
+}
+
+/// Regla de patrón de un conjunto de reglas de GitHub.
+fn rule_pattern(v: &Value) -> RulePattern {
+    RulePattern {
+        operator: match v.str_at("/parameters/operator") {
+            Some("starts_with") => PatternOperator::StartsWith,
+            Some("ends_with") => PatternOperator::EndsWith,
+            Some("contains") => PatternOperator::Contains,
+            _ => PatternOperator::Regex,
+        },
+        pattern: v.string("/parameters/pattern"),
+        negate: v.bool_at("/parameters/negate"),
+    }
+}
+
+/// `head` de un PR nuevo: la rama, o `dueño:rama` si sale de un fork.
+pub(crate) fn pull_head(new: &NewPullRequest) -> String {
+    match &new.source_owner {
+        Some(owner) => format!("{owner}:{}", new.source_branch),
+        None => new.source_branch.clone(),
     }
 }
 
@@ -364,7 +406,7 @@ impl Host for GitHub {
             &json!({
                 "title": new.title,
                 "body": new.body,
-                "head": new.source_branch,
+                "head": pull_head(new),
                 "base": new.target_branch,
                 "draft": new.draft,
             }),
@@ -552,6 +594,133 @@ impl Host for GitHub {
             .http
             .send("POST", &Self::repo_path(repo, "forks"), &Value::Null)?;
         Ok(repo_of(&v))
+    }
+
+    /// Relanza todos los workflows de la punta del PR.
+    fn rerun_all_checks(&self, repo: &RepoRef, number: u64) -> Result<()> {
+        let detail = self.pull_request(repo, number)?;
+        let sha = detail.head_sha.ok_or(HostError::NotFound)?;
+        let runs = self.http.get(
+            &Self::repo_path(repo, "actions/runs"),
+            &[("head_sha", &sha)],
+        )?;
+        for run in runs.list("/workflow_runs") {
+            // Uno en curso no se puede relanzar: se deja.
+            if run.str_at("/status") != Some("completed") {
+                continue;
+            }
+            if let Some(id) = run.u64_at("/id") {
+                self.http.send(
+                    "POST",
+                    &Self::repo_path(repo, &format!("actions/runs/{id}/rerun")),
+                    &Value::Null,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// En GitHub Actions el id del check es el del job, que trae sus pasos.
+    /// Los checks de otras aplicaciones no tienen pasos.
+    fn check_steps(&self, repo: &RepoRef, check: &CheckRun) -> Result<Vec<CheckStep>> {
+        let id = check.id.as_deref().ok_or(HostError::Unsupported)?;
+        let job = match self
+            .http
+            .get(&Self::repo_path(repo, &format!("actions/jobs/{id}")), &[])
+        {
+            Err(HostError::NotFound) => return Ok(Vec::new()),
+            other => other?,
+        };
+        let url = job.opt_string("/html_url");
+        Ok(job
+            .list("/steps")
+            .into_iter()
+            .map(|step| CheckStep {
+                name: step.string("/name"),
+                status: run_status(step),
+                url: url.clone(),
+            })
+            .collect())
+    }
+
+    fn review_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<ReviewComment>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("pulls/{number}/comments")),
+                &[("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .map(review_comment_of)
+            .collect())
+    }
+
+    /// Protección clásica de la rama y conjuntos de reglas que se le
+    /// aplican (patrones de mensaje y de email del autor).
+    fn branch_rules(&self, repo: &RepoRef, branch: &str) -> Result<BranchRules> {
+        let encoded = crate::http::encode_segment(branch);
+        let mut rules = BranchRules::default();
+        match self
+            .http
+            .get(&Self::repo_path(repo, &format!("branches/{encoded}")), &[])
+        {
+            Ok(v) => rules.protected = v.bool_at("/protected"),
+            // Rama sin publicar: no tiene reglas propias, pero los
+            // conjuntos de reglas pueden aplicarse por patrón.
+            Err(HostError::NotFound) => {}
+            Err(err) => return Err(err),
+        }
+        let sets = match self.http.get(
+            &Self::repo_path(repo, &format!("rules/branches/{encoded}")),
+            &[],
+        ) {
+            Ok(v) => v,
+            // Servidores sin conjuntos de reglas.
+            Err(HostError::NotFound) => return Ok(rules),
+            Err(err) => return Err(err),
+        };
+        for rule in sets.list("") {
+            match rule.str_at("/type") {
+                Some("commit_message_pattern") => rules.message_pattern = Some(rule_pattern(rule)),
+                Some("commit_author_email_pattern") => {
+                    rules.email_pattern = Some(rule_pattern(rule));
+                }
+                Some("update" | "non_fast_forward" | "pull_request" | "deletion") => {
+                    rules.protected = true;
+                }
+                _ => {}
+            }
+        }
+        Ok(rules)
+    }
+
+    fn emails(&self) -> Result<Vec<String>> {
+        let mut emails: Vec<String> = self
+            .http
+            .get_all("user/emails", &[("per_page", "100")], Paging::Link)?
+            .iter()
+            .filter(|e| e.bool_at("/verified"))
+            .filter_map(|e| e.opt_string("/email"))
+            .collect();
+        // Los emails anónimos de GitHub también son de la cuenta.
+        if let Ok(user) = self.http.get("user", &[]) {
+            let login = user.string("/login");
+            if let Some(id) = user.u64_at("/id") {
+                emails.push(format!("{id}+{login}@users.noreply.{}", self.host));
+            }
+            emails.push(format!("{login}@users.noreply.{}", self.host));
+        }
+        Ok(emails)
+    }
+
+    fn add_ssh_key(&self, title: &str, public_key: &str) -> Result<()> {
+        self.http.send(
+            "POST",
+            "user/keys",
+            &json!({ "title": title, "key": public_key }),
+        )?;
+        Ok(())
     }
 
     fn rerun_checks(&self, repo: &RepoRef, number: u64) -> Result<()> {

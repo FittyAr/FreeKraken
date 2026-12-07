@@ -49,6 +49,8 @@ struct Leaf {
     label: Option<String>,
     /// Menú contextual y acción del doble clic.
     menu: Option<RefMenu>,
+    /// Issue de la que salió la rama (ISS-03).
+    link: Option<crate::issue_links::IssueLink>,
 }
 
 impl Leaf {
@@ -62,6 +64,7 @@ impl Leaf {
             filter_key: None,
             label: None,
             menu: None,
+            link: None,
         }
     }
 }
@@ -202,6 +205,7 @@ impl Workspace {
         self.local_section(&snapshot, &filter, &mut rows, cx);
         self.remote_section(&snapshot, &filter, &mut rows, cx);
         self.hosting_sections(&filter, &mut rows, cx);
+        self.tracker_section(&filter, &mut rows, cx);
         self.simple_section(
             "worktrees",
             "left.worktrees",
@@ -392,6 +396,17 @@ impl Workspace {
                     this.open_issue_form(None, None, window, cx);
                 }))
         });
+        let edit_tracker = (id == "tracker").then(|| {
+            Button::new("tracker-edit")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Settings))
+                .hint(t("trackers.title"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_tracker_form(window, cx);
+                }))
+        });
         let add_remote = (id == "remote").then(|| {
             Button::new("remote-add")
                 .ghost()
@@ -425,6 +440,7 @@ impl Workspace {
             .child(div().flex_1().child(t(label_key).to_uppercase()))
             .children(buttons)
             .children(add_issue)
+            .children(edit_tracker)
             .children(add_remote)
             .child(count.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_collapsed(key.clone(), cx)))
@@ -525,6 +541,29 @@ impl Workspace {
                     .when(leaf.current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(leaf.name),
             )
+            .when_some(leaf.link, |this, link| {
+                let tooltip: SharedString = format!("{} {}", link.reference, link.title).into();
+                let url = link.url;
+                this.child(
+                    div()
+                        .id("issue-link")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .child(
+                            Icon::new(IconName::Link)
+                                .xsmall()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .tooltip(move |window, cx| {
+                            gpui::component::tooltip::Tooltip::new(tooltip.clone())
+                                .build(window, cx)
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&url);
+                        }),
+                )
+            })
             .when_some(leaf.detail, |this, detail| {
                 this.child(
                     div()
@@ -583,6 +622,7 @@ impl Workspace {
         expanded: bool,
         count: usize,
         filter_key: Option<RefKey>,
+        badge: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = SharedString::from(format!("folder-{key}"));
@@ -611,6 +651,7 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground),
             )
             .child(div().flex_1().min_w_0().truncate().child(name))
+            .children(badge)
             .children(buttons)
             .child(
                 div()
@@ -645,6 +686,7 @@ impl Workspace {
                     name,
                     expanded,
                     count,
+                    None,
                     None,
                     cx,
                 )),
@@ -697,6 +739,7 @@ impl Workspace {
                 });
                 Leaf {
                     current: b.is_head,
+                    link: self.branch_issue(&b.name).cloned(),
                     filter_key: Some(RefKey::Local(b.name.clone())),
                     label: Some(b.name.clone()),
                     menu: Some(RefMenu::Local {
@@ -752,6 +795,13 @@ impl Workspace {
             }
             let key = format!("remote:{}", remote.name);
             let open = !filter.is_empty() || !self.collapsed.contains(&key);
+            let badge = self.remote_provider(remote.url.as_deref()).map(|kind| {
+                crate::hosting::provider_badge(
+                    SharedString::from(format!("remote-provider-{}", remote.name)),
+                    kind,
+                    cx,
+                )
+            });
             let folder = self.folder_row(
                 0,
                 key,
@@ -759,6 +809,7 @@ impl Workspace {
                 open,
                 own.len(),
                 Some(RefKey::WholeRemote(remote.name.clone())),
+                badge,
                 cx,
             );
             let menu = RefMenu::RemoteRepo {

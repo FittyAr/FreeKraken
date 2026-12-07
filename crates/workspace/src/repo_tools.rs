@@ -843,6 +843,10 @@ impl Workspace {
         clippy::unused_self,
         reason = "método de la vista, como el resto de menús"
     )]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "lista declarativa de entradas del menú"
+    )]
     pub(crate) fn commit_file_entries(
         &self,
         commit: Oid,
@@ -896,6 +900,26 @@ impl Workspace {
             None,
             Some((t("menu.copy_path"), copy)),
         ];
+        // «Ver en <proveedor>» el archivo en ese commit (HOST-06).
+        if !workdir {
+            let rev = commit.to_string();
+            let file = path.to_string_lossy().replace('\\', "/");
+            let target = freekraken_hosting::WebTarget::File {
+                rev: &rev,
+                path: &file,
+            };
+            if let Some((url, provider)) = self.provider_url(None, target, cx) {
+                let open = Rc::new(
+                    move |_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                        cx.open_url(&url);
+                    },
+                ) as MenuAction;
+                entries.push(Some((
+                    t_with("menu.open_provider", &[("provider", provider)]),
+                    open,
+                )));
+            }
+        }
         // En un stash: aplicar solo este archivo (STASH-02).
         let stash = self.active_snapshot(cx).and_then(|s| {
             s.refs

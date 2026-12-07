@@ -10,7 +10,7 @@
 use freekraken_diff_view::status_color;
 use freekraken_git::{CommitDetail, FileChange, Oid, Signature};
 use freekraken_graph_view::format::full_date;
-use freekraken_i18n::t;
+use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{
     CompareState, Comparison, DetailState, GraphItem, NodeId, RepoSnapshot, SignatureStatus,
 };
@@ -206,6 +206,27 @@ impl Workspace {
     }
 
     /// Panel de la comparación de dos commits.
+    /// Comparación en la web del proveedor (HOST-06), si no es contra el
+    /// árbol de trabajo.
+    fn compare_on_provider(
+        &self,
+        comparison: &Comparison,
+        cx: &App,
+    ) -> Option<(String, &'static str)> {
+        if comparison.to_workdir() {
+            return None;
+        }
+        let (base, head) = (comparison.base.to_string(), comparison.target.to_string());
+        self.provider_url(
+            None,
+            freekraken_hosting::WebTarget::Compare {
+                base: &base,
+                head: &head,
+            },
+            cx,
+        )
+    }
+
     fn render_comparison(
         &self,
         comparison: &Comparison,
@@ -279,6 +300,19 @@ impl Workspace {
                                 })),
                         )
                     })
+                    .when_some(
+                        self.compare_on_provider(comparison, cx),
+                        |this, (url, provider)| {
+                            this.child(
+                                Button::new("compare-provider")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ExternalLink))
+                                    .hint(t_with("menu.open_provider", &[("provider", provider)]))
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        },
+                    )
                     .child(
                         Button::new("close-compare")
                             .ghost()

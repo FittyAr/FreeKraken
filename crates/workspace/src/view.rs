@@ -79,6 +79,10 @@ pub struct Workspace {
     pub(crate) cloning: Option<crate::repo_tools::CloneJob>,
     /// Cuentas, PRs, issues y Launchpad.
     pub(crate) hosting: crate::hosting::HostingState,
+    /// Reglas y emails para avisar antes del commit (COMMIT-09).
+    pub(crate) commit_checks: crate::commit_rules::CommitChecks,
+    /// Gestores de issues externos (Jira, Trello) de cada repo.
+    pub(crate) trackers: crate::trackers::Trackers,
     /// Terminal integrada visible bajo el área central.
     pub(crate) terminal_open: bool,
     /// Vista de worktrees y agentes de código.
@@ -180,6 +184,8 @@ impl Workspace {
             background_ops: HashSet::new(),
             cloning: None,
             hosting: crate::hosting::HostingState::default(),
+            commit_checks: crate::commit_rules::CommitChecks::default(),
+            trackers: crate::trackers::Trackers::default(),
             terminal_open: false,
             agents: crate::agents::AgentsState::default(),
             ai_busy: false,
@@ -1544,6 +1550,16 @@ impl Render for Workspace {
                     this.open_accounts(window, cx);
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ManageSshKeys, window, cx| {
+                    this.open_ssh_keys(window, cx);
+                }),
+            )
+            .on_action(cx.listener(
+                |this, _: &crate::actions::ConfigureIssueTracker, window, cx| {
+                    this.open_tracker_form(window, cx);
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &crate::actions::ToggleLaunchpad, _, cx| {
                     this.toggle_launchpad(cx);

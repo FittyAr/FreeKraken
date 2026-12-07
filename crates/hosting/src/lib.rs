@@ -13,8 +13,12 @@ mod gitea;
 mod github;
 mod gitlab;
 mod http;
+mod refresh;
 mod remote;
+mod ssh_keys;
 mod store;
+mod suggestion;
+mod tracker;
 mod watch;
 mod web;
 
@@ -26,9 +30,13 @@ mod mock;
 mod tests;
 
 pub use credentials::GitPrompt;
-pub use device::{DeviceCode, DeviceFlow, DevicePoll};
+pub use device::{DeviceCode, DeviceFlow, DevicePoll, Grant, refresh_grant};
+pub use refresh::{RefreshInfo, connect_stored, load_refresh, save_refresh, stored_token};
 pub use remote::{RepoRef, hostname, parse_remote};
+pub use ssh_keys::{KeygenError, SshKey, generate as generate_ssh_key, list_keys as list_ssh_keys};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
+pub use suggestion::{Suggestion, apply_suggestion, suggestions};
+pub use tracker::{TrackerConfig, TrackerKind, tracker_issues};
 pub use watch::{PullFilter, WatchEvent, Watched, watch_events};
 pub use web::{WebTarget, web_url};
 
@@ -178,6 +186,28 @@ pub enum HostError {
     MissingToken,
     #[error("llavero del sistema: {0}")]
     Keyring(String),
+    /// La organización exige autorizar el token con su inicio de sesión
+    /// único (SSO/SAML); trae la dirección para hacerlo, si el proveedor la
+    /// da.
+    #[error("la organización exige autorizar el token con su inicio de sesión único")]
+    SsoRequired(Option<String>),
+    /// Al token le faltan permisos (scopes) para esta operación.
+    #[error("al token le faltan permisos: {0}")]
+    MissingScopes(String),
+}
+
+impl HostError {
+    /// Si hay que volver a conectar la cuenta (o autorizar el token) para
+    /// seguir.
+    pub fn needs_reauth(&self) -> bool {
+        matches!(
+            self,
+            HostError::Unauthorized
+                | HostError::MissingToken
+                | HostError::SsoRequired(_)
+                | HostError::MissingScopes(_)
+        )
+    }
 }
 
 pub type Result<T, E = HostError> = std::result::Result<T, E>;
@@ -261,6 +291,82 @@ pub struct CheckRun {
     pub name: String,
     pub status: CheckStatus,
     pub url: Option<String>,
+    /// Identificador en el proveedor (job de GitHub Actions, pipeline de
+    /// GitLab), para pedir sus pasos.
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// Paso de un check: un paso de un job (GitHub Actions) o un job de un
+/// pipeline (GitLab).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckStep {
+    pub name: String,
+    pub status: CheckStatus,
+    pub url: Option<String>,
+}
+
+/// Comentario de revisión sobre unas líneas de un archivo del PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewComment {
+    pub author: String,
+    #[serde(default)]
+    pub author_avatar: Option<String>,
+    pub body: String,
+    /// Ruta del archivo en la rama del PR.
+    pub path: String,
+    /// Última línea comentada en la versión nueva del archivo (1 en
+    /// adelante); `None` si el comentario quedó obsoleto.
+    pub line: Option<u64>,
+    /// Primera línea, si el comentario abarca varias.
+    #[serde(default)]
+    pub start_line: Option<u64>,
+    pub created: i64,
+}
+
+/// Condición de una regla del repo sobre un texto (mensaje o email).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulePattern {
+    pub operator: PatternOperator,
+    pub pattern: String,
+    /// La regla exige que el texto **no** cumpla la condición.
+    pub negate: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PatternOperator {
+    StartsWith,
+    EndsWith,
+    Contains,
+    Regex,
+}
+
+impl RulePattern {
+    /// Si `text` cumple la regla. Una expresión regular que no se entiende
+    /// se da por cumplida: el proveedor dirá la última palabra.
+    pub fn allows(&self, text: &str) -> bool {
+        let found = match self.operator {
+            PatternOperator::StartsWith => text.starts_with(&self.pattern),
+            PatternOperator::EndsWith => text.ends_with(&self.pattern),
+            PatternOperator::Contains => text.contains(&self.pattern),
+            PatternOperator::Regex => match regex::Regex::new(&self.pattern) {
+                Ok(re) => re.is_match(text),
+                Err(_) => return true,
+            },
+        };
+        found != self.negate
+    }
+}
+
+/// Protección y reglas de una rama en el proveedor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchRules {
+    /// La rama está protegida (no admite push directo o lo limita).
+    pub protected: bool,
+    /// Patrón que debe cumplir el mensaje de cada commit.
+    pub message_pattern: Option<RulePattern>,
+    /// Patrón que debe cumplir el email del autor.
+    pub email_pattern: Option<RulePattern>,
 }
 
 /// Pull request (merge request en GitLab).
@@ -331,6 +437,19 @@ pub struct Issue {
     /// sola.
     #[serde(default)]
     pub assignees: Vec<String>,
+    /// Clave visible en gestores que no numeran (`PROJ-123` en Jira); sin
+    /// ella se muestra `#número`.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+impl Issue {
+    /// Referencia para mostrar: la clave o `#número`.
+    pub fn reference(&self) -> String {
+        self.key
+            .clone()
+            .unwrap_or_else(|| format!("#{}", self.number))
+    }
 }
 
 /// Datos para crear un PR.
@@ -346,6 +465,9 @@ pub struct NewPullRequest {
     /// Personas asignadas (su login). Bitbucket y Azure DevOps no tienen
     /// asignados en los PRs: ahí se ignoran.
     pub assignees: Vec<String>,
+    /// Dueño del fork de donde sale la rama, cuando el PR va del fork al
+    /// repo original (`dueño:rama` en GitHub y Gitea).
+    pub source_owner: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -451,6 +573,31 @@ pub trait Host: Send + Sync {
     /// PRs e issues abiertos de la cuenta en todos sus repos: PRs propios o
     /// con revisión pedida e issues asignadas.
     fn my_items(&self) -> Result<AccountItems> {
+        Err(HostError::Unsupported)
+    }
+    /// Relanza todos los checks del PR, no solo los fallidos.
+    fn rerun_all_checks(&self, _repo: &RepoRef, _number: u64) -> Result<()> {
+        Err(HostError::Unsupported)
+    }
+    /// Pasos de un check (los pasos de un job o los jobs de un pipeline).
+    fn check_steps(&self, _repo: &RepoRef, _check: &CheckRun) -> Result<Vec<CheckStep>> {
+        Err(HostError::Unsupported)
+    }
+    /// Comentarios de revisión sobre líneas de archivos del PR (de donde
+    /// salen las sugerencias de código).
+    fn review_comments(&self, _repo: &RepoRef, _number: u64) -> Result<Vec<ReviewComment>> {
+        Err(HostError::Unsupported)
+    }
+    /// Protección y reglas de `branch` (sin regla: todo vacío).
+    fn branch_rules(&self, _repo: &RepoRef, _branch: &str) -> Result<BranchRules> {
+        Err(HostError::Unsupported)
+    }
+    /// Emails de la cuenta (verificados cuando el proveedor lo distingue).
+    fn emails(&self) -> Result<Vec<String>> {
+        Err(HostError::Unsupported)
+    }
+    /// Sube una clave SSH pública a la cuenta.
+    fn add_ssh_key(&self, _title: &str, _public_key: &str) -> Result<()> {
         Err(HostError::Unsupported)
     }
     /// Publica una revisión: aprobar, pedir cambios o solo comentar.

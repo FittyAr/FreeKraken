@@ -446,7 +446,8 @@ impl GitCli {
         )
     }
 
-    pub(crate) fn is_ancestor(&self, ancestor: &str, of: &str) -> bool {
+    /// `ancestor` es antepasado de `of` (o el mismo commit).
+    pub fn is_ancestor(&self, ancestor: &str, of: &str) -> bool {
         self.run_code(&["merge-base", "--is-ancestor", ancestor, of])
             .is_ok_and(|(code, _)| code == Some(0))
     }

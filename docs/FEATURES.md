@@ -105,7 +105,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge»); pendiente: «… y push» y «Commit y merge» | 2 |
 | COMMIT-07 | Editar el mensaje de HEAD en el panel de detalle (amend de solo mensaje); pendiente | 2 |
 | COMMIT-08 | Deshacer el último commit (soft reset; el mensaje vuelve al cuadro) | 2 |
-| COMMIT-09 | Avisos: rama protegida, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta | 4 |
+| COMMIT-09 | Avisos: rama protegida, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta; pendiente: reglas de rama de Bitbucket y Azure DevOps | 4 |
 | COMMIT-10 | Identidad: config global o local, o una identidad por cuenta gestionada por la app (exportable con `includeIf`) | 2/4 |
 | COMMIT-11 | Borradores de mensaje persistidos por repo y rama | 2 |
 | COMMIT-12 | Advertir al commitear archivos que aún tienen marcadores de conflicto | 3 |
@@ -253,11 +253,11 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| HOST-01 | Proveedores: GitHub (+ Enterprise Server), GitLab (+ self-managed), Bitbucket (Cloud + Data Center), Azure DevOps (+ Server), Forgejo/Gitea | 4 |
+| HOST-01 | Proveedores: GitHub (+ Enterprise Server), GitLab (+ self-managed), Bitbucket (Cloud + Data Center), Azure DevOps (+ Server), Forgejo/Gitea; pendiente: Bitbucket Data Center | 4 |
 | HOST-02 | Varias cuentas por proveedor; asignación de cuenta por repo; cerrar sesión conservando o borrando asignaciones | 4 |
 | HOST-03 | OAuth device flow o PAT; tokens de vida corta con refresco; diálogos de token inválido o caducado | 4 |
 | HOST-04 | Detectar la versión y capacidades de las instancias self-hosted | 4 |
-| HOST-05 | Avatares del proveedor e iconos de proveedor en remotos y etiquetas | 4 |
+| HOST-05 | Avatares del proveedor e iconos de proveedor en remotos y etiquetas (hoy, iniciales del proveedor; pendiente: logotipos) | 4 |
 | HOST-06 | «Ver en el proveedor»: repo, rama, commit, archivo, comparar; crear issue en el proveedor | 4 |
 | FORK-01 | Crear fork (también al hacer push sin permisos); añadir el remoto `upstream` automáticamente | 4 |
 | FORK-02 | Comportamiento del fork: contribuir al padre o uso propio (afecta a la base de los PRs, al autocompletado de issues y a «actualizar desde») | 4 |
@@ -265,9 +265,9 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | PR-02 | Crear PR: título y descripción (plantillas; IA opcional), revisores, asignados, etiquetas, borrador, aviso de conflictos; PRs apilados | 4 |
 | PR-03 | Vista del PR: editar metadatos, comentarios, estado de los checks, sugerencias de código, merge del PR (merge, squash o rebase) | 4 |
 | PR-04 | Previsualizar el PR dentro de la app (diff de la punta del PR contra su base común con la rama destino) | 4 |
-| PR-05 | Checkout de un PR (también desde forks, con remotos temporales que se podan cuando el PR se cierra) o en un worktree nuevo | 4 |
-| PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos | 4 |
-| PR-07 | «Ver cambios de #N» y navegación por la pila de PRs, con «rebasear la pila» | 4 |
+| PR-05 | Checkout de un PR (también desde forks, por URL o por la ref del PR sin remotos temporales; las ramas `pr/N` de PRs que ya no están abiertos se podan) o en un worktree nuevo | 4 |
+| PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos; los pasos, solo en GitHub y GitLab | 4 |
+| PR-07 | «Ver cambios de #N» y navegación por la pila de PRs, con «rebasear la pila»; pendiente: navegación y «rebasear la pila» (al crear se sugiere apilar) | 4 |
 | ISS-01 | Sección Issues: GitHub, GitLab, Jira (JQL), Azure Boards, Trello; filtros; preview al hover | 4 |
 | ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar | 4 |
 | ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |

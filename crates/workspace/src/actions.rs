@@ -58,6 +58,8 @@ actions!(
         UpdateSubmodules,
         LfsPull,
         ManageAccounts,
+        ManageSshKeys,
+        ConfigureIssueTracker,
         ToggleLaunchpad,
         RefreshHosting,
         CreatePullRequest,
