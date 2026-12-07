@@ -6,7 +6,10 @@ extern crate gpui_kit as gpui;
 
 mod encoding;
 
-pub use encoding::{Decoded, decode, encode, language_for};
+pub use encoding::{
+    Decoded, EncodingChoice, Unmappable, choices, decode, decode_as, encode, language_for,
+    try_encode,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +18,7 @@ use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Editor, EditorState, InputEvent};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::text::TextView;
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -67,11 +71,23 @@ struct OpenFile {
     state: Entity<EditorState>,
     /// Texto en disco (para saber si hay cambios).
     saved: String,
+    /// Codificación con la que se guarda.
     encoding: &'static encoding_rs::Encoding,
     bom: bool,
+    /// Codificación del archivo en disco (cambiarla también es un cambio).
+    saved_encoding: EncodingChoice,
     lossy: bool,
     markdown: bool,
     _changes: Subscription,
+}
+
+impl OpenFile {
+    fn choice(&self) -> EncodingChoice {
+        EncodingChoice {
+            encoding: self.encoding,
+            bom: self.bom,
+        }
+    }
 }
 
 /// Editor de un archivo.
@@ -118,29 +134,34 @@ impl FileEditor {
             .map(|f| f.state.read(cx).value().to_string())
     }
 
-    /// Hay cambios sin guardar.
+    /// Hay cambios sin guardar (en el texto o en la codificación).
     pub fn is_dirty(&self, cx: &App) -> bool {
-        self.file
-            .as_ref()
-            .is_some_and(|f| f.state.read(cx).value().as_ref() != f.saved)
+        self.file.as_ref().is_some_and(|f| {
+            f.state.read(cx).value().as_ref() != f.saved || f.choice() != f.saved_encoding
+        })
+    }
+
+    /// Codificación con la que se guardará el archivo abierto.
+    pub fn encoding(&self) -> Option<EncodingChoice> {
+        self.file.as_ref().map(OpenFile::choice)
+    }
+
+    /// Lee `path` con el límite de tamaño del editor.
+    fn read(path: &Path) -> Result<Vec<u8>, String> {
+        const MAX: u64 = 4 * 1024 * 1024;
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.len() > MAX => Err(t("editor.too_big")),
+            Ok(_) => std::fs::read(path).map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     /// Abre `path`. Los binarios y los archivos de más de 4 MB no se abren.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        const MAX: u64 = 4 * 1024 * 1024;
-        let bytes = match std::fs::metadata(&path) {
-            Ok(meta) if meta.len() > MAX => {
-                self.error = Some(t("editor.too_big"));
-                cx.notify();
-                return;
-            }
-            Ok(_) => std::fs::read(&path),
-            Err(err) => Err(err),
-        };
-        let bytes = match bytes {
+        let bytes = match Self::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.error = Some(err.to_string());
+                self.error = Some(err);
                 cx.notify();
                 return;
             }
@@ -153,6 +174,65 @@ impl FileEditor {
             return;
         }
         let decoded = decode(&bytes);
+        self.load(path, decoded, window, cx);
+    }
+
+    /// Vuelve a leer el archivo con la codificación que elige el usuario
+    /// (cuando la detectada no era la buena). No se hace con cambios sin
+    /// guardar, que se perderían.
+    pub fn reopen_with(
+        &mut self,
+        encoding: &'static encoding_rs::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.path().map(Path::to_path_buf) else {
+            return;
+        };
+        if self.is_dirty(cx) {
+            self.error = Some(t("editor.reopen_dirty"));
+            cx.notify();
+            return;
+        }
+        match Self::read(&path) {
+            Ok(bytes) => self.load(path, decode_as(&bytes, encoding), window, cx),
+            Err(err) => {
+                self.error = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Guarda el archivo en otra codificación. Si el texto tiene caracteres
+    /// que no caben en ella, no se guarda y se avisa.
+    pub fn save_with(
+        &mut self,
+        choice: EncodingChoice,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
+        let Some(file) = &mut self.file else {
+            return Err(t("editor.nothing_open"));
+        };
+        let previous = file.choice();
+        file.encoding = choice.encoding;
+        file.bom = choice.bom;
+        let result = self.save(cx);
+        if result.is_err()
+            && let Some(file) = &mut self.file
+        {
+            file.encoding = previous.encoding;
+            file.bom = previous.bom;
+        }
+        result
+    }
+
+    fn load(
+        &mut self,
+        path: PathBuf,
+        decoded: Decoded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let language = language_for(&path);
         let state = cx.new(|cx| EditorState::new(window, cx).language(language.clone()));
         let text = decoded.text.clone();
@@ -171,6 +251,10 @@ impl FileEditor {
             saved: decoded.text,
             encoding: decoded.encoding,
             bom: decoded.bom,
+            saved_encoding: EncodingChoice {
+                encoding: decoded.encoding,
+                bom: decoded.bom,
+            },
             lossy: decoded.lossy,
             markdown: language == "markdown",
             _changes: changes,
@@ -184,9 +268,19 @@ impl FileEditor {
             return Err(t("editor.nothing_open"));
         };
         let text = file.state.read(cx).value().to_string();
-        let bytes = encode(&text, file.encoding, file.bom);
+        let bytes = try_encode(&text, file.encoding, file.bom).map_err(|err| {
+            t_with(
+                "editor.unmappable",
+                &[
+                    ("char", &err.first.to_string()),
+                    ("encoding", file.encoding.name()),
+                ],
+            )
+        })?;
         std::fs::write(&file.path, bytes).map_err(|err| err.to_string())?;
         file.saved = text;
+        file.saved_encoding = file.choice();
+        self.error = None;
         cx.notify();
         Ok(file.path.clone())
     }
@@ -226,6 +320,69 @@ impl FileEditor {
     }
 }
 
+impl FileEditor {
+    /// Botón con la codificación actual y su menú: reabrir el archivo con
+    /// otra (si la detectada no era la buena) o guardarlo con otra.
+    fn encoding_menu(
+        current: EncodingChoice,
+        dirty: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity();
+        Button::new("editor-encoding")
+            .xsmall()
+            .ghost()
+            .label(current.label())
+            .accessibility_label(t_with("editor.encoding", &[("encoding", &current.label())]))
+            .tooltip(t("editor.encoding_hint"))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu
+                    .scrollable(true)
+                    .max_h(px(420.))
+                    .item(PopupMenuItem::label(t("editor.reopen_with")));
+                let mut seen = Vec::new();
+                for choice in choices() {
+                    // Reabrir no distingue el BOM: se detecta en el archivo.
+                    if seen.contains(&choice.encoding) {
+                        continue;
+                    }
+                    seen.push(choice.encoding);
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(choice.encoding.name())
+                            .checked(choice.encoding == current.encoding)
+                            .disabled(dirty)
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.reopen_with(choice.encoding, window, cx);
+                                });
+                            }),
+                    );
+                }
+                menu = menu
+                    .separator()
+                    .item(PopupMenuItem::label(t("editor.save_with")));
+                for choice in choices() {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(choice.label())
+                            .checked(choice == current)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| match this.save_with(choice, cx) {
+                                    Ok(path) => cx.emit(EditorEvent::Saved(path)),
+                                    Err(err) => {
+                                        this.error = Some(err);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+}
+
 impl Render for FileEditor {
     #[allow(
         clippy::too_many_lines,
@@ -248,11 +405,7 @@ impl Render for FileEditor {
                 );
         };
         let name = file.path.display().to_string();
-        let encoding = if file.bom {
-            format!("{} BOM", file.encoding.name())
-        } else {
-            file.encoding.name().to_owned()
-        };
+        let encoding = file.choice();
         let markdown = file.markdown;
         let preview = self.preview && markdown;
         let toolbar = h_flex()
@@ -270,12 +423,7 @@ impl Render for FileEditor {
                     .text_sm()
                     .child(if dirty { format!("● {name}") } else { name }),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(encoding),
-            )
+            .child(Self::encoding_menu(encoding, dirty, cx))
             .when(markdown, |this| {
                 this.child(
                     Button::new("editor-preview")
@@ -387,6 +535,70 @@ mod tests {
         assert_eq!(saved, path);
         assert_eq!(std::fs::read(&path).unwrap(), b"ma\xf1ana, ya");
         assert!(!editor.read_with(cx, super::FileEditor::is_dirty));
+    }
+
+    #[gpui::test]
+    fn the_encoding_is_chosen_by_hand(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("menu.txt");
+        // UTF-8 válido que en realidad se escribió en Windows-1252.
+        std::fs::write(&path, b"caf\xc3\xa9").unwrap();
+        cx.update(|cx| {
+            freekraken_ui::init(cx);
+            init(cx);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(cx));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.open(path.clone(), window, cx);
+        });
+        assert_eq!(
+            editor.read_with(cx, super::FileEditor::text).unwrap(),
+            "café"
+        );
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.reopen_with(encoding_rs::WINDOWS_1252, window, cx);
+        });
+        assert_eq!(
+            editor.read_with(cx, super::FileEditor::text).unwrap(),
+            "cafÃ©"
+        );
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.encoding()).unwrap().encoding,
+            encoding_rs::WINDOWS_1252
+        );
+        assert!(!editor.read_with(cx, super::FileEditor::is_dirty));
+
+        // Guardar en UTF-16 con BOM reescribe el archivo en esa codificación.
+        let utf16 = EncodingChoice {
+            encoding: encoding_rs::UTF_16LE,
+            bom: true,
+        };
+        editor.update(cx, |e, cx| e.save_with(utf16, cx)).unwrap();
+        let mut expected = vec![0xFF, 0xFE];
+        for unit in "cafÃ©".encode_utf16() {
+            expected.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+
+        // Un carácter que no cabe en la codificación impide guardar.
+        editor.update_in(cx, |editor, window, cx| {
+            let state = editor.file.as_ref().unwrap().state.clone();
+            state.update(cx, |s, cx| s.set_value("✓", window, cx));
+        });
+        let latin = EncodingChoice {
+            encoding: encoding_rs::WINDOWS_1252,
+            bom: false,
+        };
+        assert!(editor.update(cx, |e, cx| e.save_with(latin, cx)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+        assert_eq!(editor.read_with(cx, |e, _| e.encoding()), Some(utf16));
+
+        // Con cambios sin guardar no se reabre (se perderían).
+        editor.update_in(cx, |editor, window, cx| {
+            editor.reopen_with(encoding_rs::UTF_8, window, cx);
+        });
+        assert_eq!(editor.read_with(cx, super::FileEditor::text).unwrap(), "✓");
     }
 
     #[gpui::test]

@@ -673,6 +673,12 @@ editor:
   save_stage: "Guardar y preparar"
   close: "Cerrar editor"
   lossy: "Codificación %{encoding}: algunos caracteres no se pudieron leer"
+  encoding: "Codificación: %{encoding}"
+  encoding_hint: "Reabrir o guardar con otra codificación"
+  reopen_with: "Reabrir con la codificación"
+  save_with: "Guardar con la codificación"
+  reopen_dirty: "Guarda o deshaz los cambios antes de reabrir el archivo con otra codificación."
+  unmappable: "No se guardó: «%{char}» no se puede escribir en %{encoding}."
   saved: "Guardado %{path}"
   edit_file: "Editar archivo"
 

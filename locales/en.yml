@@ -673,6 +673,12 @@ editor:
   save_stage: "Save and stage"
   close: "Close editor"
   lossy: "Encoding %{encoding}: some characters could not be read"
+  encoding: "Encoding: %{encoding}"
+  encoding_hint: "Reopen or save with another encoding"
+  reopen_with: "Reopen with encoding"
+  save_with: "Save with encoding"
+  reopen_dirty: "Save or undo your changes before reopening the file with another encoding."
+  unmappable: "Not saved: “%{char}” can't be written in %{encoding}."
   saved: "Saved %{path}"
   edit_file: "Edit file"
 
