@@ -134,6 +134,25 @@ fn reads_upstream_and_ahead_behind() {
 }
 
 #[test]
+fn counts_commits_between_branches_and_reads_config() {
+    let repo = history();
+    let main = oid(&repo.git(&["rev-parse", "main"]));
+    let dev = oid(&repo.git(&["rev-parse", "dev"]));
+    let gix = open(&repo);
+    // `dev` sale de main y suma un commit; main no avanzó después.
+    assert_eq!(gix.ahead_behind(dev, main).unwrap(), (1, 0));
+    assert_eq!(gix.ahead_behind(main, dev).unwrap(), (0, 1));
+
+    repo.git(&["config", "branch.dev.freekrakenBase", "main"]);
+    let gix = open(&repo);
+    assert_eq!(
+        gix.config_string("branch.dev.freekrakenBase").as_deref(),
+        Some("main")
+    );
+    assert_eq!(gix.config_string("branch.main.freekrakenBase"), None);
+}
+
+#[test]
 fn reads_stashes_newest_first() {
     let repo = history();
     let base = repo.head();

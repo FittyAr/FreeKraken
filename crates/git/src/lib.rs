@@ -198,6 +198,19 @@ pub trait RepoReader: Send + Sync {
         let _ = (limit, cancel);
         Ok(Vec::new())
     }
+
+    /// Commits de `a` que no están en `b` y de `b` que no están en `a`
+    /// (por delante y por detrás).
+    fn ahead_behind(&self, a: Oid, b: Oid) -> Result<(u32, u32)> {
+        let _ = (a, b);
+        Err(GitError::Backend("ahead_behind no disponible".into()))
+    }
+
+    /// Valor de texto de la configuración del repo (`branch.x.merge`).
+    fn config_string(&self, key: &str) -> Option<String> {
+        let _ = key;
+        None
+    }
 }
 
 /// Extrae los `Co-authored-by: Nombre <email>` de un mensaje.

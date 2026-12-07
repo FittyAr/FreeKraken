@@ -376,6 +376,23 @@ impl RepoReader for GixRepo {
     fn wip_file_diff(&self, path: &Path, side: WipSide, context: u32) -> Result<FileDiff> {
         worktree::wip_file_diff(&self.local(), path, side, context)
     }
+
+    fn ahead_behind(&self, a: Oid, b: Oid) -> Result<(u32, u32)> {
+        let counts = self
+            .local()
+            .ahead_behind_counts(to_gix(a)?, to_gix(b)?)
+            .map_err(be)?;
+        Ok((
+            u32::try_from(counts.ahead).unwrap_or(u32::MAX),
+            u32::try_from(counts.behind).unwrap_or(u32::MAX),
+        ))
+    }
+
+    fn config_string(&self, key: &str) -> Option<String> {
+        let repo = self.local();
+        let value = repo.config_snapshot().string(key)?;
+        Some(value.to_str_lossy().into_owned())
+    }
 }
 
 fn read_head(repo: &gix::Repository) -> Result<Head> {
