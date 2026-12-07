@@ -859,6 +859,7 @@ terminal:
   hide: "Ocultar el panel (Ctrl+`)"
   label: "Terminal"
   label_titled: "Terminal: %{title}"
+  output_many: "%{count} líneas nuevas; las últimas: %{lines}"
 
 theme:
   title: "Elegir tema"
@@ -1090,6 +1091,8 @@ prefs:
     shell_hint: "Vacío: la shell del sistema."
     font_size: "Tamaño de letra"
     scrollback: "Líneas de historial"
+    announce_output: "Anunciar la salida nueva al lector de pantalla"
+    announce_output_hint: "Con la terminal enfocada, lee lo que escriben los programas tras una pausa breve; las salidas largas se resumen."
   ai:
     title: "IA"
     description: "Opcional. Al usarla se envía al proveedor elegido el diff o el commit sobre el que se pide ayuda, y nada más."

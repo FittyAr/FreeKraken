@@ -694,6 +694,13 @@ impl Workspace {
                             |s| f64::from(s.terminal.scrollback),
                             |s, v| s.terminal.scrollback = to_u32(v),
                         ),
+                    ))
+                    .item(described(
+                        "prefs.terminal.announce_output",
+                        f.switch(
+                            |s| s.terminal.announce_output,
+                            |s, v| s.terminal.announce_output = v,
+                        ),
                     )),
             );
 

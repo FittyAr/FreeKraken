@@ -48,6 +48,7 @@ notify_comments = false
 font_size = 13.0
 scrollback = 10000
 panel_height = 280.0
+announce_output = true
 
 [updates]
 check = true

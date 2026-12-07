@@ -229,6 +229,7 @@ impl Workspace {
             shell: self.settings.terminal.shell.clone(),
             font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
+            announce_output: self.settings.terminal.announce_output,
         };
         let spawn = self.services.spawn_shells;
         let view = cx.new(|cx| {

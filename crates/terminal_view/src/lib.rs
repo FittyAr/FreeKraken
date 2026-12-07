@@ -2,6 +2,10 @@
 //! rejilla VT de `alacritty_terminal` pintada en GPUI. Se selecciona texto
 //! con el ratón (doble clic: palabra; triple: línea) y se copia con
 //! Ctrl+Mayús+C (⌘C en macOS).
+//!
+//! Con el lector de pantalla activo, la terminal expone también el historial
+//! fuera de pantalla y anuncia sola la salida nueva cuando tiene el foco (ver
+//! [`a11y`]).
 
 extern crate gpui_kit as gpui;
 
@@ -16,20 +20,22 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use freekraken_i18n::{t, t_with};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::component::ActiveTheme as _;
+use gpui::component::live_region::LiveRegion;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
@@ -58,6 +64,8 @@ pub struct TerminalOptions {
     pub shell: Option<String>,
     pub font_size: f32,
     pub scrollback: usize,
+    /// Anunciar al lector de pantalla la salida nueva.
+    pub announce_output: bool,
 }
 
 /// Puente de los eventos del hilo del PTY al hilo de la interfaz.
@@ -119,6 +127,22 @@ pub struct TerminalView {
     cell_width: f32,
     /// Se está arrastrando una selección.
     selecting: bool,
+    speech: Speech,
+}
+
+/// Lo del lector de pantalla: anuncios de la salida nueva (ver
+/// [`a11y::Announcer`]).
+#[derive(Default)]
+struct Speech {
+    enabled: bool,
+    announcer: a11y::Announcer,
+    task: Option<Task<()>>,
+    /// Último anuncio con su número: cada uno es un nodo nuevo, para que se
+    /// lea aunque repita el texto.
+    announcement: Option<(usize, String)>,
+    /// Estado de la ventana en el último pintado.
+    a11y_active: bool,
+    focused: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -173,6 +197,10 @@ impl TerminalView {
             origin: Point::default(),
             cell_width: options.font_size * 0.6,
             selecting: false,
+            speech: Speech {
+                enabled: options.announce_output,
+                ..Speech::default()
+            },
         }
     }
 
@@ -192,6 +220,10 @@ impl TerminalView {
             origin: Point::default(),
             cell_width: options.font_size * 0.6,
             selecting: false,
+            speech: Speech {
+                enabled: options.announce_output,
+                ..Speech::default()
+            },
         }
     }
 
@@ -282,7 +314,14 @@ impl TerminalView {
 
     fn on_term_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
         match event {
-            TermEvent::Wakeup | TermEvent::MouseCursorDirty | TermEvent::CursorBlinkingChange => {
+            TermEvent::Wakeup => {
+                if self.speech.enabled && self.speech.a11y_active {
+                    self.speech.announcer.output(Instant::now());
+                    self.schedule_announcement(cx);
+                }
+                cx.notify();
+            }
+            TermEvent::MouseCursorDirty | TermEvent::CursorBlinkingChange => {
                 cx.notify();
             }
             TermEvent::Title(title) => {
@@ -315,6 +354,85 @@ impl TerminalView {
                 cx.notify();
             }
         }
+    }
+
+    /// Programa el siguiente vistazo a la salida, si no hay uno ya.
+    fn schedule_announcement(&mut self, cx: &mut Context<Self>) {
+        if self.speech.task.is_some() {
+            return;
+        }
+        let Some(wait) = self.speech.announcer.wait(Instant::now()) else {
+            return;
+        };
+        self.speech.task = Some(cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.speech.task = None;
+                this.check_output(cx);
+            });
+        }));
+    }
+
+    /// Mira la salida y, si toca, la anuncia.
+    fn check_output(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .speech
+            .announcer
+            .wait(now)
+            .is_some_and(|wait| !wait.is_zero())
+        {
+            self.schedule_announcement(cx);
+            return;
+        }
+        let snapshot = self.with_term(|t| output_snapshot(t)).flatten();
+        let Some((lines, input)) = snapshot else {
+            self.speech.announcer.reset();
+            return;
+        };
+        if let Some(said) = self.speech.announcer.take(now, lines, &input)
+            && self.speech.focused
+        {
+            let n = self.speech.announcement.as_ref().map_or(0, |(n, _)| n + 1);
+            self.speech.announcement = Some((n, announcement_text(&said)));
+            cx.notify();
+        }
+    }
+
+    /// Líneas del historial por encima de lo visible, para el lector.
+    fn history_rows(&self) -> Vec<String> {
+        self.with_term(|t| history_above(t.grid(), a11y::HISTORY_LINES))
+            .unwrap_or_default()
+    }
+
+    /// Líneas para el lector: el historial (si está activo) y las visibles.
+    fn a11y_lines(
+        &mut self,
+        rows: &[Row],
+        cursor: Option<(usize, usize)>,
+        focused: bool,
+        window: &Window,
+    ) -> (Vec<a11y::Line>, Option<(usize, usize)>) {
+        let a11y_active = window.is_a11y_active();
+        if a11y_active != self.speech.a11y_active {
+            // Al activarse el lector, lo que ya había no es nuevo.
+            self.speech.announcer.reset();
+        }
+        self.speech.a11y_active = a11y_active;
+        self.speech.focused = focused;
+        // El historial solo se prepara si alguien lo va a leer.
+        let history = if a11y_active {
+            self.history_rows()
+        } else {
+            Vec::new()
+        };
+        let texts: Vec<&str> = history
+            .iter()
+            .map(String::as_str)
+            .chain(rows.iter().map(|(text, _)| text.as_str()))
+            .collect();
+        let cursor = cursor.map(|(row, column)| (row + history.len(), column));
+        a11y::lines(&texts, cursor)
     }
 
     fn set_size(&mut self, size: GridSize, cx: &mut Context<Self>) {
@@ -547,6 +665,72 @@ impl TerminalView {
     }
 }
 
+/// Texto de una línea de la rejilla, sin el relleno del final.
+fn line_text(grid: &Grid<Cell>, line: Line) -> String {
+    let row = &grid[line];
+    let mut text = String::with_capacity(grid.columns());
+    for column in 0..grid.columns() {
+        let cell = &row[Column(column)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        text.push(if cell.c == '\0' || cell.c == '\t' {
+            ' '
+        } else {
+            cell.c
+        });
+        if let Some(extra) = cell.zerowidth() {
+            text.extend(extra.iter());
+        }
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
+/// Líneas terminadas (por encima del cursor, con parte del historial) y la
+/// del cursor, para ver qué salida es nueva. `None` con un programa a
+/// pantalla completa (editores, paginadores): la redibujan entera, así que
+/// no se anuncia; se lee navegando.
+fn output_snapshot<T>(term: &Term<T>) -> Option<(Vec<String>, String)> {
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        return None;
+    }
+    let grid = term.grid();
+    let cursor = grid.cursor.point.line;
+    let history = i32::try_from(grid.history_size().min(a11y::HISTORY_LINES)).unwrap_or_default();
+    let lines = (-history..cursor.0)
+        .map(|line| line_text(grid, Line(line)))
+        .collect();
+    Some((lines, line_text(grid, cursor)))
+}
+
+/// Hasta `max` líneas del historial justo por encima de lo que se ve.
+fn history_above(grid: &Grid<Cell>, max: usize) -> Vec<String> {
+    let offset = grid.display_offset();
+    let above = grid.history_size().saturating_sub(offset).min(max);
+    let top = -i32::try_from(offset).unwrap_or_default();
+    let first = top - i32::try_from(above).unwrap_or_default();
+    (first..top)
+        .map(|line| line_text(grid, Line(line)))
+        .collect()
+}
+
+/// Lo que se lee de la salida nueva: las líneas y, si hay más, cuántas.
+fn announcement_text(said: &a11y::Announcement) -> String {
+    let lines = said.lines.join("\n");
+    if said.total > said.lines.len() {
+        t_with(
+            "terminal.output_many",
+            &[("count", &said.total.to_string()), ("lines", &lines)],
+        )
+    } else {
+        lines
+    }
+}
+
 fn line_height(font_size: f32) -> f32 {
     (font_size * 1.35).round()
 }
@@ -623,8 +807,8 @@ impl Render for TerminalView {
             dark: theme.is_dark(),
         };
         let (rows, cursor) = self.rows(focused, base);
-        let texts: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
-        let (a11y_lines, a11y_cursor) = a11y::lines(&texts, cursor);
+        let (a11y_lines, a11y_cursor) = self.a11y_lines(&rows, cursor, focused, window);
+        let announcement = self.speech.announcement.clone().filter(|_| focused);
         let view = cx.entity().downgrade();
         let padding = 6.0;
         // Mide el espacio disponible y ajusta la rejilla a él.
@@ -683,6 +867,14 @@ impl Render for TerminalView {
             .line_height(px(line_height))
             .text_color(theme.foreground)
             .child(measure)
+            .when_some(announcement, |this, (n, text)| {
+                this.child(
+                    LiveRegion::new(("terminal-output", n), text)
+                        .absolute()
+                        .size_0()
+                        .overflow_hidden(),
+                )
+            })
             .children(rows.into_iter().map(move |(text, styles)| {
                 div()
                     .h(px(line_height))
@@ -747,6 +939,56 @@ mod tests {
         // Con el historial desplazado, la primera fila visible es una línea
         // anterior.
         assert_eq!(at(0.0, 0.0, 3).0, GridPoint::new(Line(-3), Column(0)));
+    }
+
+    #[test]
+    fn the_reader_gets_the_history_and_the_new_lines() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let config = Config {
+            scrolling_history: 100,
+            ..Config::default()
+        };
+        let mut term = Term::new(config, &grid(), VoidListener);
+        let mut parser: Processor = Processor::new();
+        for n in 1..=10 {
+            parser.advance(&mut term, format!("línea {n}\r\n").as_bytes());
+        }
+        parser.advance(&mut term, "$ git log".as_bytes());
+        // En pantalla (4 filas): 8, 9, 10 y el prompt; encima, 1 a 7.
+        let history = history_above(term.grid(), 5);
+        assert_eq!(
+            history,
+            ["línea 3", "línea 4", "línea 5", "línea 6", "línea 7"]
+        );
+        // Desplazada la vista, el historial expuesto es el que queda encima.
+        term.scroll_display(Scroll::Delta(2));
+        assert_eq!(
+            history_above(term.grid(), 100),
+            ["línea 1", "línea 2", "línea 3", "línea 4", "línea 5"]
+        );
+        term.scroll_display(Scroll::Bottom);
+
+        let (lines, input) = output_snapshot(&term).unwrap();
+        assert_eq!(lines.len(), 10);
+        assert_eq!(lines.last().map(String::as_str), Some("línea 10"));
+        assert_eq!(input, "$ git log");
+
+        // Con un programa a pantalla completa no se mira.
+        parser.advance(&mut term, b"\x1b[?1049h");
+        assert_eq!(output_snapshot(&term), None);
+
+        let said = a11y::Announcement {
+            total: 7,
+            lines: vec!["a".into(), "b".into(), "c".into()],
+        };
+        assert!(announcement_text(&said).contains('7'));
+        let short = a11y::Announcement {
+            total: 1,
+            lines: vec!["hecho".into()],
+        };
+        assert_eq!(announcement_text(&short), "hecho");
     }
 
     #[test]

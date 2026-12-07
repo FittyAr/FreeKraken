@@ -348,6 +348,9 @@ pub struct TerminalSettings {
     pub scrollback: u32,
     /// Alto del panel de terminales en píxeles (se ajusta arrastrando su borde).
     pub panel_height: f32,
+    /// Con el lector de pantalla activo y la terminal enfocada, anunciar la
+    /// salida nueva (tras una pausa breve y resumida si es larga).
+    pub announce_output: bool,
 }
 
 impl Default for TerminalSettings {
@@ -357,6 +360,7 @@ impl Default for TerminalSettings {
             font_size: 13.0,
             scrollback: 10_000,
             panel_height: 280.0,
+            announce_output: true,
         }
     }
 }

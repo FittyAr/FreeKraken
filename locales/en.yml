@@ -859,6 +859,7 @@ terminal:
   hide: "Hide the panel (Ctrl+`)"
   label: "Terminal"
   label_titled: "Terminal: %{title}"
+  output_many: "%{count} new lines; the last ones: %{lines}"
 
 theme:
   title: "Choose theme"
@@ -1090,6 +1091,8 @@ prefs:
     shell_hint: "Empty: the system shell."
     font_size: "Font size"
     scrollback: "Scrollback lines"
+    announce_output: "Announce new output to the screen reader"
+    announce_output_hint: "While the terminal has focus, reads what programs print after a short pause; long output is summarized."
   ai:
     title: "AI"
     description: "Optional. When used, only the diff or commit you ask about is sent to the chosen provider."
