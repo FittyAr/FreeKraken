@@ -535,6 +535,12 @@ impl Workspace {
                 .operation_finished(auth_failed, &self.services.git_credentials);
         }
         let path = repo.read(cx).path().display().to_string();
+        if outcome.kind == "fetch"
+            && outcome.result.is_ok()
+            && self.settings.git.prune_gone_branches
+        {
+            self.run_on(repo, Operation::PruneGoneBranches, cx);
+        }
         let background = outcome.kind == "fetch" && self.background_ops.remove(&repo.entity_id());
         if outcome.kind == "fetch" {
             self.last_fetch

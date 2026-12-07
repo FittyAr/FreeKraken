@@ -17,7 +17,7 @@ use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
-use gpui::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     h_flex, v_flex,
@@ -72,6 +72,17 @@ pub(crate) struct RepoHosting {
     /// Error de la última actualización mientras se muestran datos
     /// guardados.
     pub offline: Option<String>,
+    /// La cuenta no tiene token o el proveedor lo rechazó: hay que volver a
+    /// conectarla.
+    pub auth_failed: bool,
+}
+
+/// Cuentas que sirven para un repo (con su id) y la que usa.
+type AccountChoice = (Vec<(i32, Account)>, Option<Account>);
+
+/// Si el error pide volver a conectar la cuenta.
+pub(crate) fn needs_reauth(err: &HostError) -> bool {
+    matches!(err, HostError::Unauthorized | HostError::MissingToken)
 }
 
 /// PRs, issues y colaboradores de una recarga, cada uno con su error.
@@ -103,6 +114,7 @@ impl RepoHosting {
             Ok(lists) => lists,
             Err(err) => (Err(err.clone()), Err(err.clone()), Err(err)),
         };
+        self.auth_failed = prs.as_ref().err().is_some_and(needs_reauth);
         if let Ok(people) = people {
             self.people = people;
         }
@@ -202,6 +214,12 @@ pub(crate) struct HostingState {
     pub accounts_items: HashMap<i32, AccountHosting>,
     /// Avisos mostrados, por clave.
     pub notices: HashMap<String, NoticeTarget>,
+    /// Ya se avisó de que la app sigue abierta al cerrar la ventana.
+    pub background_announced: bool,
+    /// Estado de CI y de revisión de los PRs.
+    pub statuses: crate::pull_status::PullStatuses,
+    /// Cuentas sin token (sesión cerrada).
+    pub signed_out: std::collections::HashSet<i32>,
 }
 
 /// Operación encadenada: se lanza cuando la de tipo `after` acaba bien.
@@ -229,6 +247,14 @@ impl Workspace {
                 self.hosting.accounts = rows
                     .iter()
                     .filter_map(|row| Some((row.id, account_of(row)?)))
+                    .collect();
+                let tokens = &self.services.tokens;
+                self.hosting.signed_out = self
+                    .hosting
+                    .accounts
+                    .iter()
+                    .filter(|(_, a)| matches!(tokens.get(a), Err(HostError::MissingToken)))
+                    .map(|(id, _)| *id)
                     .collect();
             }
             Err(err) => tracing::warn!(%err, "no se pudieron leer las cuentas"),
@@ -265,10 +291,6 @@ impl Workspace {
     ) -> Option<(RepoRef, String, Option<Account>)> {
         let snapshot = repo.read(cx).snapshot()?.clone();
         let remotes = &snapshot.refs.remotes;
-        let remote = remotes
-            .iter()
-            .find(|r| r.name == "origin")
-            .or_else(|| remotes.first())?;
         let accounts = &self.hosting.accounts;
         let known = |host: &str| {
             accounts
@@ -276,7 +298,17 @@ impl Workspace {
                 .find(|(_, a)| a.serves_host(host))
                 .map(|(_, a)| a.kind)
         };
-        let repo_ref = parse_remote(remote.url.as_deref()?, &known)?;
+        let parsed = |remote: &freekraken_git::Remote| {
+            let repo_ref = parse_remote(remote.url.as_deref()?, &known)?;
+            Some((remote.clone(), repo_ref))
+        };
+        let named = |name: &str| remotes.iter().find(|r| r.name == name).and_then(parsed);
+        // En un fork se contribuye al original (`upstream`) si hay cuenta
+        // para él; si no, `origin` o el primer remoto.
+        let (remote, repo_ref) = named("upstream")
+            .filter(|(_, r)| accounts.iter().any(|(_, a)| a.matches(r)))
+            .or_else(|| named("origin"))
+            .or_else(|| remotes.first().and_then(parsed))?;
         let db_id = self
             .tabs
             .iter()
@@ -320,6 +352,7 @@ impl Workspace {
             cached_at: None,
             fetched_ms: None,
             offline: None,
+            auth_failed: false,
         });
         let changed = entry.repo != repo_ref || entry.account != account;
         entry.repo = repo_ref.clone();
@@ -384,6 +417,7 @@ impl Workspace {
                 };
                 entry.refreshing = false;
                 entry.apply(result);
+                this.refresh_pull_statuses(cx);
                 cx.notify();
             });
         })
@@ -450,6 +484,25 @@ impl Workspace {
             .map_or_default(|list| list.iter().filter(|i| filter.matches_issue(i)).collect());
         let (expanded, header) = self.section_header("pulls", "left.pulls", pulls.len(), cx);
         rows.push(header);
+        if expanded && hosting.auth_failed {
+            let user = hosting.account.as_ref().map_or("", |a| a.username.as_str());
+            rows.push(
+                hint_row(
+                    "pulls-reauth",
+                    t_with(
+                        "accounts.reauth",
+                        &[("user", user), ("provider", hosting.repo.kind.name())],
+                    ),
+                    cx,
+                )
+                .text_color(cx.theme().danger)
+                .on_click(cx.listener(|this, _, window, cx| this.open_accounts(window, cx)))
+                .into_any_element(),
+            );
+        }
+        if expanded && let Some(row) = self.account_choice_row(cx) {
+            rows.push(row);
+        }
         if expanded
             && let Some(text) = stored_data_hint(hosting.cached_at, hosting.offline.as_deref())
         {
@@ -496,6 +549,14 @@ impl Workspace {
         let url = pr.web_url.clone();
         let view = cx.entity();
         let avatar = self.provider_avatar(pr.author_avatar.as_deref(), cx);
+        let status = self
+            .active_hosting()
+            .and_then(|h| self.pull_status(&h.repo, number));
+        let status = crate::launchpad::status_cell(
+            usize::try_from(number).unwrap_or_default(),
+            status,
+            cx.theme(),
+        );
         item_row(
             SharedString::from(format!("pr-{number}")),
             if pr.draft {
@@ -509,6 +570,7 @@ impl Workspace {
             avatar,
             cx,
         )
+        .child(status)
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_pull(number, window, cx);
         }))
@@ -745,6 +807,14 @@ impl Workspace {
             return;
         };
         let target = hosting.repo.clone();
+        // Como es habitual: el fork pasa a `origin` y el original a
+        // `upstream`, salvo que el repo ya tenga un `upstream` o no salga de
+        // `origin` (entonces el fork se añade con el nombre del usuario).
+        let has_upstream = repo
+            .read(cx)
+            .snapshot()
+            .is_some_and(|s| s.refs.remotes.iter().any(|r| r.name == "upstream"));
+        let swap = hosting.remote == "origin" && !has_upstream;
         let host = self.host_for(&account);
         let task = cx.background_spawn(async move { host?.fork(&target) });
         cx.spawn_in(window, async move |this, cx| {
@@ -756,14 +826,17 @@ impl Workspace {
                         "{}",
                         t_with("fork.done", &[("name", &fork.full_name)])
                     );
-                    this.run_on(
-                        &repo,
+                    let op = if swap {
+                        freekraken_repo_state::Operation::UseFork {
+                            url: fork.clone_url,
+                        }
+                    } else {
                         freekraken_repo_state::Operation::AddRemote {
                             name: account.username.clone(),
                             url: fork.clone_url,
-                        },
-                        cx,
-                    );
+                        }
+                    };
+                    this.run_on(&repo, op, cx);
                 }
                 Err(err) => crate::view::notify_error(window, err.to_string(), cx),
             });
@@ -833,6 +906,98 @@ impl Workspace {
                 &[("provider", account.kind.name()), ("user", &account.username)]
             )
         );
+        self.load_accounts();
+        self.refresh_hosting(cx);
+        cx.notify();
+    }
+
+    /// Cuentas que sirven para el repo activo, con la que se usa.
+    fn matching_accounts(&self) -> Option<AccountChoice> {
+        let hosting = self.active_hosting()?;
+        let matching = self
+            .hosting
+            .accounts
+            .iter()
+            .filter(|(_, a)| a.matches(&hosting.repo))
+            .cloned()
+            .collect();
+        Some((matching, hosting.account.clone()))
+    }
+
+    /// Fila con la cuenta del repo y un menú para elegir otra, si hay
+    /// varias que sirven.
+    fn account_choice_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (matching, current) = self.matching_accounts()?;
+        if matching.len() < 2 {
+            return None;
+        }
+        let view = cx.entity();
+        let label = current.as_ref().map_or_default(|a| a.username.clone());
+        Some(
+            h_flex()
+                .id("account-choice")
+                .px_3()
+                .gap_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t("accounts.for_repo"))
+                .child(
+                    Button::new("account-choice-menu")
+                        .xsmall()
+                        .ghost()
+                        .label(label)
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (id, account) in &matching {
+                                let (id, view) = (*id, view.clone());
+                                menu = menu.item(
+                                    PopupMenuItem::new(format!(
+                                        "{} · {}",
+                                        account.username, account.host
+                                    ))
+                                    .checked(current.as_ref() == Some(account))
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            view.update(cx, |this, cx| this.assign_account(id, cx));
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Usa la cuenta `id` para el repo activo (se recuerda por repo).
+    pub(crate) fn assign_account(&mut self, id: i32, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let (repo, db_id) = (tab.repo.clone(), tab.db_id);
+        if let Some(db_id) = db_id
+            && let Err(err) = freekraken_db::accounts::assign(&self.services.db, db_id, Some(id))
+        {
+            tracing::warn!(%err, "no se pudo asignar la cuenta al repo");
+        }
+        self.sync_hosting(&repo, true, cx);
+        cx.notify();
+    }
+
+    /// Cierra la sesión de una cuenta: borra su token y lo guardado de ella,
+    /// pero conserva la cuenta y los repos que la tienen asignada, para
+    /// volver a iniciarla con otro token.
+    pub(crate) fn sign_out_account(&mut self, id: i32, cx: &mut Context<Self>) {
+        if let Some((_, account)) = self.hosting.accounts.iter().find(|(i, _)| *i == id) {
+            if let Err(err) = self.services.tokens.delete(account) {
+                tracing::warn!(%err, "no se pudo borrar el token");
+            }
+            let prefix = format!("{}|", account.key());
+            if let Err(err) = hosting_cache::forget(&self.services.db, &prefix) {
+                tracing::warn!(%err, "no se pudo vaciar la caché de la cuenta");
+            }
+        }
+        self.hosting.accounts_items.remove(&id);
         self.load_accounts();
         self.refresh_hosting(cx);
         cx.notify();
@@ -1173,10 +1338,10 @@ impl Render for AccountsForm {
     #[allow(clippy::too_many_lines, reason = "formulario declarativo")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let accounts: Vec<(i32, Account)> = self
-            .workspace
-            .upgrade()
-            .map_or_default(|ws| ws.read(cx).hosting.accounts.clone());
+        let (accounts, signed_out) = self.workspace.upgrade().map_or_default(|ws| {
+            let hosting = &ws.read(cx).hosting;
+            (hosting.accounts.clone(), hosting.signed_out.clone())
+        });
         let workspace = self.workspace.clone();
         let needs_user = matches!(
             self.kind,
@@ -1198,6 +1363,8 @@ impl Render for AccountsForm {
                     })
                     .children(accounts.into_iter().map(|(id, account)| {
                         let workspace = workspace.clone();
+                        let out = signed_out.contains(&id);
+                        let sign_out = workspace.clone();
                         h_flex()
                             .gap_2()
                             .text_sm()
@@ -1209,6 +1376,28 @@ impl Render for AccountsForm {
                                     .truncate()
                                     .child(format!("{} · {}", account.username, account.host)),
                             )
+                            .when(out, |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.warning)
+                                        .child(t("accounts.signed_out")),
+                                )
+                            })
+                            .when(!out, |row| {
+                                row.child(
+                                    Button::new(("account-sign-out", id.unsigned_abs() as usize))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::LogOut))
+                                        .hint(t("accounts.sign_out"))
+                                        .on_click(move |_, _, cx| {
+                                            let _ = sign_out.update(cx, |ws, cx| {
+                                                ws.sign_out_account(id, cx);
+                                            });
+                                        }),
+                                )
+                            })
                             .child(
                                 Button::new(("account-remove", id.unsigned_abs() as usize))
                                     .ghost()

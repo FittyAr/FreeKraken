@@ -481,6 +481,13 @@ impl Workspace {
                         f.switch(|s| s.git.sign_off, |s, v| s.git.sign_off = v),
                     ))
                     .item(described(
+                        "prefs.git.prune_gone",
+                        f.switch(
+                            |s| s.git.prune_gone_branches,
+                            |s, v| s.git.prune_gone_branches = v,
+                        ),
+                    ))
+                    .item(described(
                         "prefs.git.merge_tool",
                         f.text(|s| s.git.merge_tool.clone(), |s, v| s.git.merge_tool = v),
                     ))
@@ -549,6 +556,13 @@ impl Workspace {
                         f.switch(
                             |s| s.hosting.notify_comments,
                             |s, v| s.hosting.notify_comments = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.hosting.keep_running",
+                        f.switch(
+                            |s| s.hosting.keep_running,
+                            |s, v| s.hosting.keep_running = v,
                         ),
                     )),
             );
