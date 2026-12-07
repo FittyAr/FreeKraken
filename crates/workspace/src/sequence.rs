@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use freekraken_diff_view::{ConflictChoice, ConflictEvent, ConflictView};
 use freekraken_git::{ConflictKind, FileStatus, Oid};
-use freekraken_i18n::{t, t_with};
+use freekraken_i18n::{t, t_count, t_with};
 use freekraken_repo_state::{
     ConflictSide, InProgress, InProgressKind, MergeMode, Operation, Repository, ResetMode,
     sequence_of,
@@ -84,7 +84,8 @@ impl Workspace {
 
     #[allow(clippy::needless_pass_by_value, reason = "se guarda en la operación")]
     /// Fusiona `target` en la rama actual. Antes calcula, sin tocar nada,
-    /// si habrá conflictos y en ese caso avisa con la lista de archivos.
+    /// los commits que entrarían y si habrá conflictos, y lo muestra para
+    /// confirmar (con la lista de archivos en conflicto, si los hay).
     pub fn merge_into_current(
         &mut self,
         target: String,
@@ -103,31 +104,71 @@ impl Workspace {
             self.run_operation(op, cx);
             return;
         }
+        let current = self.current_branch(cx).unwrap_or_else(|| "HEAD".into());
         let theirs = target.clone();
-        let task = cx.background_spawn(async move { git.predict_conflicts("HEAD", &theirs) });
+        let task = cx.background_spawn(async move {
+            let conflicts = git.predict_conflicts("HEAD", &theirs).unwrap_or_default();
+            let preview = git
+                .commits_between("HEAD", &theirs, PREVIEW_COMMITS)
+                .unwrap_or_default();
+            (conflicts, preview)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let conflicts = task.await.unwrap_or_default();
+            let (conflicts, preview) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if conflicts.is_empty() {
+                // Nada que traer: git lo dirá sin tocar nada.
+                if preview.total == 0 && conflicts.is_empty() {
                     this.run_operation(op, cx);
                     return;
                 }
-                let list: Vec<String> = conflicts
-                    .iter()
-                    .take(8)
-                    .map(|p| format!("• {}", p.display()))
-                    .collect();
-                let mut body =
-                    freekraken_i18n::t_count("sequence.conflicts_ahead_body", conflicts.len(), &[]);
+                let shown = target
+                    .parse::<Oid>()
+                    .map_or_else(|_| target.clone(), |o| o.short(7));
+                let mut body = t_count(
+                    "sequence.merge_preview_body",
+                    preview.total,
+                    &[("name", &shown), ("current", &current)],
+                );
                 body.push_str("\n\n");
-                body.push_str(&list.join("\n"));
-                if conflicts.len() > list.len() {
-                    body.push_str("\n…");
+                body.push_str(&commit_list(&preview));
+                if !conflicts.is_empty() {
+                    let list: Vec<String> = conflicts
+                        .iter()
+                        .take(8)
+                        .map(|p| format!("• {}", p.display()))
+                        .collect();
+                    body.push_str("\n\n");
+                    body.push_str(&t_count(
+                        "sequence.conflicts_ahead_body",
+                        conflicts.len(),
+                        &[],
+                    ));
+                    body.push_str("\n\n");
+                    body.push_str(&list.join("\n"));
+                    if conflicts.len() > list.len() {
+                        body.push_str("\n…");
+                    }
                 }
+                let (title, ok) = if conflicts.is_empty() {
+                    let key = if mode == MergeMode::Squash {
+                        "sequence.squash_ok"
+                    } else {
+                        "sequence.merge_ok"
+                    };
+                    (
+                        t_with(
+                            "sequence.merge_preview_title",
+                            &[("name", &shown), ("current", &current)],
+                        ),
+                        t(key),
+                    )
+                } else {
+                    (t("sequence.conflicts_ahead"), t("sequence.merge_anyway"))
+                };
                 this.confirm(
-                    t("sequence.conflicts_ahead"),
+                    title,
                     body,
-                    t("sequence.merge_anyway"),
+                    ok,
                     false,
                     Rc::new(move |this, _, cx| this.run_operation(op.clone(), cx)),
                     window,
@@ -152,18 +193,44 @@ impl Workspace {
             onto: onto.clone(),
             branch: None,
         };
-        self.confirm(
-            t("sequence.rebase_title"),
-            t_with(
-                "sequence.rebase_body",
-                &[("current", &current), ("onto", &onto)],
-            ),
-            t("sequence.rebase_ok"),
-            false,
-            Rc::new(move |this, _, cx| this.run_operation(op.clone(), cx)),
-            window,
-            cx,
-        );
+        let Some(git) = self.active_tab().map(|tab| tab.repo.read(cx).git().clone()) else {
+            return;
+        };
+        let base = onto.clone();
+        // Los commits de la rama que se volverán a aplicar (OP-04).
+        let task = cx.background_spawn(async move {
+            git.commits_between(&base, "HEAD", PREVIEW_COMMITS)
+                .unwrap_or_default()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let preview = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut body = t_with(
+                    "sequence.rebase_body",
+                    &[("current", &current), ("onto", &onto)],
+                );
+                if preview.total > 0 {
+                    body.push_str("\n\n");
+                    body.push_str(&t_count(
+                        "sequence.rebase_preview_body",
+                        preview.total,
+                        &[("current", &current)],
+                    ));
+                    body.push_str("\n\n");
+                    body.push_str(&commit_list(&preview));
+                }
+                this.confirm(
+                    t("sequence.rebase_title"),
+                    body,
+                    t("sequence.rebase_ok"),
+                    false,
+                    Rc::new(move |this, _, cx| this.run_operation(op.clone(), cx)),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// Resetea la rama actual a `oid`; el modo duro pide confirmación.
@@ -321,6 +388,16 @@ impl Workspace {
                     ),
                 )));
             }
+            entries.push(Some((
+                t_count("multi.cherry_pick_new_branch", 1, &[]),
+                Rc::new(
+                    move |this: &mut Workspace,
+                          window: &mut Window,
+                          cx: &mut Context<Workspace>| {
+                        this.cherry_pick_to_new_branch(vec![oid], window, cx);
+                    },
+                ),
+            )));
             let merge_commit = snapshot.items.iter().any(|item| {
                 matches!(item, freekraken_repo_state::GraphItem::Commit(c) if c.oid == oid && c.is_merge())
             });
@@ -785,6 +862,24 @@ impl Workspace {
     }
 }
 
+/// Commits que se listan en la vista previa de un merge o un rebase.
+const PREVIEW_COMMITS: usize = 10;
+
+/// Lista de commits de la vista previa: `• sha asunto` y, si hay más de los
+/// que se muestran, cuántos faltan.
+pub(crate) fn commit_list(preview: &freekraken_repo_state::CommitPreview) -> String {
+    let mut lines: Vec<String> = preview
+        .commits
+        .iter()
+        .map(|(oid, subject)| format!("• {} {subject}", oid.short(7)))
+        .collect();
+    let rest = preview.total.saturating_sub(preview.commits.len());
+    if rest > 0 {
+        lines.push(t_count("sequence.preview_more", rest, &[]));
+    }
+    lines.join("\n")
+}
+
 /// Rama por defecto del remoto principal (`origin/main`, `origin/master`…).
 pub(crate) fn default_branch(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
     default_branch_from(&snapshot.refs, &["origin"])
@@ -874,5 +969,25 @@ mod default_branch_tests {
             super::default_branch_from(&refs(&[], &[]), &["origin"]),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use freekraken_git::Oid;
+    use freekraken_repo_state::CommitPreview;
+
+    #[test]
+    fn lists_the_commits_and_how_many_are_left() {
+        let oid = Oid::from_bytes(&[0xab; 20]).unwrap();
+        let preview = CommitPreview {
+            total: 3,
+            commits: vec![(oid, "Arregla el login".to_owned())],
+        };
+        let text = super::commit_list(&preview);
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("• abababa Arregla el login"));
+        assert!(lines.next().is_some_and(|l| l.contains('2')));
+        assert_eq!(lines.next(), None);
     }
 }

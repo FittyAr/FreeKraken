@@ -530,6 +530,7 @@ impl Workspace {
             let tab_path = tab.repo.read(cx).path().to_path_buf();
             let info = tab.repo.read(cx).reader().info();
             let is_worktree = info.git_dir != info.common_dir;
+            let shallow = self.is_shallow(ix);
             let group = groups[ix];
             let group_size = self.tab_group(ix, cx).len();
             let active = self.active == Some(ix) && !self.home.open;
@@ -592,6 +593,22 @@ impl Workspace {
                     .xsmall(),
                 )
                 .child(div().max_w(px(180.)).truncate().child(title))
+                // Clon superficial: la historia está incompleta (REPO-18).
+                .when(shallow, |this| {
+                    this.child(
+                        div()
+                            .id(("shallow-tab", ix))
+                            .tooltip(|window, cx| {
+                                gpui::component::tooltip::Tooltip::new(t("tabs.shallow"))
+                                    .build(window, cx)
+                            })
+                            .child(
+                                Icon::new(IconName::Layers)
+                                    .xsmall()
+                                    .text_color(cx.theme().warning),
+                            ),
+                    )
+                })
                 .child(
                     Button::new(("close-tab", ix))
                         .ghost()
@@ -929,7 +946,9 @@ impl Workspace {
         match self.active_tab() {
             Some(tab) if !self.home.open => {
                 let (body, _) = tab.center(cx);
-                let center = center.children(self.render_in_progress(cx));
+                let center = center
+                    .children(self.render_in_progress(cx))
+                    .children(self.render_conflict_list(cx));
                 let terminal = tab
                     .terminals
                     .get(tab.active_terminal)
@@ -1349,6 +1368,12 @@ fn tab_menu(
                         });
                     },
                 ))
+            })
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.lfs")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| this.open_lfs(ix, window, cx));
+                })
             })
     }
 }

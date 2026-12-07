@@ -662,6 +662,7 @@ impl Workspace {
                 if let Some(op) = &outcome.op {
                     warn_large_files(repo, op, window, cx);
                 }
+                crate::op_feedback::offer_undo(repo, &outcome, window, cx);
                 if matches!(outcome.kind, "commit" | "continue_merge")
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
                 {
@@ -1297,6 +1298,7 @@ fn wip_file_row(
         )
         .context_menu(move |menu, _, cx| {
             let menu = wip_file_menu(&menu_view, menu, &menu_path, side, menu_status);
+            let menu = crate::modules_ui::lfs_file_items(&menu_view, menu, &menu_path, cx);
             let origin = crate::plugins::FileOrigin::Wip(side);
             let extra = menu_view.read(cx).plugin_file_entries(&menu_path, origin);
             crate::ref_menu::fill_menu(&menu_view, extra, menu)

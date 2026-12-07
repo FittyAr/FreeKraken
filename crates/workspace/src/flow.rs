@@ -35,6 +35,15 @@ pub(crate) struct RepoExtras {
     pub gitflow_pending: Option<String>,
     /// Si el repo es un clon superficial.
     pub shallow: bool,
+    /// Estado de cada submódulo (SUB-01, SUB-02).
+    pub submodules: Vec<freekraken_repo_state::SubmoduleStatus>,
+    /// Patrones seguidos por LFS en el `.gitattributes` de la raíz.
+    pub lfs_patterns: Vec<String>,
+    /// Archivos que han estado en conflicto en la operación a medias: los
+    /// que ya no lo están se muestran como resueltos (CONF-01).
+    pub conflicts_seen: Vec<PathBuf>,
+    /// La lista de archivos en conflicto está plegada.
+    pub conflicts_folded: bool,
     /// HEAD y punta del objetivo de la última predicción.
     key: Option<(Oid, Oid)>,
 }
@@ -100,26 +109,38 @@ pub(crate) fn prediction_target(
     Some((name, tip))
 }
 
-/// Gitflow, sparse checkout, gitflow a medias y clon superficial (bloqueante).
-fn read_extras(
-    git: &freekraken_git_cli::GitCli,
-) -> (
+/// Lo que se lee aparte del snapshot en segundo plano.
+type Extras = (
     Option<GitflowConfig>,
     Option<Vec<String>>,
     Option<String>,
     bool,
-) {
+    Vec<freekraken_repo_state::SubmoduleStatus>,
+    Vec<String>,
+);
+
+/// Gitflow, sparse checkout, gitflow a medias, clon superficial, estado
+/// de los submódulos y patrones de LFS (bloqueante). `submodules` evita llamar a git si el
+/// repo no tiene ninguno.
+fn read_extras(git: &freekraken_git_cli::GitCli, submodules: bool) -> Extras {
     let gitflow = git.gitflow_config().ok().flatten();
     let pending = gitflow.as_ref().and_then(|config| {
         let pending = git.gitflow_pending()?;
         Some(format!("{}{}", pending.kind.prefix(config), pending.name))
     });
     let shallow = git.is_shallow().unwrap_or(false);
+    let submodules = if submodules {
+        git.submodule_status().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     (
         gitflow,
         git.sparse_checkout().ok().flatten(),
         pending,
         shallow,
+        submodules,
+        git.lfs_tracked_patterns(),
     )
 }
 
@@ -245,26 +266,32 @@ impl Workspace {
         let git = repo.read(cx).git().clone();
         let read = {
             let git = git.clone();
-            cx.background_spawn(async move { read_extras(&git) })
+            let has_submodules = !snapshot.refs.submodules.is_empty();
+            cx.background_spawn(async move { read_extras(&git, has_submodules) })
         };
         cx.spawn(async move |this, cx| {
-            let (gitflow, sparse, pending, shallow) = read.await;
+            let (gitflow, sparse, pending, shallow, submodules, lfs_patterns) = read.await;
             let _ = this.update(cx, |this, cx| {
                 let extras = this.extras.entry(id).or_default();
                 if extras.gitflow != gitflow
                     || extras.sparse != sparse
                     || extras.gitflow_pending != pending
                     || extras.shallow != shallow
+                    || extras.submodules != submodules
+                    || extras.lfs_patterns != lfs_patterns
                 {
                     extras.gitflow = gitflow;
                     extras.sparse = sparse;
                     extras.gitflow_pending = pending;
                     extras.shallow = shallow;
+                    extras.submodules = submodules;
+                    extras.lfs_patterns = lfs_patterns;
                     cx.notify();
                 }
             });
         })
         .detach();
+        crate::op_feedback::track_conflicts(self.extras.entry(id).or_default(), &snapshot);
 
         let extras = self.extras.entry(id).or_default();
         let target = if snapshot.in_progress.is_some() {

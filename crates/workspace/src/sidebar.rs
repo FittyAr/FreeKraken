@@ -274,6 +274,7 @@ impl Workspace {
             &mut rows,
             cx,
         );
+        let submodule_states = self.submodule_states(cx);
         self.simple_section(
             "submodules",
             "left.submodules",
@@ -281,14 +282,26 @@ impl Workspace {
                 .refs
                 .submodules
                 .iter()
-                .map(|s| Leaf {
-                    menu: Some(RefMenu::Submodule(s.path.clone())),
-                    ..Leaf::plain(
-                        IconName::Package,
-                        s.name.clone(),
-                        Some(s.path.display().to_string()),
-                        None,
-                    )
+                .map(|s| {
+                    // El estado (sin inicializar, desincronizado…) va delante
+                    // de la ruta (SUB-01, SUB-02).
+                    let state = submodule_states
+                        .iter()
+                        .find(|st| st.path == s.path)
+                        .and_then(|st| crate::modules_ui::submodule_state_label(st.state));
+                    let path = s.path.display().to_string();
+                    Leaf {
+                        menu: Some(RefMenu::Submodule(s.path.clone())),
+                        ..Leaf::plain(
+                            IconName::Package,
+                            s.name.clone(),
+                            Some(match state {
+                                Some(state) => format!("{state} · {path}"),
+                                None => path,
+                            }),
+                            None,
+                        )
+                    }
                 })
                 .collect(),
             &filter,

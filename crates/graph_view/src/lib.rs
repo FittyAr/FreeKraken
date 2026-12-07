@@ -518,7 +518,6 @@ impl GraphView {
         }
     }
 
-    /// Ctrl+clic (⌘+clic): compara la fila `ix` con el commit seleccionado.
     /// Fija el constructor del menú contextual de las filas.
     pub fn set_row_menu(&mut self, menu: RowMenu) {
         self.row_menu = Some(menu);
@@ -530,6 +529,9 @@ impl GraphView {
         cx.notify();
     }
 
+    /// Ctrl+clic (⌘+clic): añade la fila `ix` a la selección o la quita.
+    /// Dos commits se comparan entre sí; más, con su diff combinado. El WIP
+    /// y un commit, el commit frente al árbol de trabajo.
     pub fn compare_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         let oid = self
             .repo
@@ -549,12 +551,30 @@ impl GraphView {
             _ => None,
         };
         match (oid, wip, selected) {
-            (Some(oid), _, _) => self.repo.update(cx, |repo, cx| repo.compare_with(oid, cx)),
+            (Some(oid), _, _) => self.repo.update(cx, |repo, cx| repo.toggle_marked(oid, cx)),
             // WIP + commit: el commit frente al árbol de trabajo.
             (None, true, Some(base)) => self
                 .repo
                 .update(cx, |repo, cx| repo.compare_with_workdir(base, cx)),
             _ => self.select_index(ix, cx),
+        }
+    }
+
+    /// Mayús+clic: selecciona el tramo hasta la fila `ix` y muestra el diff
+    /// combinado de sus commits (GRAPH-17).
+    pub fn range_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let oid = self
+            .repo
+            .read(cx)
+            .snapshot()
+            .and_then(|s| s.items.get(ix))
+            .and_then(|item| match item {
+                GraphItem::Commit(c) => Some(c.oid),
+                _ => None,
+            });
+        match oid {
+            Some(oid) => self.repo.update(cx, |repo, cx| repo.select_range(oid, cx)),
+            None => self.select_index(ix, cx),
         }
     }
 
@@ -1084,6 +1104,7 @@ impl Focusable for GraphView {
 }
 
 /// Lo necesario para pintar una fila, copiado fuera de la entidad.
+#[allow(clippy::struct_excessive_bools, reason = "estado visual de la fila")]
 struct RowData {
     ix: usize,
     item: GraphItem,
@@ -1094,6 +1115,8 @@ struct RowData {
     selected: bool,
     /// Segundo commit de una comparación.
     compared: bool,
+    /// Marcado en una selección múltiple (Ctrl+clic o Mayús+clic).
+    marked: bool,
     dimmed: bool,
 }
 
@@ -1127,6 +1150,12 @@ impl Render for GraphView {
         let snapshot = repo.snapshot().cloned();
         let selected = repo.selected();
         let partner = repo.compare_partner();
+        let selection = repo.selection();
+        let marked: Arc<Vec<freekraken_git::Oid>> = Arc::new(if selection.len() > 1 {
+            selection
+        } else {
+            Vec::new()
+        });
         let highlight = repo
             .highlight()
             .filter(|_| self.settings.highlight_on_hover)
@@ -1214,13 +1243,16 @@ impl Render for GraphView {
                         let ghost = (labels.is_empty() && (is_selected || hovered == Some(ix)))
                             .then(|| owner.cloned())
                             .flatten();
+                        let is_marked =
+                            !is_selected && item.oid().is_some_and(|oid| marked.contains(&oid));
                         let data = RowData {
                             selected: is_selected,
                             compared: match partner {
                                 // El árbol de trabajo es la fila del WIP.
                                 Some(p) if p.is_zero() => matches!(item, GraphItem::Wip(_)),
-                                p => p.is_some() && item.oid() == p,
+                                p => !is_marked && p.is_some() && item.oid() == p,
                             },
+                            marked: is_marked,
                             ix,
                             row: list_snapshot.rows[ix].clone(),
                             item,
@@ -1309,7 +1341,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .id(("graph-row", ix))
         .role(gpui::Role::ListBoxOption)
         .aria_label(a11y::row_label(&data.item, &data.labels, ctx.now))
-        .aria_selected(data.selected)
+        .aria_selected(data.selected || data.marked)
         .aria_position_in_set(ix + 1)
         .aria_size_of_set(ctx.rows)
         .when(
@@ -1320,13 +1352,13 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .w_full()
         .text_sm()
         .cursor_pointer()
-        .when(data.selected || data.compared, |this| {
+        .when(data.selected || data.compared || data.marked, |this| {
             this.bg(theme.list_active)
         })
         .when(data.compared, |this| {
             this.border_y_1().border_color(theme.primary)
         })
-        .when(!data.selected && !data.compared, |this| {
+        .when(!data.selected && !data.compared && !data.marked, |this| {
             this.hover(|s| s.bg(theme.list_hover))
         })
         .when(data.dimmed, |this| this.opacity(DIMMED))
@@ -1363,10 +1395,14 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
             });
         })
         .on_click(move |event, window, cx| {
-            let compare = event.modifiers().secondary(cx);
+            let modifiers = event.modifiers();
+            let toggle = modifiers.secondary(cx);
+            let range = modifiers.shift;
             view.update(cx, |this, cx| {
                 window.focus(&this.focus_handle, cx);
-                if compare {
+                if range {
+                    this.range_index(ix, cx);
+                } else if toggle {
                     this.compare_index(ix, cx);
                 } else {
                     this.select_index(ix, cx);

@@ -25,7 +25,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | REPO-15 | Mantenimiento del repo (`git maintenance run`, gc); el mantenimiento programado (`git maintenance start`) pendiente | 5 |
 | REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa; pendiente: la herramienta de diff externa para todo el repo | 2 |
 | REPO-17 | Soporte de repos en WSL (Windows) | 5 |
-| REPO-18 | Soporte de repos shallow y de sparse checkout en modo cono (activar, editar carpetas, reaplicar, desactivar; también al clonar); «completar la historia» de un clon superficial desde el menú de la pestaña | 3 |
+| REPO-18 | Soporte de repos shallow y de sparse checkout en modo cono (activar, editar carpetas, reaplicar, desactivar; también al clonar); indicador de clon superficial en la pestaña y «completar la historia» desde su menú | 3 |
 
 ## 2. Pestañas y ventana
 
@@ -61,7 +61,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | GRAPH-14 | Carga perezosa: N commits iniciales (por defecto 2 000, mínimo 500) y «mostrar todos» | 1 |
 | GRAPH-15 | Búsqueda (Ctrl+F) por mensaje, SHA y autor, con resaltado; Enter va a la siguiente coincidencia y Esc limpia | 1 |
 | GRAPH-16 | Filtro de autor (persona o grupo de emails) | 1 |
-| GRAPH-17 | Multiselección: dos commits → diff entre ellos; rango → diff combinado de N commits; WIP + commit → diff contra el árbol de trabajo | 1 |
+| GRAPH-17 | Multiselección: Ctrl+clic suma o quita commits (dos → diff entre ellos; más → diff combinado); Mayús+clic selecciona un tramo → diff combinado de N commits; WIP + commit → diff contra el árbol de trabajo | 1 |
 | GRAPH-18 | Indicadores de commits y tags sin publicar; pendiente | 2 |
 | GRAPH-19 | Insignia de firma (verificada, no verificada, desconocida) con detalle al hover | 3 |
 | GRAPH-20 | Atribución de co-autores y bots en el nodo y el detalle; pendiente: bots y co-autores en el nodo del grafo | 2 |
@@ -161,23 +161,23 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | OP-04 | Rebase de la rama actual sobre otra (Ctrl+Shift+E), con vista previa de N commits y aviso de force-push | 3 |
 | OP-05 | Rebase sobre un commit; «rebasear N commits seleccionados sobre <rama>» | 3 |
 | OP-06 | **Rebase interactivo visual**: pick, reword, squash, fixup, drop, edit; reordenar arrastrando; teclas P, R, S, F, D, E; restablecer, cancelar, iniciar | 3 |
-| OP-07 | Cherry-pick de un commit, varios (con la misma UI que el rebase interactivo), de merges (`-m 1`), hacia otra rama o hacia una rama nueva | 3 |
+| OP-07 | Cherry-pick de un commit o de varios seleccionados en el grafo, de merges (`-m 1`), hacia otra rama (soltando el commit sobre ella) o hacia una rama nueva; pendiente: arrastrar varios commits a la vez | 3 |
 | OP-08 | Revert de un commit (también de merges) | 3 |
 | OP-09 | Reset de la rama a un commit: soft, mixed o hard (con aviso) | 3 |
-| OP-10 | Squash de N commits seleccionados con mensaje editable; reordenar commits arrastrándolos en el grafo | 3 |
+| OP-10 | Squash de N commits seleccionados con mensaje editable (se juntan tras el más antiguo); revert de varios a la vez; reordenar commits arrastrándolos en el grafo, pendiente | 3 |
 | OP-11 | **Arrastrar y soltar** en el panel izquierdo y en el grafo: rama sobre rama o sobre un commit (merge, rebase) | 3 |
 | OP-12 | Banner de operación en curso con continuar, abortar y saltar; banners de éxito con «Deshacer» | 3 |
 | OP-13 | **Deshacer / rehacer** de varios niveles para commit, amend, checkout, reset, merge, rebase, cherry-pick, revert, squash, borrar rama o remoto, y descartar (Ctrl+Z / Ctrl+Y); pendiente: descartar, borrar una rama remota, quitar un remoto y borrar un stash | 2 |
 | OP-14 | Detección de conflictos con una rama objetivo: indicador en la barra con acción de merge o rebase | 3 |
 | OP-15 | Gitflow sin la extensión, con comandos `git`: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borra la rama o la conserva en features, rebase sobre develop en features, mensaje del tag; si se detiene por conflictos, termina al continuar el merge) | 3 |
-| OP-16 | Parches: crear desde un commit, varios commits o archivos; aplicar un `.patch` como commits o solo en el árbol de trabajo (de varios commits o archivos, pendiente) | 3 |
+| OP-16 | Parches: crear desde un commit, varios commits (uno tras otro en un solo archivo) o archivos; aplicar un `.patch` como commits o solo en el árbol de trabajo (de archivos, pendiente) | 3 |
 | OP-17 | Más acciones al soltar: rebase interactivo, fast-forward, reset, crear PR; rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | 3 |
 
 ## 9. Conflictos
 
 | ID | Función | F |
 |---|---|---|
-| CONF-01 | Lista de archivos en conflicto en el panel derecho, con estado resuelto o pendiente | 3 |
+| CONF-01 | Lista de archivos en conflicto bajo el aviso de la operación (fuera del panel de cambios), con estado resuelto o pendiente, abrir la herramienta y tomar un lado | 3 |
 | CONF-02 | **Herramienta de 3 paneles**: A (actual) arriba a la izquierda, B (entrante) arriba a la derecha, salida editable abajo; botones por hunk y checkbox por línea; navegar entre archivos en conflicto; guardar = marcar resuelto y stagear; buscar (Ctrl+F) en los tres lados y en la salida | 3 |
 | CONF-03 | Resolución rápida: tomar actual o tomar entrante, por archivo | 3 |
 | CONF-04 | Conflictos delete/modify: conservar o eliminar; binarios y de submódulo: ver o abrir cada versión (tamaños o commits) y conservar una | 3 |
@@ -238,12 +238,12 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| SUB-01 | Lista de submódulos: añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar | 3 |
-| SUB-02 | Submódulos desincronizados: commitear o descartar; opción de mantenerlos siempre actualizados | 3 |
+| SUB-01 | Lista de submódulos con su estado (sin inicializar, desincronizado, en conflicto): añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar; pendiente: añadir, editar, borrar y «cerrar submódulo» | 3 |
+| SUB-02 | Submódulos desincronizados: commitear (registrar el commit actual) o descartar (volver al registrado); opción de mantenerlos siempre actualizados, pendiente | 3 |
 | WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar la rama local o remota) | 3 |
 | WT-02 | Selector de worktrees en la barra; estado WIP y ahead/behind por worktree | 3 |
 | LFS-01 | Detectar LFS, inicializarlo (instalar hooks) y actualizar filtros globales desactualizados | 3 |
-| LFS-02 | Seguir un patrón (menú contextual → .gitattributes); pull y prune; etiqueta LFS en archivos; progreso de LFS | 3 |
+| LFS-02 | Seguir un patrón (menú contextual → .gitattributes, o el diálogo Git LFS de la pestaña, que también deja de seguirlos); bloquear y desbloquear archivos (también forzando); pull y prune; etiqueta LFS en archivos; progreso de LFS; pendiente: prune y etiqueta LFS en la lista de cambios | 3 |
 | LFS-03 | Aviso de archivos que deberían estar en LFS | 3 |
 | HOOK-01 | Ejecutar hooks (pre-commit, prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-push) con el entorno del shell de login del usuario (opcionalmente cacheado); pendiente: el entorno del shell de login | 2 |
 | HOOK-02 | Progreso en vivo del hook con botón de abortar; diálogo de fallo (abortar o ignorar); salida en el Activity Log; pendiente: progreso en vivo, abortar y el diálogo de fallo | 2 |

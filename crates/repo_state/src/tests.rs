@@ -351,3 +351,62 @@ fn compares_a_commit_with_the_working_tree(cx: &mut TestAppContext) {
         assert_eq!(r.compare_partner(), Some(base));
     });
 }
+
+#[gpui::test]
+fn multi_selection_compares_pairs_and_ranges(cx: &mut TestAppContext) {
+    use crate::{CompareState, NodeId};
+    use freekraken_git::Oid;
+
+    let repo = TestRepo::new();
+    let root: Oid = repo.commit("a.txt", "a\n", "Raíz").parse().unwrap();
+    let one: Oid = repo.commit("b.txt", "b\n", "Uno").parse().unwrap();
+    let two: Oid = repo.commit("c.txt", "c\n", "Dos").parse().unwrap();
+    let three: Oid = repo.commit("d.txt", "d\n", "Tres").parse().unwrap();
+    let entity = open(cx, &repo);
+    let pair = |cx: &mut TestAppContext| {
+        entity.read_with(cx, |r, _| match r.comparison() {
+            CompareState::Ready(c) => Some((c.base, c.target)),
+            _ => None,
+        })
+    };
+
+    entity.update(cx, |r, cx| r.select(NodeId::Commit(three), cx));
+    // Ctrl+clic en otro: diff entre los dos.
+    entity.update(cx, |r, cx| r.toggle_marked(one, cx));
+    cx.run_until_parked();
+    assert_eq!(pair(cx), Some((one, three)));
+    // Un tercero: diff combinado desde el padre del más antiguo.
+    entity.update(cx, |r, cx| r.toggle_marked(two, cx));
+    cx.run_until_parked();
+    assert_eq!(pair(cx), Some((root, three)));
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selection(), vec![three, two, one]);
+        assert!(r.is_marked(two));
+    });
+    // Quitar el seleccionado: pasa a serlo otro marcado.
+    entity.update(cx, |r, cx| r.toggle_marked(three, cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selection(), vec![two, one]);
+    });
+
+    // Mayús+clic: el tramo, aunque sean dos, es un diff combinado.
+    entity.update(cx, |r, cx| r.select(NodeId::Commit(two), cx));
+    entity.update(cx, |r, cx| r.select_range(three, cx));
+    cx.run_until_parked();
+    assert_eq!(pair(cx), Some((one, three)));
+    entity.update(cx, |r, cx| r.select_range(root, cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selection(), vec![two, one, root]);
+    });
+    // En la raíz no hay padre: se compara desde ella.
+    assert_eq!(pair(cx), Some((root, two)));
+
+    // Un clic normal deshace la selección múltiple.
+    entity.update(cx, |r, cx| r.select(NodeId::Commit(one), cx));
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selection(), vec![one]);
+        assert!(matches!(r.comparison(), CompareState::None));
+    });
+}

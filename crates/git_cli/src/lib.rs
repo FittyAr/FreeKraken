@@ -11,7 +11,9 @@ mod config;
 mod daily;
 mod flow;
 mod journal;
+mod modules;
 mod moves;
+mod multi;
 mod ops;
 mod progress;
 mod rejection;
@@ -30,6 +32,11 @@ pub use config::{
 pub use daily::{FastForwarded, stale_lock_file};
 pub use flow::{FinishOptions, FlowKind, GitflowConfig, PendingFinish};
 pub use journal::{HeadRef, RefState};
+pub use modules::{
+    LfsLock, SubmoduleState, SubmoduleStatus, lfs_patterns_in, parse_lfs_locks,
+    parse_submodule_status,
+};
+pub use multi::{CommitPreview, squash_steps};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message};
 pub use progress::{Progress, ProgressParser};
 pub use rejection::{BlockedSecret, PushProtection, push_denied, push_protection};

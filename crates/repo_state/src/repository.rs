@@ -115,6 +115,11 @@ pub struct Repository {
     compare: CompareState,
     compare_partner: Option<Oid>,
     compare_task: Option<Task<()>>,
+    /// Commits marcados además del seleccionado (selección múltiple).
+    marked: Vec<Oid>,
+    /// La selección múltiple es un tramo (Mayús+clic): se compara como
+    /// diff combinado aunque sean dos commits.
+    marked_range: bool,
     last_load_ms: Option<u64>,
     /// Rama cuyos commits se resaltan (nombre de la etiqueta).
     highlight: Option<String>,
@@ -186,6 +191,8 @@ impl Repository {
             compare: CompareState::None,
             compare_partner: None,
             compare_task: None,
+            marked: Vec::new(),
+            marked_range: false,
             last_load_ms: None,
             highlight: None,
             git,
@@ -296,18 +303,9 @@ impl Repository {
             self.clear_compare(cx);
             return;
         }
-        let row = |oid: Oid| {
-            self.snapshot
-                .as_ref()
-                .and_then(|s| s.items.iter().position(|i| i.oid() == Some(oid)))
-        };
-        let (base, target) = if row(other) >= row(selected) {
-            (other, selected)
-        } else {
-            (selected, other)
-        };
-        self.compare_partner = Some(other);
-        self.start_compare(base, target, false, cx);
+        self.marked = vec![other];
+        self.marked_range = false;
+        self.compare_selection(cx);
     }
 
     /// Compara `base` con el árbol de trabajo, como `git diff <base>`
@@ -387,8 +385,135 @@ impl Repository {
         }
     }
 
+    /// Commits seleccionados (el seleccionado y los marcados con Ctrl+clic
+    /// o Mayús+clic), en el orden del grafo: del más nuevo al más antiguo.
+    pub fn selection(&self) -> Vec<Oid> {
+        let mut all: Vec<Oid> = match self.selected {
+            Some(NodeId::Commit(oid)) => vec![oid],
+            _ => Vec::new(),
+        };
+        all.extend(self.marked.iter().copied());
+        self.sort_by_row(&mut all);
+        all
+    }
+
+    /// Si `oid` está marcado en una selección múltiple.
+    pub fn is_marked(&self, oid: Oid) -> bool {
+        self.marked.contains(&oid)
+    }
+
+    /// Ordena commits por su fila en el grafo (los que no están, al final).
+    fn sort_by_row(&self, oids: &mut [Oid]) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        oids.sort_by_key(|oid| {
+            snapshot
+                .items
+                .iter()
+                .position(|i| i.oid() == Some(*oid))
+                .unwrap_or(usize::MAX)
+        });
+    }
+
+    /// Ctrl+clic: añade `oid` a la selección o lo quita. Con el WIP
+    /// seleccionado, compara `oid` con el árbol de trabajo.
+    pub fn toggle_marked(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        let selected = match self.selected {
+            Some(NodeId::Wip) => {
+                self.compare_with_workdir(oid, cx);
+                return;
+            }
+            Some(NodeId::Commit(selected)) if self.compare_partner != Some(Oid::ZERO) => selected,
+            _ => {
+                self.select(NodeId::Commit(oid), cx);
+                return;
+            }
+        };
+        self.marked_range = false;
+        if oid == selected {
+            // Quitar el seleccionado: otro marcado pasa a serlo.
+            if self.marked.is_empty() {
+                return;
+            }
+            let mut rest = std::mem::take(&mut self.marked);
+            let next = rest.remove(0);
+            self.select(NodeId::Commit(next), cx);
+            self.marked = rest;
+        } else if let Some(at) = self.marked.iter().position(|m| *m == oid) {
+            self.marked.remove(at);
+        } else {
+            self.marked.push(oid);
+        }
+        self.compare_selection(cx);
+    }
+
+    /// Mayús+clic: selecciona el tramo de commits entre el seleccionado y
+    /// `oid` y muestra su diff combinado.
+    pub fn select_range(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        let (Some(NodeId::Commit(anchor)), Some(snapshot)) = (self.selected, self.snapshot.clone())
+        else {
+            self.select(NodeId::Commit(oid), cx);
+            return;
+        };
+        let row = |oid: Oid| snapshot.items.iter().position(|i| i.oid() == Some(oid));
+        let (Some(a), Some(b)) = (row(anchor), row(oid)) else {
+            return;
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        self.marked = snapshot.items[from..=to]
+            .iter()
+            .filter_map(|item| match item {
+                crate::GraphItem::Commit(c) if c.oid != anchor => Some(c.oid),
+                _ => None,
+            })
+            .collect();
+        self.marked_range = true;
+        self.compare_selection(cx);
+    }
+
+    /// Compara lo seleccionado: dos commits marcados uno a uno, entre sí;
+    /// un tramo o más de dos, el diff combinado desde el padre del más
+    /// antiguo hasta el más nuevo.
+    fn compare_selection(&mut self, cx: &mut Context<Self>) {
+        let all = self.selection();
+        let (Some(&newest), Some(&oldest)) = (all.first(), all.last()) else {
+            return;
+        };
+        if all.len() < 2 {
+            self.marked.clear();
+            self.clear_compare(cx);
+            return;
+        }
+        let base = if all.len() == 2 && !self.marked_range {
+            oldest
+        } else {
+            // En la raíz no hay padre: se compara desde ella.
+            self.snapshot
+                .as_ref()
+                .and_then(|s| {
+                    s.items.iter().find_map(|item| match item {
+                        crate::GraphItem::Commit(c) if c.oid == oldest => {
+                            c.parents.first().copied()
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or(oldest)
+        };
+        self.compare_partner = Some(oldest);
+        if self.compare.pair() == Some((base, newest)) {
+            cx.emit(RepoEvent::SelectionChanged);
+            cx.notify();
+            return;
+        }
+        self.start_compare(base, newest, false, cx);
+    }
+
     /// Vuelve al detalle de un solo commit.
     pub fn clear_compare(&mut self, cx: &mut Context<Self>) {
+        self.marked.clear();
+        self.marked_range = false;
         if self.compare_partner.take().is_some() {
             self.compare = CompareState::None;
             self.compare_task = None;
@@ -792,9 +917,11 @@ impl Repository {
 
     /// Selecciona una fila y carga el detalle si es un commit.
     pub fn select(&mut self, node: NodeId, cx: &mut Context<Self>) {
-        if self.selected == Some(node) && self.compare_partner.is_none() {
+        if self.selected == Some(node) && self.compare_partner.is_none() && self.marked.is_empty() {
             return;
         }
+        self.marked.clear();
+        self.marked_range = false;
         self.compare_partner = None;
         self.compare = CompareState::None;
         self.compare_task = None;
