@@ -25,7 +25,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | REPO-15 | Mantenimiento del repo (`git maintenance run`, gc) | 5 |
 | REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa | 2 |
 | REPO-17 | Soporte de repos en WSL (Windows) | 5 |
-| REPO-18 | Soporte de repos shallow y de sparse checkout (activar, editar rutas, reaplicar, desactivar) | 3 |
+| REPO-18 | Soporte de repos shallow y de sparse checkout en modo cono (activar, editar carpetas —guardar las reaplica—, desactivar) | 3 |
 
 ## 2. Pestañas y ventana
 
@@ -165,21 +165,22 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | OP-08 | Revert de un commit (también de merges) | 3 |
 | OP-09 | Reset de la rama a un commit: soft, mixed o hard (con aviso) | 3 |
 | OP-10 | Squash de N commits seleccionados con mensaje editable; reordenar commits arrastrándolos en el grafo | 3 |
-| OP-11 | **Arrastrar y soltar**: rama sobre rama (merge, rebase, rebase interactivo, fast-forward, reset, crear PR); rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | 3 |
+| OP-11 | **Arrastrar y soltar** en el panel izquierdo y en el grafo: rama sobre rama o sobre un commit (merge, rebase) | 3 |
 | OP-12 | Banner de operación en curso con continuar, abortar y saltar; banners de éxito con «Deshacer» | 3 |
 | OP-13 | **Deshacer / rehacer** de varios niveles para commit, amend, checkout, reset, merge, rebase, cherry-pick, revert, squash, borrar rama o remoto, y descartar (Ctrl+Z / Ctrl+Y) | 2 |
 | OP-14 | Detección de conflictos con una rama objetivo: indicador en la barra con acción de merge o rebase | 3 |
-| OP-15 | Gitflow: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borrar rama, rebase sobre develop, mensaje del tag) | 3 |
+| OP-15 | Gitflow sin la extensión, con comandos `git`: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borra la rama, rebase sobre develop en features, mensaje del tag) | 3 |
 | OP-16 | Parches: crear desde un commit, varios commits o archivos; aplicar un `.patch` | 3 |
+| OP-17 | Más acciones al soltar: rebase interactivo, fast-forward, reset, crear PR; rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | + |
 
 ## 9. Conflictos
 
 | ID | Función | F |
 |---|---|---|
 | CONF-01 | Lista de archivos en conflicto en el panel derecho, con estado resuelto o pendiente | 3 |
-| CONF-02 | **Herramienta de 3 paneles**: A (actual) arriba a la izquierda, B (entrante) arriba a la derecha, salida editable abajo; checkbox por hunk y por línea; navegar entre conflictos; buscar; guardar = marcar resuelto y stagear | 3 |
+| CONF-02 | **Herramienta de 3 paneles**: A (actual) arriba a la izquierda, B (entrante) arriba a la derecha, salida editable abajo; botones por hunk y checkbox por línea; navegar entre archivos en conflicto; guardar = marcar resuelto y stagear (buscar: posterior) | 3 |
 | CONF-03 | Resolución rápida: tomar actual o tomar entrante, por archivo | 3 |
-| CONF-04 | Conflictos delete/modify: conservar o eliminar | 3 |
+| CONF-04 | Conflictos delete/modify: conservar o eliminar; binarios y de submódulo: ver o abrir cada versión (tamaños o commits) y conservar una | 3 |
 | CONF-05 | Abrir en la herramienta de merge externa o en el editor | 3 |
 | CONF-06 | Mensaje de merge pre-rellenado; banner para reabrir el diálogo de conflictos | 3 |
 | CONF-07 | Detección de marcadores de conflicto (`git diff --check`) | 3 |
