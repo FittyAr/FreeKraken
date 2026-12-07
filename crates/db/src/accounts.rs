@@ -1,9 +1,9 @@
-//! Cuentas de hosting, la cuenta asignada a cada repo y el estado de los
-//! elementos del Launchpad (fijados y pospuestos).
+//! Cuentas de hosting, la cuenta asignada a cada repo, el estado de los
+//! elementos del Launchpad (fijados y pospuestos) y sus vistas guardadas.
 
 use diesel::prelude::*;
 
-use crate::schema::{accounts, launchpad_items, repository_accounts};
+use crate::schema::{accounts, launchpad_items, launchpad_views, repository_accounts};
 use crate::{Database, Result, now_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq, Queryable, Selectable, Identifiable)]
@@ -177,6 +177,58 @@ pub fn snooze(db: &Database, key: &str, until_ms: Option<i64>) -> Result<()> {
     )
 }
 
+/// Vista filtrada guardada del Launchpad.
+#[derive(Debug, Clone, PartialEq, Eq, Queryable, Selectable)]
+#[diesel(table_name = launchpad_views)]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct LaunchpadView {
+    pub name: String,
+    /// Qué se muestra (`all`, `pulls`, `issues`, `wips`, `snoozed`).
+    pub show: String,
+    /// Texto del filtro.
+    pub filter: String,
+    pub created_at_ms: i64,
+}
+
+/// Vistas guardadas, por nombre.
+pub fn launchpad_views(db: &Database) -> Result<Vec<LaunchpadView>> {
+    db.with(|conn| {
+        launchpad_views::table
+            .order(launchpad_views::name)
+            .select(LaunchpadView::as_select())
+            .load(conn)
+            .map_err(Into::into)
+    })
+}
+
+/// Guarda una vista; si ya hay una con ese nombre, la reemplaza.
+pub fn save_launchpad_view(db: &Database, name: &str, show: &str, filter: &str) -> Result<()> {
+    db.with(|conn| {
+        diesel::insert_into(launchpad_views::table)
+            .values((
+                launchpad_views::name.eq(name),
+                launchpad_views::show.eq(show),
+                launchpad_views::filter.eq(filter),
+                launchpad_views::created_at_ms.eq(now_ms()),
+            ))
+            .on_conflict(launchpad_views::name)
+            .do_update()
+            .set((
+                launchpad_views::show.eq(show),
+                launchpad_views::filter.eq(filter),
+            ))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+pub fn delete_launchpad_view(db: &Database, name: &str) -> Result<()> {
+    db.with(|conn| {
+        diesel::delete(launchpad_views::table.find(name)).execute(conn)?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +267,20 @@ mod tests {
             }
         );
         assert_eq!(states.len(), 2);
+    }
+
+    #[test]
+    fn launchpad_views_are_saved_replaced_and_deleted() {
+        let db = Database::open_in_memory().unwrap();
+        save_launchpad_view(&db, "Revisar", "pulls", "revisor:@yo").unwrap();
+        save_launchpad_view(&db, "Mías", "issues", "").unwrap();
+        save_launchpad_view(&db, "Revisar", "all", "revisor:@yo ci").unwrap();
+        let views = launchpad_views(&db).unwrap();
+        let names: Vec<_> = views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Mías", "Revisar"]);
+        assert_eq!(views[1].show, "all");
+        assert_eq!(views[1].filter, "revisor:@yo ci");
+        delete_launchpad_view(&db, "Revisar").unwrap();
+        assert_eq!(launchpad_views(&db).unwrap().len(), 1);
     }
 }
