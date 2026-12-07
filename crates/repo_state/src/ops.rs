@@ -3,6 +3,7 @@
 //! Las mutaciones de un repo se serializan en una cola: nunca corren dos a
 //! la vez. Las que mueven refs se apuntan en el diario para poder deshacerlas.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -184,10 +185,44 @@ pub enum Operation {
         name: String,
         options: FinishOptions,
     },
+    /// Avanza `branch` hasta `target` sin cambiar a ella (BR-07).
+    FastForward {
+        branch: String,
+        target: String,
+    },
+    /// Avanza las ramas que siguen a un upstream por delante (BR-08); la
+    /// actual solo con `include_current`.
+    FastForwardTracking {
+        include_current: bool,
+    },
+    RemoveRemote(String),
+    RenameRemote {
+        old: String,
+        new: String,
+    },
+    SetRemoteUrl {
+        name: String,
+        url: String,
+    },
+    /// Stash solo de lo preparado (STASH-02).
+    StashStaged {
+        message: Option<String>,
+    },
+    /// Aplica archivos sueltos de un stash (STASH-02).
+    StashApplyPaths {
+        index: usize,
+        paths: Vec<PathBuf>,
+    },
+    /// Anota un tag existente o cambia su mensaje (TAG-01).
+    AnnotateTag {
+        name: String,
+        message: String,
+    },
 }
 
 impl Operation {
     /// Texto para la barra de estado y el Activity Log.
+    #[allow(clippy::too_many_lines, reason = "un brazo por operación")]
     pub fn label(&self) -> String {
         let one = |key: &str, name: &str| t_with(key, &[("name", name)]);
         match self {
@@ -280,6 +315,18 @@ impl Operation {
             Operation::GitflowInit(_) => t("ops.gitflow_init"),
             Operation::GitflowStart { name, .. } => one("ops.gitflow_start", name),
             Operation::GitflowFinish { name, .. } => one("ops.gitflow_finish", name),
+            Operation::FastForward { branch, .. } => one("ops.fast_forward", branch),
+            Operation::FastForwardTracking { .. } => t("ops.fast_forward_tracking"),
+            Operation::RemoveRemote(name) => one("ops.remove_remote", name),
+            Operation::RenameRemote { old, new } => {
+                t_with("ops.rename_remote", &[("old", old), ("new", new)])
+            }
+            Operation::SetRemoteUrl { name, .. } => one("ops.set_remote_url", name),
+            Operation::StashStaged { .. } => t("ops.stash_staged"),
+            Operation::StashApplyPaths { paths, .. } => {
+                count_label("ops.stash_apply_paths", paths.len())
+            }
+            Operation::AnnotateTag { name, .. } => one("ops.annotate_tag", name),
         }
     }
 
@@ -336,6 +383,14 @@ impl Operation {
             Operation::GitflowInit(_) => "gitflow_init",
             Operation::GitflowStart { .. } => "gitflow_start",
             Operation::GitflowFinish { .. } => "gitflow_finish",
+            Operation::FastForward { .. } => "fast_forward",
+            Operation::FastForwardTracking { .. } => "fast_forward_tracking",
+            Operation::RemoveRemote(_) => "remove_remote",
+            Operation::RenameRemote { .. } => "rename_remote",
+            Operation::SetRemoteUrl { .. } => "set_remote_url",
+            Operation::StashStaged { .. } => "stash_staged",
+            Operation::StashApplyPaths { .. } => "stash_apply_paths",
+            Operation::AnnotateTag { .. } => "annotate_tag",
         }
     }
 
@@ -362,6 +417,9 @@ impl Operation {
                 | Operation::GitflowInit(_)
                 | Operation::GitflowStart { .. }
                 | Operation::GitflowFinish { .. }
+                | Operation::FastForward { .. }
+                | Operation::FastForwardTracking { .. }
+                | Operation::AnnotateTag { .. }
         )
     }
 
@@ -499,6 +557,34 @@ impl Operation {
                 name,
                 options,
             } => git.gitflow_finish(*kind, name, options),
+            Operation::FastForward { branch, target } => git
+                .fast_forward_branch(branch, target)
+                .map(|_| CmdOutput::default()),
+            Operation::FastForwardTracking { include_current } => git
+                .fast_forward_tracking(*include_current)
+                .map(|moved| CmdOutput {
+                    stdout: moved.iter().fold(String::new(), |mut out, m| {
+                        let _ = writeln!(out, "{} → {}", m.branch, m.upstream);
+                        out
+                    }),
+                    ..CmdOutput::default()
+                }),
+            Operation::RemoveRemote(name) => git.remote_remove(name),
+            Operation::RenameRemote { old, new } => git.remote_rename(old, new),
+            Operation::SetRemoteUrl { name, url } => git.remote_set_url(name, url),
+            Operation::StashStaged { message } => {
+                git.stash_staged(message.as_deref()).and_then(|stashed| {
+                    if stashed {
+                        Ok(CmdOutput::default())
+                    } else {
+                        Err(GitError::Backend(t("ops.nothing_staged")))
+                    }
+                })
+            }
+            Operation::StashApplyPaths { index, paths } => {
+                done(git.stash_apply_paths(*index, paths))
+            }
+            Operation::AnnotateTag { name, message } => git.annotate_tag(name, message),
         }
     }
 }

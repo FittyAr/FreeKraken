@@ -291,11 +291,45 @@ fn checkout_with_local_changes_strategies() {
         "otra\n"
     );
 
-    // Con stash se guardan y se vuelven a aplicar si no chocan.
+    // Con stash se quedan guardados en la rama que se deja (STASH-04)…
     repo.write("b.txt", "nuevo\n");
     git.checkout("main", false, LocalChanges::Stash).unwrap();
     assert_eq!(repo.current_branch(), "main");
+    assert!(!repo.path().join("b.txt").exists());
+    assert_eq!(git.branch_stash("otra"), Some(0));
+    assert_eq!(git.branch_stash("main"), None);
+
+    // …y vuelven al regresar a ella con el árbol limpio.
+    git.checkout("otra", false, LocalChanges::Keep).unwrap();
     assert!(repo.path().join("b.txt").exists());
+    assert_eq!(git.branch_stash("otra"), None);
+
+    // Con cambios en el árbol al llegar, el stash se queda para después.
+    git.checkout("main", false, LocalChanges::Stash).unwrap();
+    repo.write("c.txt", "en main\n");
+    git.checkout("otra", false, LocalChanges::Keep).unwrap();
+    assert_eq!(git.branch_stash("otra"), Some(0));
+    assert!(!repo.path().join("b.txt").exists());
+}
+
+#[test]
+fn checking_out_a_remote_branch_can_stash_the_changes() {
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["push", "-q", "origin", "main:tema"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.write("a.txt", "local\n");
+    let git = cli(&repo);
+    git.checkout_remote("origin/tema", LocalChanges::Stash)
+        .unwrap();
+    assert_eq!(repo.current_branch(), "tema");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(git.branch_stash("main"), Some(0));
 }
 
 #[test]
@@ -1085,4 +1119,240 @@ fn staged_changes_are_split_into_several_commits_without_touching_the_rest() {
         .is_err()
     );
     assert_eq!(repo.head(), head);
+}
+
+// ── Fase 2: avance rápido, remotos, stash parcial y tags ──────────────────
+
+/// Repo con un remoto bare y `main` y `tema` publicadas y seguidas.
+fn repo_with_remote() -> (TestRepo, TestRepo) {
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+    repo.git(&["branch", "tema"]);
+    repo.git(&["push", "-q", "-u", "origin", "tema"]);
+    (repo, remote)
+}
+
+/// Otro clon que sube un commit a `branch`.
+fn push_from_elsewhere(remote: &TestRepo, branch: &str, file: &str) {
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join("otro");
+    let run = |args: &[&str], dir: &Path| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .envs(remote.isolated_env())
+            .env("GIT_AUTHOR_NAME", "Otra")
+            .env("GIT_AUTHOR_EMAIL", "otra@example.com")
+            .env("GIT_COMMITTER_NAME", "Otra")
+            .env("GIT_COMMITTER_EMAIL", "otra@example.com")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{args:?}");
+    };
+    run(
+        &[
+            "clone",
+            "-q",
+            remote.path().to_str().unwrap(),
+            path.to_str().unwrap(),
+        ],
+        other.path(),
+    );
+    run(&["switch", "-q", branch], &path);
+    std::fs::write(path.join(file), "remoto\n").unwrap();
+    run(&["add", file], &path);
+    run(&["commit", "-q", "-m", "Desde otro clon"], &path);
+    run(&["push", "-q", "origin", branch], &path);
+}
+
+#[test]
+fn fast_forward_other_branch_without_checkout() {
+    let (repo, remote) = repo_with_remote();
+    push_from_elsewhere(&remote, "tema", "t.txt");
+    repo.git(&["fetch", "-q", "origin"]);
+    let git = cli(&repo);
+
+    assert!(git.fast_forward_branch("tema", "origin/tema").unwrap());
+    assert_eq!(
+        repo.git(&["rev-parse", "tema"]),
+        repo.git(&["rev-parse", "origin/tema"])
+    );
+    assert_eq!(repo.current_branch(), "main");
+    // Ya está al día.
+    assert!(!git.fast_forward_branch("tema", "origin/tema").unwrap());
+    // Divergida: no se toca.
+    repo.commit("b.txt", "b\n", "Local en main");
+    assert!(git.fast_forward_branch("main", "tema").is_err());
+}
+
+#[test]
+fn fetch_fast_forwards_tracking_branches() {
+    let (repo, remote) = repo_with_remote();
+    push_from_elsewhere(&remote, "tema", "t.txt");
+    push_from_elsewhere(&remote, "main", "m.txt");
+    repo.git(&["fetch", "-q", "origin"]);
+    let git = cli(&repo);
+
+    // Sin la actual: solo `tema`.
+    let moved = git.fast_forward_tracking(false).unwrap();
+    assert_eq!(
+        moved,
+        [crate::FastForwarded {
+            branch: "tema".into(),
+            upstream: "origin/tema".into(),
+        }]
+    );
+    assert!(!repo.path().join("m.txt").exists());
+
+    // Con la actual, avanza también el árbol.
+    let moved = git.fast_forward_tracking(true).unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].branch, "main");
+    assert!(repo.path().join("m.txt").exists());
+}
+
+#[test]
+fn remotes_can_be_renamed_repointed_and_removed() {
+    let (repo, remote) = repo_with_remote();
+    let git = cli(&repo);
+    git.remote_rename("origin", "arriba").unwrap();
+    assert_eq!(repo.git(&["remote"]), "arriba");
+    // El upstream sigue al remoto renombrado.
+    assert_eq!(
+        repo.git(&["rev-parse", "--abbrev-ref", "main@{upstream}"]),
+        "arriba/main"
+    );
+    let other = TestRepo::bare();
+    git.remote_set_url("arriba", other.path().to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        repo.git(&["remote", "get-url", "arriba"]),
+        other.path().to_str().unwrap()
+    );
+    assert!(git.remote_set_url("arriba", "--upload-pack=x").is_err());
+    git.remote_remove("arriba").unwrap();
+    assert_eq!(repo.git(&["remote"]), "");
+    assert!(git.remote_remove("-x").is_err());
+    drop(remote);
+}
+
+#[test]
+fn stash_only_what_is_staged() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.commit("b.txt", "b\n", "Otro");
+    let git = cli(&repo);
+    assert!(!git.stash_staged(Some("nada")).unwrap());
+
+    repo.write("a.txt", "a cambiado\n");
+    repo.write("b.txt", "b cambiado\n");
+    repo.git(&["add", "a.txt"]);
+    assert!(git.stash_staged(Some("solo a")).unwrap());
+    // `a` quedó en el stash; `b` sigue en el árbol.
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "b cambiado\n"
+    );
+    assert!(repo.git(&["stash", "list"]).contains("solo a"));
+}
+
+#[test]
+fn apply_single_files_from_a_stash() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.commit("b.txt", "uno\ndos\ntres\n", "Otro");
+    repo.write("a.txt", "a en stash\n");
+    repo.write("b.txt", "uno\ndos\ntres\ncuatro\n");
+    repo.write("nuevo.txt", "nuevo\n");
+    let git = cli(&repo);
+    assert!(git.stash_push(Some("varios"), true, &[]).unwrap());
+
+    // Un cambio local en otra línea de `b` se conserva.
+    repo.write("b.txt", "UNO\ndos\ntres\n");
+    git.stash_apply_paths(0, &[PathBuf::from("b.txt"), PathBuf::from("nuevo.txt")])
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "UNO\ndos\ntres\ncuatro\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("nuevo.txt")).unwrap(),
+        "nuevo\n"
+    );
+    // `a` no se tocó y el stash sigue ahí, sin nada preparado.
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a\n"
+    );
+    assert!(repo.git(&["stash", "list"]).contains("varios"));
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+
+    // Si el cambio local choca con el del stash, el archivo no se toca.
+    repo.write("a.txt", "a local\n");
+    assert!(git.stash_apply_paths(0, &[PathBuf::from("a.txt")]).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a local\n"
+    );
+}
+
+#[test]
+fn a_lightweight_tag_can_be_annotated() {
+    let repo = TestRepo::new();
+    let first = repo.commit("a.txt", "a\n", "Base");
+    repo.commit("a.txt", "b\n", "Otro");
+    repo.git(&["tag", "v1", &first]);
+    let git = cli(&repo);
+    git.annotate_tag("v1", "Primera versión").unwrap();
+    assert_eq!(repo.git(&["cat-file", "-t", "v1"]), "tag");
+    assert_eq!(repo.git(&["rev-parse", "v1^{commit}"]), first);
+    assert_eq!(
+        repo.git(&["tag", "-l", "--format=%(contents:subject)", "v1"]),
+        "Primera versión"
+    );
+}
+
+#[test]
+fn a_leftover_lock_file_is_found_in_the_error() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    repo.write("a.txt", "b\n");
+    let git = cli(&repo);
+    let err = git
+        .stage(&[PathBuf::from("a.txt")])
+        .unwrap_err()
+        .to_string();
+    assert_eq!(crate::stale_lock_file(&err), Some(lock.clone()));
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(crate::stale_lock_file(&err), None);
+    git.stage(&[PathBuf::from("a.txt")]).unwrap();
+}
+
+#[test]
+fn large_files_skip_the_ones_tracked_by_lfs() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.write(
+        ".gitattributes",
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    repo.write("grande.dat", &"x".repeat(64));
+    repo.write("grande.bin", &"x".repeat(64));
+    repo.write("chico.dat", "x");
+    let git = cli(&repo);
+    let paths = ["grande.dat", "grande.bin", "chico.dat", "no-existe.dat"].map(PathBuf::from);
+    assert_eq!(
+        git.large_files(&paths, 32),
+        vec![(PathBuf::from("grande.dat"), 64)]
+    );
 }
