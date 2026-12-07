@@ -664,3 +664,181 @@ fn remote_repos_know_if_archived_and_their_parent() {
     );
     assert_eq!(repos[0].owner(), "P");
 }
+
+/// Cuerpo JSON de la primera petición `method` a `path`.
+fn sent_to(server: &MockServer, method: &str, path: &str) -> serde_json::Value {
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|r| r.method == method && r.target.split('?').next() == Some(path))
+        .unwrap_or_else(|| panic!("falta {method} {path}"));
+    serde_json::from_str(&request.body).unwrap()
+}
+
+#[test]
+fn assignees_are_read_and_sent() {
+    use crate::{IssueUpdate, NewIssue};
+    use serde_json::json;
+
+    // GitHub: en las issues van en el cuerpo; en los PRs, después, con el
+    // endpoint de asignados de la issue.
+    let s = MockServer::start();
+    let issue = r#"{"number":4,"title":"t","state":"open","user":{"login":"ana"},
+        "assignees":[{"login":"luis"},{"login":"eva"}],"html_url":"i"}"#;
+    s.route("POST", "/repos/o/r/issues", 201, issue);
+    s.route("PATCH", "/repos/o/r/issues/4", 200, issue);
+    s.route(
+        "POST",
+        "/repos/o/r/pulls",
+        201,
+        r#"{"number":3,"title":"t","state":"open","user":{"login":"yo"},"html_url":"u"}"#,
+    );
+    s.route("POST", "/repos/o/r/issues/3/assignees", 201, "{}");
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    let target = repo(ProviderKind::GitHub, "o", "r");
+    let created = gh
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "t".into(),
+                assignees: vec!["luis".into()],
+                ..NewIssue::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.assignees, ["luis", "eva"]);
+    assert_eq!(
+        sent_to(&s, "POST", "/repos/o/r/issues")["assignees"],
+        json!(["luis"])
+    );
+    gh.update_issue(
+        &target,
+        4,
+        &IssueUpdate {
+            assignees: Some(Vec::new()),
+            ..IssueUpdate::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "PATCH", "/repos/o/r/issues/4"),
+        json!({ "assignees": [] })
+    );
+    gh.create_pull_request(
+        &target,
+        &NewPullRequest {
+            title: "t".into(),
+            assignees: vec!["eva".into()],
+            ..NewPullRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/repos/o/r/issues/3/assignees"),
+        json!({ "assignees": ["eva"] })
+    );
+
+    // GitLab: los asignados van por id.
+    let s = MockServer::start();
+    s.route("GET", "/users", 200, r#"[{"id":42,"username":"luis"}]"#);
+    let issue = r#"{"iid":5,"title":"t","state":"opened","author":{"username":"ana"},
+        "assignees":[{"username":"luis"}],"web_url":"w"}"#;
+    s.route("POST", "/projects/g%2Fapp/issues", 201, issue);
+    s.route("PUT", "/projects/g%2Fapp/issues/5", 200, issue);
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    let target = repo(ProviderKind::GitLab, "g", "app");
+    let created = gl
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "t".into(),
+                assignees: vec!["luis".into()],
+                ..NewIssue::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.assignees, ["luis"]);
+    assert_eq!(
+        sent_to(&s, "POST", "/projects/g%2Fapp/issues")["assignee_ids"],
+        json!([42])
+    );
+    gl.update_issue(
+        &target,
+        5,
+        &IssueUpdate {
+            assignees: Some(vec!["luis".into()]),
+            ..IssueUpdate::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "PUT", "/projects/g%2Fapp/issues/5"),
+        json!({ "assignee_ids": [42] })
+    );
+
+    // Bitbucket: uno solo, buscado entre los miembros por su apodo.
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/workspaces/eq/members",
+        200,
+        r#"{"values":[{"user":{"display_name":"Luis","nickname":"luis","uuid":"{u-1}","account_id":"a-1"}}]}"#,
+    );
+    let issue = r#"{"id":6,"title":"t","state":"new","reporter":{"display_name":"Ana"},
+        "assignee":{"display_name":"Luis","nickname":"luis"},"links":{"html":{"href":"i"}}}"#;
+    s.route("POST", "/repositories/eq/app/issues", 201, issue);
+    s.route("PUT", "/repositories/eq/app/issues/6", 200, issue);
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let target = repo(ProviderKind::Bitbucket, "eq", "app");
+    let created = bb
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "t".into(),
+                assignees: vec!["luis".into(), "eva".into()],
+                ..NewIssue::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.assignees, ["luis"]);
+    assert_eq!(
+        sent_to(&s, "POST", "/repositories/eq/app/issues")["assignee"],
+        json!({ "uuid": "{u-1}", "account_id": "a-1" })
+    );
+    bb.update_issue(
+        &target,
+        6,
+        &IssueUpdate {
+            assignees: Some(Vec::new()),
+            ..IssueUpdate::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "PUT", "/repositories/eq/app/issues/6"),
+        json!({ "assignee": null })
+    );
+
+    // Gitea: también en la creación del PR.
+    let s = MockServer::start();
+    s.route(
+        "POST",
+        "/repos/o/r/pulls",
+        201,
+        r#"{"number":3,"title":"t","state":"open","user":{"login":"yo"},"html_url":"u"}"#,
+    );
+    let gt = connect(&account(ProviderKind::Gitea, &s), "t");
+    gt.create_pull_request(
+        &repo(ProviderKind::Gitea, "o", "r"),
+        &NewPullRequest {
+            title: "t".into(),
+            assignees: vec!["eva".into()],
+            ..NewPullRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/repos/o/r/pulls")["assignees"],
+        json!(["eva"])
+    );
+}

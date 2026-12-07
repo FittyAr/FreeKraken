@@ -106,6 +106,11 @@ pub(crate) fn issue_of(v: &Value) -> Issue {
         web_url: v.string("/html_url"),
         updated: timestamp(v.str_at("/updated_at")),
         author_avatar: v.opt_string("/user/avatar_url"),
+        assignees: v
+            .list("/assignees")
+            .iter()
+            .map(|a| a.string("/login"))
+            .collect(),
     }
 }
 
@@ -120,6 +125,9 @@ pub(crate) fn issue_patch(update: &IssueUpdate) -> Value {
     }
     if let Some(open) = update.open {
         body.insert("state".into(), if open { "open" } else { "closed" }.into());
+    }
+    if let Some(assignees) = &update.assignees {
+        body.insert("assignees".into(), json!(assignees));
     }
     Value::Object(body)
 }
@@ -348,6 +356,14 @@ impl Host for GitHub {
                 &json!({ "labels": new.labels }),
             )?;
         }
+        // Los PRs se asignan como issues.
+        if !new.assignees.is_empty() {
+            self.http.send(
+                "POST",
+                &Self::repo_path(repo, &format!("issues/{}/assignees", pr.number)),
+                &json!({ "assignees": new.assignees }),
+            )?;
+        }
         Ok(pr)
     }
 
@@ -383,7 +399,12 @@ impl Host for GitHub {
         let v = self.http.send(
             "POST",
             &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "body": new.body, "labels": new.labels }),
+            &json!({
+                "title": new.title,
+                "body": new.body,
+                "labels": new.labels,
+                "assignees": new.assignees,
+            }),
         )?;
         Ok(issue_of(&v))
     }

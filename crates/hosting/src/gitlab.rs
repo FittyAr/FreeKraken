@@ -89,6 +89,11 @@ fn issue_of(v: &Value) -> Issue {
         web_url: v.string("/web_url"),
         updated: timestamp(v.str_at("/updated_at")),
         author_avatar: v.opt_string("/author/avatar_url"),
+        assignees: v
+            .list("/assignees")
+            .iter()
+            .map(|a| a.string("/username"))
+            .collect(),
     }
 }
 
@@ -136,7 +141,8 @@ impl GitLab {
         format!("projects/{}/{rest}", encode_segment(&repo.full_name()))
     }
 
-    /// Ids de usuario para asignar revisores.
+    /// Ids de usuario para asignar revisores o asignados. Los nombres que no
+    /// existen se omiten.
     fn user_ids(&self, names: &[String]) -> Vec<u64> {
         names
             .iter()
@@ -298,6 +304,7 @@ impl Host for GitLab {
                 "target_branch": new.target_branch,
                 "labels": new.labels.join(","),
                 "reviewer_ids": self.user_ids(&new.reviewers),
+                "assignee_ids": self.user_ids(&new.assignees),
             }),
         )?;
         Ok(mr_of(&v))
@@ -332,6 +339,7 @@ impl Host for GitLab {
                 "title": new.title,
                 "description": new.body,
                 "labels": new.labels.join(","),
+                "assignee_ids": self.user_ids(&new.assignees),
             }),
         )?;
         Ok(issue_of(&v))
@@ -382,6 +390,10 @@ impl Host for GitLab {
                 "state_event".into(),
                 if open { "reopen" } else { "close" }.into(),
             );
+        }
+        if let Some(assignees) = &update.assignees {
+            // Una lista vacía quita a todos los asignados.
+            body.insert("assignee_ids".into(), json!(self.user_ids(assignees)));
         }
         let v = self.http.send(
             "PUT",

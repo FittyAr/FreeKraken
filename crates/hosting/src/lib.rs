@@ -327,6 +327,10 @@ pub struct Issue {
     /// Avatar del autor en el proveedor.
     #[serde(default)]
     pub author_avatar: Option<String>,
+    /// Personas asignadas (su login). Bitbucket y Azure DevOps admiten una
+    /// sola.
+    #[serde(default)]
+    pub assignees: Vec<String>,
 }
 
 /// Datos para crear un PR.
@@ -339,6 +343,9 @@ pub struct NewPullRequest {
     pub draft: bool,
     pub reviewers: Vec<String>,
     pub labels: Vec<String>,
+    /// Personas asignadas (su login). Bitbucket y Azure DevOps no tienen
+    /// asignados en los PRs: ahí se ignoran.
+    pub assignees: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -346,6 +353,9 @@ pub struct NewIssue {
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
+    /// Personas asignadas (su login). En Bitbucket y Azure DevOps solo
+    /// cuenta la primera.
+    pub assignees: Vec<String>,
 }
 
 /// Cómo fusionar un PR en el proveedor.
@@ -489,6 +499,9 @@ pub struct IssueUpdate {
     pub body: Option<String>,
     /// `Some(false)` la cierra; `Some(true)` la reabre.
     pub open: Option<bool>,
+    /// Sustituye a los asignados; `Some(vec![])` los quita todos. En
+    /// Bitbucket y Azure DevOps solo cuenta el primero.
+    pub assignees: Option<Vec<String>>,
 }
 
 /// Cliente del proveedor de `account` con `token`.

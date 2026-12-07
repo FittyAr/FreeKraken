@@ -168,11 +168,14 @@ impl Host for Gitea {
         let v = self.http.send(
             "POST",
             &Self::repo_path(repo, "pulls"),
+            // `assignees` va en la creación: Gitea lo acepta en los PRs igual
+            // que en las issues.
             &json!({
                 "title": title,
                 "body": new.body,
                 "head": new.source_branch,
                 "base": new.target_branch,
+                "assignees": new.assignees,
             }),
         )?;
         let pr = pull_of(&v);
@@ -217,7 +220,7 @@ impl Host for Gitea {
         let v = self.http.send(
             "POST",
             &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "body": new.body }),
+            &json!({ "title": new.title, "body": new.body, "assignees": new.assignees }),
         )?;
         Ok(issue_of(&v))
     }

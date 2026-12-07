@@ -66,7 +66,7 @@ fn run(host: &dyn Host, repo: &RepoRef, pr: u64, issue: u64) -> Flow {
             &NewIssue {
                 title: "Falla".into(),
                 body: "Pasos".into(),
-                labels: Vec::new(),
+                ..NewIssue::default()
             },
         )?;
         assert_eq!(created.number, issue);

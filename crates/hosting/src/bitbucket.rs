@@ -88,7 +88,21 @@ fn issue_of(v: &Value) -> Issue {
         web_url: v.string("/links/html/href"),
         updated: timestamp(v.str_at("/updated_on")),
         author_avatar: v.opt_string("/reporter/links/avatar/href"),
+        // Bitbucket admite un solo asignado.
+        assignees: v
+            .get("assignee")
+            .filter(|a| !a.is_null())
+            .map(user_login)
+            .into_iter()
+            .collect(),
     }
+}
+
+/// Login de un usuario de Bitbucket: el apodo (`nickname`) o, si falta, el
+/// nombre visible.
+fn user_login(v: &Value) -> String {
+    v.opt_string("/nickname")
+        .unwrap_or_else(|| v.string("/display_name"))
 }
 
 impl Bitbucket {
@@ -111,6 +125,43 @@ impl Bitbucket {
 
     fn repo_path(repo: &RepoRef, rest: &str) -> String {
         format!("repositories/{}/{}/{rest}", repo.owner, repo.name)
+    }
+
+    /// Usuarios que pueden participar en el repo: los miembros del
+    /// workspace o, si la cuenta no puede verlos (404 o 403), los que tienen
+    /// permiso explícito en el repo. Si tampoco, `Unsupported`.
+    fn members(&self, repo: &RepoRef) -> Result<Vec<Value>> {
+        let users = |path: &str| -> Result<Vec<Value>> {
+            Ok(self
+                .http
+                .get_all(path, &[("pagelen", "50")], Paging::BodyNext)?
+                .into_iter()
+                .filter_map(|m| m.get("user").cloned())
+                .collect())
+        };
+        match users(&format!("workspaces/{}/members", repo.owner)) {
+            Err(HostError::NotFound | HostError::Status { code: 403, .. }) => {}
+            other => return other,
+        }
+        users(&Self::repo_path(repo, "permissions-config/users"))
+            .map_err(|_| HostError::Unsupported)
+    }
+
+    /// Valor de `assignee` para el primero de `logins`. Bitbucket admite un
+    /// solo asignado y lo identifica por `uuid` o `account_id`, no por apodo:
+    /// se busca entre los miembros y, si no aparece, no se asigna.
+    fn assignee(&self, repo: &RepoRef, logins: &[String]) -> Option<Value> {
+        let login = logins.first()?;
+        let members = self.members(repo).ok()?;
+        let user = members.iter().find(|u| {
+            u.str_at("/nickname") == Some(login.as_str())
+                || u.str_at("/display_name") == Some(login.as_str())
+        })?;
+        let ids: serde_json::Map<String, Value> = ["uuid", "account_id"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), user.get(key)?.clone())))
+            .collect();
+        (!ids.is_empty()).then_some(Value::Object(ids))
     }
 }
 
@@ -289,11 +340,13 @@ impl Host for Bitbucket {
     }
 
     fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue> {
-        let v = self.http.send(
-            "POST",
-            &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "content": { "raw": new.body } }),
-        )?;
+        let mut body = json!({ "title": new.title, "content": { "raw": new.body } });
+        if let Some(user) = self.assignee(repo, &new.assignees) {
+            body["assignee"] = user;
+        }
+        let v = self
+            .http
+            .send("POST", &Self::repo_path(repo, "issues"), &body)?;
         Ok(issue_of(&v))
     }
 
@@ -341,6 +394,17 @@ impl Host for Bitbucket {
                 "state".into(),
                 if open { "open" } else { "resolved" }.into(),
             );
+        }
+        match update.assignees.as_deref() {
+            Some([]) => {
+                body.insert("assignee".into(), Value::Null);
+            }
+            Some(logins) => {
+                if let Some(user) = self.assignee(repo, logins) {
+                    body.insert("assignee".into(), user);
+                }
+            }
+            None => {}
         }
         let v = self.http.send(
             "PUT",

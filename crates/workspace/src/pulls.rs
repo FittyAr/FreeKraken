@@ -1384,6 +1384,7 @@ impl Workspace {
             title: editing.map_or_default(|i| i.title.clone()),
             body: editing.map_or_default(|i| i.body.clone()),
             labels: editing.map_or_default(|i| i.labels.clone()),
+            ..NewIssue::default()
         });
         let number = editing.map(|i| i.number);
         let form = cx.new(|cx| IssueForm::new(&initial, number.is_none(), window, cx));
@@ -1459,7 +1460,7 @@ impl Workspace {
                     &IssueUpdate {
                         title: Some(new.title),
                         body: Some(new.body),
-                        open: None,
+                        ..IssueUpdate::default()
                     },
                 ),
                 None => host.create_issue(&target, &new),
@@ -1796,6 +1797,7 @@ impl PullForm {
             draft: self.draft,
             reviewers: split_list(&text(&self.reviewers)),
             labels: split_list(&text(&self.labels)),
+            ..NewPullRequest::default()
         }
     }
 }
@@ -1928,6 +1930,7 @@ impl IssueForm {
                 .filter(|l| !l.is_empty())
                 .map(str::to_owned)
                 .collect(),
+            ..NewIssue::default()
         }
     }
 }
