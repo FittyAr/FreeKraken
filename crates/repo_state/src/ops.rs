@@ -222,6 +222,7 @@ pub struct TaskWorktree {
 
 impl Operation {
     /// Texto para la barra de estado y el Activity Log.
+    #[allow(clippy::too_many_lines, reason = "un brazo por operación")]
     pub fn label(&self) -> String {
         let one = |key: &str, name: &str| t_with(key, &[("name", name)]);
         match self {

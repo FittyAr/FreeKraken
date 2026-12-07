@@ -285,10 +285,10 @@ mod tests {
         cx.run_until_parked();
         assert!(!path.exists());
         assert!(
-            repo.git_output(&["rev-parse", "--verify", "task/x"])
+            !repo
+                .git_output(&["rev-parse", "--verify", "task/x"])
                 .status
-                .code()
-                != Some(0)
+                .success()
         );
         entity.update(cx, Repository::undo);
         cx.run_until_parked();
@@ -314,10 +314,10 @@ mod tests {
         cx.run_until_parked();
         assert!(!path.exists());
         assert!(
-            repo.git_output(&["rev-parse", "--verify", "task/x"])
+            !repo
+                .git_output(&["rev-parse", "--verify", "task/x"])
                 .status
-                .code()
-                != Some(0)
+                .success()
         );
     }
 
