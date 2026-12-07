@@ -36,6 +36,58 @@ pub struct Services {
     pub ai_keys: Arc<dyn freekraken_ai::KeyStore>,
     /// Cómo se actualiza esta compilación (lo muestra «Acerca de»).
     pub updates: UpdateSupport,
+    /// Avisos del sistema (checks, revisiones y comentarios de los PRs
+    /// propios). Solo se usan si el usuario los activa.
+    pub notifier: Arc<dyn Notifier>,
+    /// Clics en esos avisos, con la clave que se les dio.
+    pub notice_clicks: Option<NoticeClicks>,
+}
+
+/// Aviso del sistema operativo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemNotice {
+    pub title: String,
+    pub body: String,
+    /// Clave que vuelve por [`NoticeClicks`] si se hace clic en el aviso.
+    pub key: String,
+}
+
+/// Muestra avisos del sistema. Se llama desde hilos de fondo.
+pub trait Notifier: Send + Sync {
+    fn notify(&self, notice: SystemNotice);
+}
+
+/// Guarda los avisos en memoria en lugar de mostrarlos (tests).
+#[derive(Debug, Default)]
+pub struct MemoryNotifier(std::sync::Mutex<Vec<SystemNotice>>);
+
+impl MemoryNotifier {
+    /// Avisos enviados hasta ahora.
+    pub fn sent(&self) -> Vec<SystemNotice> {
+        self.0.lock().map_or_else(|_| Vec::new(), |v| v.clone())
+    }
+}
+
+impl Notifier for MemoryNotifier {
+    fn notify(&self, notice: SystemNotice) {
+        if let Ok(mut sent) = self.0.lock() {
+            sent.push(notice);
+        }
+    }
+}
+
+/// Cola de clics en los avisos; la toma la primera ventana.
+#[derive(Clone)]
+pub struct NoticeClicks(Arc<std::sync::Mutex<Option<UnboundedReceiver<String>>>>);
+
+impl NoticeClicks {
+    pub fn new(rx: UnboundedReceiver<String>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(rx))))
+    }
+
+    pub(crate) fn take(&self) -> Option<UnboundedReceiver<String>> {
+        self.0.lock().ok()?.take()
+    }
 }
 
 /// Busca e instala la última versión publicada. Recibe el repositorio
@@ -99,6 +151,8 @@ impl Services {
             tokens: Arc::new(freekraken_hosting::MemoryStore::default()),
             ai_keys: Arc::new(freekraken_ai::MemoryKeys::default()),
             updates: UpdateSupport::Unavailable,
+            notifier: Arc::new(MemoryNotifier::default()),
+            notice_clicks: None,
         })
     }
 }

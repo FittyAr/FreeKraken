@@ -26,6 +26,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 
+mod notices;
 mod updates;
 
 const DAY_MS: i64 = 86_400_000;
@@ -356,6 +357,7 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
 
     let (askpass_env, askpass) = start_askpass();
     let cache_dir = paths.cache_dir.clone();
+    let (notifier, notice_clicks) = notices::SystemNotifier::new();
     let services = Services {
         usage,
         crash_reports,
@@ -370,6 +372,8 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
         ai_keys: std::sync::Arc::new(freekraken_ai::KeyringKeys),
         updates: updates::support(cache_dir),
+        notifier: std::sync::Arc::new(notifier),
+        notice_clicks: Some(notice_clicks),
     };
     Ok(Bootstrap {
         services,

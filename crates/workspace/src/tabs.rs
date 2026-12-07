@@ -260,7 +260,8 @@ impl Workspace {
                 }
             }),
         ];
-        let commit = crate::wip::CommitBox::new(self.settings.git.sign_off, window, cx);
+        let sources = Self::completion_sources(repo.entity_id(), cx);
+        let commit = crate::wip::CommitBox::new(self.settings.git.sign_off, &sources, window, cx);
         let filter_changed = cx.subscribe(&commit.filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

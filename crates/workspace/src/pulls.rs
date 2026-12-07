@@ -50,6 +50,8 @@ pub(crate) struct ItemView {
     /// Revisiones del PR.
     pub reviews: Remote<Vec<Review>>,
     pub comment: Entity<TextareaState>,
+    /// La caja de comentario con autocompletado de `@`, `#` y `:`.
+    pub comment_box: Entity<crate::autocomplete::Autocomplete>,
     pub busy: bool,
 }
 
@@ -143,6 +145,10 @@ impl Workspace {
                 .auto_grow(2, 8)
                 .placeholder(t("pulls.comment_placeholder"))
         });
+        let sources = Self::completion_sources(repo, cx);
+        let target = crate::autocomplete::Target::Area(comment.clone());
+        let comment_box =
+            cx.new(|cx| crate::autocomplete::Autocomplete::new(target, sources, window, cx));
         let issue = match item {
             Item::Issue(number) => self.find_issue(number),
             Item::Pull(_) => None,
@@ -155,6 +161,7 @@ impl Workspace {
             comments: Remote::Idle,
             reviews: Remote::Idle,
             comment,
+            comment_box,
             busy: false,
         });
         self.load_item(cx);
@@ -1347,7 +1354,7 @@ impl Workspace {
                     this.send_review(verdict, window, cx);
                 }))
         };
-        v_flex().gap_1().child(Textarea::new(&view.comment)).child(
+        v_flex().gap_1().child(view.comment_box.clone()).child(
             h_flex()
                 .gap_1()
                 .flex_wrap()

@@ -571,6 +571,19 @@ hosting:
   connect: "Connect a %{provider} account to see PRs and issues"
   copy_url: "Copy URL"
   open_web: "Open in browser"
+  cached: "Saved data (%{age}). Click to refresh."
+  offline: "Offline, saved data (%{age}): %{error}. Click to retry."
+
+notices:
+  open: "Open"
+  title: "Pull request #%{number}"
+  go_to_pull: "View pull request"
+  rerun: "Re-run checks"
+  checks_failed: "Checks failed on pull request #%{number}"
+  approved: "%{author} approved pull request #%{number}"
+  changes_requested: "%{author} requested changes on pull request #%{number}"
+  reviewed: "%{author} reviewed pull request #%{number}"
+  commented: "%{author} commented on pull request #%{number}"
 
 issues:
   create_branch: "Create branch for issue"
@@ -851,6 +864,11 @@ prefs:
     github_client_hint: "Only if you use your own OAuth app. Empty: FreeKraken's."
     gitlab_client: "GitLab OAuth client ID"
     gitlab_client_hint: "Only if you use your own OAuth app. Empty: FreeKraken's."
+    notify: "System notifications"
+    notify_hint: "About your open pull requests, when the account data is refreshed."
+    notify_checks: "Failing checks"
+    notify_reviews: "New reviews"
+    notify_comments: "New comments"
   tools:
     title: "Tools"
     external: "External apps"

@@ -2535,6 +2535,7 @@ dependencies = [
  "freekraken-workspace",
  "futures",
  "gpui-kit",
+ "notify-rust",
  "tempfile",
  "tracing",
 ]
@@ -2869,6 +2870,7 @@ dependencies = [
  "dunce",
  "freekraken-ai",
  "freekraken-askpass",
+ "freekraken-complete",
  "freekraken-db",
  "freekraken-diff-view",
  "freekraken-editor-view",

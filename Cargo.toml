@@ -101,6 +101,8 @@ crossbeam-channel = "0.5"
 # Apps externas e instancia única.
 which = "8"
 opener = { version = "0.9", features = ["reveal"] }
+# Avisos del sistema operativo (checks, revisiones y comentarios de los PRs).
+notify-rust = "4.19"
 interprocess = "2"
 shell-words = "1"
 url = "2"

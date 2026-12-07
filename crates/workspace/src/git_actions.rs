@@ -558,7 +558,11 @@ impl Workspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(60))
                     .await;
-                if this.update(cx, Workspace::auto_fetch_tick).is_err() {
+                let tick = this.update(cx, |this, cx| {
+                    this.auto_fetch_tick(cx);
+                    this.hosting_tick(cx);
+                });
+                if tick.is_err() {
                     break;
                 }
             }

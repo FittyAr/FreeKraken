@@ -106,6 +106,7 @@ impl Workspace {
             for repo in repos {
                 self.sync_hosting(&repo, false, cx);
             }
+            self.sync_account_items(false, cx);
         }
         cx.notify();
     }

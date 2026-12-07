@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use freekraken_db::hosting_cache;
 use freekraken_hosting::{
-    Account, DeviceFlow, DevicePoll, Host, HostError, Issue, ListState, ProviderKind, PullRequest,
-    RepoRef, connect, parse_remote,
+    Account, AccountItems, DeviceFlow, DevicePoll, Host, HostError, Issue, ListState, ProviderKind,
+    PullFilter, PullRequest, RepoRef, User, connect, parse_remote,
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
@@ -61,6 +62,125 @@ pub(crate) struct RepoHosting {
     /// Hay una recarga en curso. Mientras tanto se siguen mostrando (y
     /// usando) las listas anteriores.
     pub refreshing: bool,
+    /// Colaboradores del repo, para sugerir `@`.
+    pub people: Vec<User>,
+    /// Las listas que se muestran son viejas (de la caché o de antes de un
+    /// error): hora (ms) en que se trajeron.
+    pub cached_at: Option<i64>,
+    /// Hora (ms) de la última carga correcta.
+    pub fetched_ms: Option<i64>,
+    /// Error de la última actualización mientras se muestran datos
+    /// guardados.
+    pub offline: Option<String>,
+}
+
+/// PRs, issues y colaboradores de una recarga, cada uno con su error.
+type HostLists = (
+    Result<Vec<PullRequest>, HostError>,
+    Result<Vec<Issue>, HostError>,
+    Result<Vec<User>, HostError>,
+);
+
+impl RepoHosting {
+    /// Carga lo último que se guardó de `keys` (PRs, issues y personas).
+    fn restore(&mut self, db: &freekraken_db::Database, keys: &[String; 3]) {
+        let prs = recall::<Vec<PullRequest>>(db, &keys[0]);
+        let issues = recall::<Vec<Issue>>(db, &keys[1]);
+        if let Some(people) = recall::<Vec<User>>(db, &keys[2]) {
+            self.people = people.value;
+        }
+        self.cached_at = prs.as_ref().map(|c| c.fetched_at_ms);
+        self.fetched_ms = self.cached_at;
+        if let Some(prs) = prs {
+            self.prs = Remote::Ready(prs.value);
+            self.issues = issues.map_or(Remote::Ready(Vec::new()), |i| Remote::Ready(i.value));
+        }
+    }
+
+    /// Aplica el resultado de una recarga.
+    fn apply(&mut self, result: Result<HostLists, HostError>) {
+        let (prs, issues, people) = match result {
+            Ok(lists) => lists,
+            Err(err) => (Err(err.clone()), Err(err.clone()), Err(err)),
+        };
+        if let Ok(people) = people {
+            self.people = people;
+        }
+        match (prs, issues) {
+            (Ok(prs), Ok(issues)) => {
+                self.prs = Remote::Ready(prs);
+                self.issues = Remote::Ready(issues);
+                self.cached_at = None;
+                self.fetched_ms = Some(freekraken_db::now_ms());
+                self.offline = None;
+            }
+            // Sin conexión con datos guardados: se siguen mostrando
+            // con su antigüedad.
+            (Err(err), _) | (_, Err(err)) if self.prs.ready().is_some() => {
+                self.offline = Some(err.to_string());
+                self.cached_at = self.cached_at.or(self.fetched_ms);
+            }
+            (prs, issues) => {
+                self.prs = prs.map_or_else(|e| Remote::Failed(e.to_string()), Remote::Ready);
+                self.issues = issues.map_or_else(|e| Remote::Failed(e.to_string()), Remote::Ready);
+            }
+        }
+    }
+}
+
+/// PRs e issues de una cuenta en todos sus repos (Launchpad y avisos).
+#[derive(Default)]
+pub(crate) struct AccountHosting {
+    pub items: Remote<AccountItems>,
+    /// Los datos que se muestran son viejos: hora (ms) en que se trajeron.
+    pub cached_at: Option<i64>,
+    /// Hora (ms) de la última carga correcta.
+    pub fetched_ms: Option<i64>,
+    pub offline: Option<String>,
+    pub loaded_at: Option<Instant>,
+    pub refreshing: bool,
+}
+
+/// A qué se refiere un aviso del sistema, para el diálogo que se abre al
+/// hacer clic.
+#[derive(Debug, Clone)]
+pub(crate) struct NoticeTarget {
+    pub account: Account,
+    pub repo: RepoRef,
+    pub number: u64,
+    pub title: String,
+    pub web_url: String,
+}
+
+/// Clave de la caché de hosting: cuenta, repo (si lo hay) y qué se guarda.
+pub(crate) fn cache_key(account: &Account, repo: Option<&RepoRef>, what: &str) -> String {
+    match repo {
+        Some(repo) => format!(
+            "{}|{}/{}|{what}",
+            account.key(),
+            repo.host,
+            repo.full_name()
+        ),
+        None => format!("{}||{what}", account.key()),
+    }
+}
+
+/// Guarda en la caché; un fallo solo se anota (la caché es opcional).
+pub(crate) fn remember<T: serde::Serialize>(db: &freekraken_db::Database, key: &str, value: &T) {
+    if let Err(err) = hosting_cache::put(db, key, value) {
+        tracing::warn!(%err, "no se pudo guardar en la caché de hosting");
+    }
+}
+
+/// Lee de la caché.
+pub(crate) fn recall<T: serde::de::DeserializeOwned>(
+    db: &freekraken_db::Database,
+    key: &str,
+) -> Option<hosting_cache::Cached<T>> {
+    hosting_cache::get(db, key).unwrap_or_else(|err| {
+        tracing::warn!(%err, "no se pudo leer la caché de hosting");
+        None
+    })
 }
 
 /// Estado de las integraciones en la ventana.
@@ -76,6 +196,10 @@ pub(crate) struct HostingState {
     /// Operación que sigue a otra cuando esta acaba bien.
     pub next_op: Option<NextOp>,
     pub launchpad: crate::launchpad::LaunchpadState,
+    /// Elementos de cada cuenta, por id de cuenta.
+    pub accounts_items: HashMap<i32, AccountHosting>,
+    /// Avisos mostrados, por clave.
+    pub notices: HashMap<String, NoticeTarget>,
 }
 
 /// Operación encadenada: se lanza cuando la de tipo `after` acaba bien.
@@ -181,6 +305,7 @@ impl Workspace {
             return;
         };
         let refresh = Duration::from_secs(u64::from(self.settings.hosting.refresh_minutes) * 60);
+        let db = self.services.db.clone();
         let entry = self.hosting.repos.entry(id).or_insert_with(|| RepoHosting {
             repo: repo_ref.clone(),
             remote: remote.clone(),
@@ -189,6 +314,10 @@ impl Workspace {
             issues: Remote::Idle,
             loaded_at: None,
             refreshing: false,
+            people: Vec::new(),
+            cached_at: None,
+            fetched_ms: None,
+            offline: None,
         });
         let changed = entry.repo != repo_ref || entry.account != account;
         entry.repo = repo_ref.clone();
@@ -201,8 +330,19 @@ impl Workspace {
         let Some(account) = account else {
             entry.prs = Remote::Idle;
             entry.issues = Remote::Idle;
+            entry.people.clear();
             return;
         };
+        let keys = [
+            cache_key(&account, Some(&repo_ref), "prs"),
+            cache_key(&account, Some(&repo_ref), "issues"),
+            cache_key(&account, Some(&repo_ref), "people"),
+        ];
+        // Sin datos todavía: lo último que se guardó, mientras llega lo
+        // nuevo (o si no hay conexión).
+        if changed || entry.prs.ready().is_none() {
+            entry.restore(&db, &keys);
+        }
         if loading || !(force || changed || stale) {
             return;
         }
@@ -224,7 +364,15 @@ impl Workspace {
                 Err(HostError::Unsupported) => Ok(Vec::new()),
                 other => other,
             };
-            Ok::<_, HostError>((prs, issues))
+            let people = host.collaborators(&repo_ref);
+            if let (Ok(prs), Ok(issues)) = (&prs, &issues) {
+                remember(&db, &keys[0], prs);
+                remember(&db, &keys[1], issues);
+            }
+            if let Ok(people) = &people {
+                remember(&db, &keys[2], people);
+            }
+            Ok::<HostLists, HostError>((prs, issues, people))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -233,18 +381,7 @@ impl Workspace {
                     return;
                 };
                 entry.refreshing = false;
-                match result {
-                    Ok((prs, issues)) => {
-                        entry.prs =
-                            prs.map_or_else(|e| Remote::Failed(e.to_string()), Remote::Ready);
-                        entry.issues =
-                            issues.map_or_else(|e| Remote::Failed(e.to_string()), Remote::Ready);
-                    }
-                    Err(err) => {
-                        entry.prs = Remote::Failed(err.to_string());
-                        entry.issues = Remote::Failed(err.to_string());
-                    }
-                }
+                entry.apply(result);
                 cx.notify();
             });
         })
@@ -258,12 +395,14 @@ impl Workspace {
         self.hosting.repos.get(&tab.repo.entity_id())
     }
 
-    /// Vuelve a pedir los datos de todos los repos abiertos.
+    /// Vuelve a pedir los datos de todos los repos abiertos y de las
+    /// cuentas.
     pub(crate) fn refresh_hosting(&mut self, cx: &mut Context<Self>) {
         let repos: Vec<Entity<Repository>> = self.tabs.iter().map(|t| t.repo.clone()).collect();
         for repo in repos {
             self.sync_hosting(&repo, true, cx);
         }
+        self.sync_account_items(true, cx);
     }
 
     // ── Panel izquierdo ────────────────────────────────────────────────────
@@ -278,12 +417,8 @@ impl Workspace {
         let Some(hosting) = self.active_hosting() else {
             return;
         };
-        let filter = filter.trim().to_lowercase();
-        let matches = |title: &str, number: u64| {
-            filter.is_empty()
-                || title.to_lowercase().contains(&filter)
-                || number.to_string() == filter.trim_start_matches('#')
-        };
+        let me = hosting.account.as_ref().map(|a| a.username.as_str());
+        let filter = PullFilter::parse(filter, me);
         if hosting.account.is_none() {
             if !filter.is_empty() {
                 return;
@@ -306,14 +441,22 @@ impl Workspace {
         let pulls: Vec<&PullRequest> = hosting
             .prs
             .ready()
-            .map_or_default(|prs| prs.iter().filter(|p| matches(&p.title, p.number)).collect());
-        let issues: Vec<&Issue> = hosting.issues.ready().map_or_default(|list| {
-            list.iter()
-                .filter(|i| matches(&i.title, i.number))
-                .collect()
-        });
+            .map_or_default(|prs| prs.iter().filter(|p| filter.matches_pull(p)).collect());
+        let issues: Vec<&Issue> = hosting
+            .issues
+            .ready()
+            .map_or_default(|list| list.iter().filter(|i| filter.matches_issue(i)).collect());
         let (expanded, header) = self.section_header("pulls", "left.pulls", pulls.len(), cx);
         rows.push(header);
+        if expanded
+            && let Some(text) = stored_data_hint(hosting.cached_at, hosting.offline.as_deref())
+        {
+            rows.push(
+                hint_row("pulls-cached", text, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_hosting(cx)))
+                    .into_any_element(),
+            );
+        }
         if expanded {
             match &hosting.prs {
                 Remote::Loading | Remote::Idle => {
@@ -346,14 +489,11 @@ impl Workspace {
         }
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "fila de la vista, como el resto de render_*"
-    )]
     fn pull_row(&self, pr: &PullRequest, cx: &mut Context<Self>) -> AnyElement {
         let number = pr.number;
         let url = pr.web_url.clone();
         let view = cx.entity();
+        let avatar = self.provider_avatar(pr.author_avatar.as_deref(), cx);
         item_row(
             SharedString::from(format!("pr-{number}")),
             if pr.draft {
@@ -364,6 +504,7 @@ impl Workspace {
             number,
             &pr.title,
             Some(pr.author.clone()),
+            avatar,
             cx,
         )
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -396,20 +537,18 @@ impl Workspace {
         .into_any_element()
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "fila de la vista, como el resto de render_*"
-    )]
     fn issue_row(&self, issue: &Issue, cx: &mut Context<Self>) -> AnyElement {
         let number = issue.number;
         let url = issue.web_url.clone();
         let view = cx.entity();
+        let avatar = self.provider_avatar(issue.author_avatar.as_deref(), cx);
         item_row(
             SharedString::from(format!("issue-{number}")),
             IconName::CircleAlert,
             number,
             &issue.title,
             None,
+            avatar,
             cx,
         )
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -690,6 +829,11 @@ impl Workspace {
     pub(crate) fn remove_account(&mut self, id: i32, cx: &mut Context<Self>) {
         if let Some((_, account)) = self.hosting.accounts.iter().find(|(i, _)| *i == id) {
             let _ = self.services.tokens.delete(account);
+            // Lo guardado de la cuenta no debe sobrevivirla.
+            let prefix = format!("{}|", account.key());
+            if let Err(err) = hosting_cache::forget(&self.services.db, &prefix) {
+                tracing::warn!(%err, "no se pudo vaciar la caché de la cuenta");
+            }
         }
         if let Err(err) = freekraken_db::accounts::remove(&self.services.db, id) {
             tracing::warn!(%err, "no se pudo quitar la cuenta");
@@ -719,6 +863,39 @@ fn hint_row(id: &'static str, text: String, cx: &App) -> gpui::Stateful<gpui::Di
         .child(text)
 }
 
+/// Texto que avisa de que se muestran datos guardados, con su antigüedad.
+pub(crate) fn stored_data_hint(cached_at: Option<i64>, offline: Option<&str>) -> Option<String> {
+    let cached_at = cached_at?;
+    let age = freekraken_graph_view::format::relative_time(
+        cached_at / 1000,
+        freekraken_db::now_ms() / 1000,
+    );
+    Some(match offline {
+        Some(error) => t_with("hosting.offline", &[("age", &age), ("error", error)]),
+        None => t_with("hosting.cached", &[("age", &age)]),
+    })
+}
+
+/// Avatar redondo del proveedor o, sin él, el icono.
+pub(crate) fn avatar_or_icon(
+    avatar: Option<Arc<gpui::Image>>,
+    icon: IconName,
+    size: gpui::Pixels,
+    cx: &App,
+) -> AnyElement {
+    match avatar {
+        Some(image) => gpui::StyledImage::object_fit(
+            gpui::img(image).size(size).flex_shrink_0().rounded_full(),
+            gpui::ObjectFit::Cover,
+        )
+        .into_any_element(),
+        None => Icon::new(icon)
+            .xsmall()
+            .text_color(cx.theme().muted_foreground)
+            .into_any_element(),
+    }
+}
+
 /// Fila de un PR o issue.
 fn item_row(
     id: SharedString,
@@ -726,6 +903,7 @@ fn item_row(
     number: u64,
     title: &str,
     detail: Option<String>,
+    avatar: Option<Arc<gpui::Image>>,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
@@ -746,6 +924,9 @@ fn item_row(
                 .text_color(theme.muted_foreground)
                 .child(format!("#{number}")),
         )
+        .when_some(avatar, |this, image| {
+            this.child(avatar_or_icon(Some(image), icon, px(14.), cx))
+        })
         .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
         .when_some(detail, |this, detail| {
             this.child(
