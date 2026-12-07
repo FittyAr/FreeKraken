@@ -16,6 +16,7 @@ mod http;
 mod remote;
 mod store;
 mod watch;
+mod web;
 
 #[cfg(test)]
 mod e2e;
@@ -29,6 +30,7 @@ pub use device::{DeviceCode, DeviceFlow, DevicePoll};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
 pub use watch::{PullFilter, WatchEvent, Watched, watch_events};
+pub use web::{WebTarget, web_url};
 
 use std::sync::Arc;
 
