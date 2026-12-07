@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitLab {
     http: Http,
@@ -401,6 +401,33 @@ impl Host for GitLab {
             &serde_json::Value::Object(body),
         )?;
         Ok(issue_of(&v))
+    }
+
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            body.insert("title".into(), title.clone().into());
+        }
+        if let Some(text) = &update.body {
+            body.insert("description".into(), text.clone().into());
+        }
+        if let Some(open) = update.open {
+            body.insert(
+                "state_event".into(),
+                if open { "reopen" } else { "close" }.into(),
+            );
+        }
+        let v = self.http.send(
+            "PUT",
+            &Self::project(repo, &format!("merge_requests/{number}")),
+            &Value::Object(body),
+        )?;
+        Ok(mr_of(&v))
     }
 
     /// GitLab solo registra aprobaciones: cada una cuenta como revisión.

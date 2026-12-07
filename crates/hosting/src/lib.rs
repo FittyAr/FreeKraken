@@ -409,6 +409,16 @@ pub trait Host: Send + Sync {
     fn update_issue(&self, _repo: &RepoRef, _number: u64, _update: &IssueUpdate) -> Result<Issue> {
         Err(HostError::Unsupported)
     }
+    /// Cambia el título, la descripción o el estado (cerrar o reabrir) de un
+    /// PR.
+    fn update_pull_request(
+        &self,
+        _repo: &RepoRef,
+        _number: u64,
+        _update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        Err(HostError::Unsupported)
+    }
     /// Revisiones de un PR, de la más antigua a la más nueva.
     fn reviews(&self, _repo: &RepoRef, _number: u64) -> Result<Vec<Review>> {
         Err(HostError::Unsupported)
@@ -502,6 +512,15 @@ pub struct IssueUpdate {
     /// Sustituye a los asignados; `Some(vec![])` los quita todos. En
     /// Bitbucket y Azure DevOps solo cuenta el primero.
     pub assignees: Option<Vec<String>>,
+}
+
+/// Cambios de un PR: solo se envían los campos con valor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullUpdate {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    /// `Some(false)` lo cierra sin fusionar; `Some(true)` lo reabre.
+    pub open: Option<bool>,
 }
 
 /// Cliente del proveedor de `account` con `token`.

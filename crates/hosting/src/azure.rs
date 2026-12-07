@@ -7,8 +7,8 @@ use crate::AccountItems;
 use crate::http::{Auth, Http, Json as _, Paging, encode_segment};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, ListState, MergeMethod,
-    NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail, RemoteRepo,
-    RepoRef, Result, Thread, User, timestamp,
+    NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail, PullUpdate,
+    RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
 
 const API: (&str, &str) = ("api-version", "7.1");
@@ -266,6 +266,37 @@ impl Host for Azure {
             }),
         )?;
         Ok(())
+    }
+
+    /// Cerrar es abandonar el PR (`abandoned`); reabrir, volver a `active`.
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            body.insert("title".into(), title.clone().into());
+        }
+        if let Some(text) = &update.body {
+            body.insert("description".into(), text.clone().into());
+        }
+        if let Some(open) = update.open {
+            body.insert(
+                "status".into(),
+                if open { "active" } else { "abandoned" }.into(),
+            );
+        }
+        let v = self.http.send(
+            "PATCH",
+            &format!(
+                "{}?api-version=7.1",
+                Self::repo_path(repo, &format!("pullrequests/{number}"))
+            ),
+            &Value::Object(body),
+        )?;
+        Ok(Self::pull_of(repo, &v, &Self::web_base(repo)))
     }
 
     fn issues(&self, _: &RepoRef, _: ListState) -> Result<Vec<Issue>> {

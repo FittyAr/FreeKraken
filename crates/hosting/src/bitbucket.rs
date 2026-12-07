@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Bitbucket {
     http: Http,
@@ -412,6 +412,43 @@ impl Host for Bitbucket {
             &serde_json::Value::Object(body),
         )?;
         Ok(issue_of(&v))
+    }
+
+    /// Cerrar es rechazar (`decline`); Bitbucket no deja reabrir un PR
+    /// rechazado, así que reabrir es `Unsupported`.
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        if update.open == Some(true) {
+            return Err(HostError::Unsupported);
+        }
+        let path = Self::repo_path(repo, &format!("pullrequests/{number}"));
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            body.insert("title".into(), title.clone().into());
+        }
+        if let Some(text) = &update.body {
+            body.insert("description".into(), text.clone().into());
+        }
+        let mut v = if body.is_empty() {
+            None
+        } else {
+            Some(self.http.send("PUT", &path, &Value::Object(body))?)
+        };
+        if update.open == Some(false) {
+            v = Some(
+                self.http
+                    .send("POST", &format!("{path}/decline"), &Value::Null)?,
+            );
+        }
+        let v = match v {
+            Some(v) => v,
+            None => self.http.get(&path, &[])?,
+        };
+        Ok(pull_of(&v))
     }
 
     /// Bitbucket guarda el estado de cada participante, no un historial.

@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitHub {
     http: Http,
@@ -130,6 +130,16 @@ pub(crate) fn issue_patch(update: &IssueUpdate) -> Value {
         body.insert("assignees".into(), json!(assignees));
     }
     Value::Object(body)
+}
+
+/// Cuerpo de `PATCH pulls/N` (GitHub y Gitea).
+pub(crate) fn pull_patch(update: &PullUpdate) -> Value {
+    issue_patch(&IssueUpdate {
+        title: update.title.clone(),
+        body: update.body.clone(),
+        open: update.open,
+        assignees: None,
+    })
 }
 
 /// Revisión de la API de GitHub o de Gitea. Las pendientes (borradores)
@@ -439,6 +449,20 @@ impl Host for GitHub {
             &issue_patch(update),
         )?;
         Ok(issue_of(&v))
+    }
+
+    fn update_pull_request(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &PullUpdate,
+    ) -> Result<PullRequest> {
+        let v = self.http.send(
+            "PATCH",
+            &Self::repo_path(repo, &format!("pulls/{number}")),
+            &pull_patch(update),
+        )?;
+        Ok(pull_of(&v))
     }
 
     fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {

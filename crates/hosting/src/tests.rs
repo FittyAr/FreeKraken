@@ -842,3 +842,98 @@ fn assignees_are_read_and_sent() {
         json!(["eva"])
     );
 }
+
+#[test]
+fn pull_requests_can_be_edited_closed_and_reopened() {
+    use crate::PullUpdate;
+    use serde_json::json;
+
+    let close = PullUpdate {
+        title: Some("Nuevo".into()),
+        open: Some(false),
+        ..PullUpdate::default()
+    };
+    let reopen = PullUpdate {
+        open: Some(true),
+        ..PullUpdate::default()
+    };
+
+    // GitHub y Gitea: `PATCH pulls/N` con el estado.
+    for kind in [ProviderKind::GitHub, ProviderKind::Gitea] {
+        let s = MockServer::start();
+        s.route(
+            "PATCH",
+            "/repos/o/r/pulls/3",
+            200,
+            r#"{"number":3,"title":"Nuevo","state":"closed","user":{"login":"yo"},"html_url":"u"}"#,
+        );
+        let host = connect(&account(kind, &s), "t");
+        let pr = host
+            .update_pull_request(&repo(kind, "o", "r"), 3, &close)
+            .unwrap();
+        assert_eq!(pr.state, PrState::Closed);
+        assert_eq!(
+            sent_to(&s, "PATCH", "/repos/o/r/pulls/3"),
+            json!({ "title": "Nuevo", "state": "closed" })
+        );
+    }
+
+    // GitLab: `state_event`.
+    let s = MockServer::start();
+    s.route(
+        "PUT",
+        "/projects/g%2Fapp/merge_requests/5",
+        200,
+        r#"{"iid":5,"title":"t","state":"opened","author":{"username":"yo"},"web_url":"w"}"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    let pr = gl
+        .update_pull_request(&repo(ProviderKind::GitLab, "g", "app"), 5, &reopen)
+        .unwrap();
+    assert_eq!(pr.state, PrState::Open);
+    assert_eq!(
+        sent_to(&s, "PUT", "/projects/g%2Fapp/merge_requests/5"),
+        json!({ "state_event": "reopen" })
+    );
+
+    // Bitbucket: el título con PUT y el cierre con `decline`; no reabre.
+    let s = MockServer::start();
+    let pull = r#"{"id":7,"title":"Nuevo","state":"OPEN","author":{"display_name":"Yo"}}"#;
+    s.route("PUT", "/repositories/eq/app/pullrequests/7", 200, pull);
+    s.route(
+        "POST",
+        "/repositories/eq/app/pullrequests/7/decline",
+        200,
+        &pull.replace("OPEN", "DECLINED"),
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let target = repo(ProviderKind::Bitbucket, "eq", "app");
+    let pr = bb.update_pull_request(&target, 7, &close).unwrap();
+    assert_eq!(pr.state, PrState::Closed);
+    assert_eq!(
+        sent_to(&s, "PUT", "/repositories/eq/app/pullrequests/7"),
+        json!({ "title": "Nuevo" })
+    );
+    assert_eq!(
+        bb.update_pull_request(&target, 7, &reopen),
+        Err(HostError::Unsupported)
+    );
+
+    // Azure DevOps: cerrar es abandonar.
+    let s = MockServer::start();
+    s.route(
+        "PATCH",
+        "/P/_apis/git/repositories/app/pullrequests/8",
+        200,
+        r#"{"pullRequestId":8,"title":"Nuevo","status":"abandoned"}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    let pr = az
+        .update_pull_request(&repo(ProviderKind::AzureDevOps, "o/P", "app"), 8, &close)
+        .unwrap();
+    assert_eq!(pr.state, PrState::Closed);
+    assert_eq!(
+        sent_to(&s, "PATCH", "/P/_apis/git/repositories/app/pullrequests/8"),
+        json!({ "title": "Nuevo", "status": "abandoned" })
+    );
+}
