@@ -1,0 +1,9 @@
+[commands]
+hello = "Saludar"
+
+[messages]
+hello = "¡{greeting} desde {where}!"
+
+[settings]
+greeting = "Saludo"
+greeting_help = "Texto con el que empieza el comando de saludo."

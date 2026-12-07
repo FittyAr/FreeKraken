@@ -1,0 +1,37 @@
+# Manifiesto del plugin. Referencia completa: docs/PLUGINS.md del repo de
+# FreeKraken. Los títulos son claves de lang/<idioma>.toml (o texto literal).
+name = "{{name}}"
+version = "0.1.0"
+author = "{{author}}"
+description = "Describe en una frase qué hace el plugin."
+license = "MIT"
+# homepage = "https://github.com/{{author}}/{{name}}"
+min_freekraken = "{{version}}"
+default_language = "en"
+languages = ["en", "es"]
+tags = ["ejemplo"]
+
+# Lo que el plugin puede hacer. La app lo muestra al instalar y pide
+# confirmación: pide solo lo que uses.
+#   repo:read        leer refs, estado, historial y commits
+#   repo:write       pedir operaciones de la app (con su deshacer)
+#   net:<host>       peticiones HTTP a ese host (*.dominio para subdominios)
+#   fs:<ruta>        leer y escribir esa ruta del repo (. = todo el repo)
+permissions = ["repo:read"]
+
+# Hooks de ciclo de vida que implementa main.lua (M.hooks.<nombre>):
+# repo_opened, before_commit, after_commit, fetch, push, branch_changed.
+hooks = ["repo_opened"]
+
+# Comandos: en la paleta y en los menús de commit, rama y archivo.
+[[commands]]
+id = "hello"
+title = "commands.hello"
+contexts = ["palette", "branch"]
+
+# Ajustes: el gestor de plugins dibuja un formulario con ellos.
+[settings.greeting]
+type = "string"
+default = "Hello"
+label = "settings.greeting"
+description = "settings.greeting_help"
