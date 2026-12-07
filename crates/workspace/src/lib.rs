@@ -42,7 +42,7 @@ mod wip;
 
 pub use actions::{CONTEXT, init};
 #[doc(hidden)]
-pub use ai_review::{AiTestAction, CommitPlanReview, ResolutionReview};
+pub use ai_review::{AiTestAction, CommitPlanReview, PlanItem};
 pub use bulk::{BulkAction, BulkSummary};
 pub use flow::Prediction;
 pub use palette::PaletteMode;

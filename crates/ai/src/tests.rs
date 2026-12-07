@@ -2,9 +2,9 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use crate::prompts::{
-    ProposedCommit, clean_message, clean_resolution, clean_stash_message, commit_message,
-    compose_commits, explain_range, has_conflict_markers, parse_commit_plan, resolve_conflict,
-    split_title, stash_message,
+    Confidence, ConflictSuggestion, ProposedCommit, clean_message, clean_stash_message,
+    commit_message, compose_commits, explain_range, has_conflict_markers, parse_commit_plan,
+    parse_conflict_suggestions, resolve_conflicts, split_title, stash_message,
 };
 use crate::*;
 
@@ -150,9 +150,10 @@ fn new_requests_mark_the_repository_content_as_data() {
         explain_range("- Uno\n- Dos", "+x", "Spanish"),
         stash_message("+x", "Spanish"),
         compose_commits(&files, "+x", "Spanish"),
-        resolve_conflict(
+        resolve_conflicts(
             "src/a.rs",
             "<<<<<<< actual\na\n=======\nb\n>>>>>>> otra",
+            1,
             "Spanish",
         ),
     ] {
@@ -166,6 +167,7 @@ fn new_requests_mark_the_repository_content_as_data() {
     let compose = compose_commits(&files, "+x", "English");
     assert!(compose.user.contains("src/a.rs\nREADME.md"));
     assert!(compose.system.contains("exactly one commit"));
+    assert!(compose.system.contains("path#n"));
 }
 
 #[test]
@@ -177,15 +179,27 @@ fn commit_plans_are_parsed_from_json_with_noise_around() {
             ProposedCommit {
                 message: "Añade a\n\nPorque sí".into(),
                 files: vec!["a.rs".into()],
+                hunks: Vec::new(),
             },
             ProposedCommit {
                 message: "Documenta".into(),
                 files: vec!["README.md".into()],
+                hunks: Vec::new(),
             },
         ]
     );
     assert!(parse_commit_plan("no sé").is_err());
     assert!(parse_commit_plan("{\"commits\": 3}").is_err());
+    // Bloques sueltos, con o sin archivos enteros.
+    let hunks = parse_commit_plan(
+        "{\"commits\": [{\"message\": \"Uno\", \"hunks\": [\"a.rs#2\"]}, \
+         {\"message\": \"Dos\", \"files\": [\"b.rs\"], \"hunks\": [\" a.rs#1 \"]}]}",
+    )
+    .unwrap();
+    assert_eq!(hunks[0].files, Vec::<String>::new());
+    assert_eq!(hunks[0].hunks, ["a.rs#2"]);
+    assert_eq!(hunks[1].hunks, ["a.rs#1"]);
+    assert!(parse_commit_plan("{\"commits\": [{\"message\": \"x\", \"hunks\": [3]}]}").is_err());
 }
 
 #[test]
@@ -194,17 +208,47 @@ fn resolutions_and_stash_messages_are_cleaned() {
     assert!(has_conflict_markers("a\n=======\nb"));
     assert!(!has_conflict_markers("a\n========\n== b"));
     assert_eq!(
-        clean_resolution("```rust\nfn a() {}\n```", true),
-        "fn a() {}\n"
-    );
-    assert_eq!(clean_resolution("\nuno\ndos\n\n", false), "uno\ndos");
-    assert_eq!(clean_resolution("```x``` y", true), "```x``` y\n");
-    assert_eq!(
         clean_stash_message("\"Arregla el login.\"\nMás texto"),
         "Arregla el login"
     );
     assert_eq!(
         clean_stash_message("```\nPrueba de caché\n```"),
         "Prueba de caché"
+    );
+}
+
+#[test]
+fn conflict_suggestions_come_one_per_block_with_confidence() {
+    let reply = "```json\n{\"conflicts\": [\n  {\"resolution\": \"a\\nb\\n\", \"explanation\": \" Une los dos. \", \"confidence\": \"high\"},\n  {\"resolution\": \"\", \"explanation\": \"Sobra\", \"confidence\": 0.6},\n  {\"resolution\": \"x\", \"confidence\": \"no sé\"}\n]}\n```";
+    let parsed = parse_conflict_suggestions(reply, 3).unwrap();
+    assert_eq!(
+        parsed,
+        [
+            ConflictSuggestion {
+                resolution: "a\nb\n".into(),
+                explanation: "Une los dos.".into(),
+                confidence: Confidence::High,
+            },
+            ConflictSuggestion {
+                resolution: String::new(),
+                explanation: "Sobra".into(),
+                confidence: Confidence::Medium,
+            },
+            ConflictSuggestion {
+                resolution: "x".into(),
+                explanation: String::new(),
+                confidence: Confidence::Low,
+            },
+        ]
+    );
+    // Otro número de bloques, o marcadores en una propuesta, se rechazan.
+    assert!(parse_conflict_suggestions(reply, 2).is_err());
+    let markers = "{\"conflicts\": [{\"resolution\": \"<<<<<<< a\\nx\\n=======\\ny\\n>>>>>>> b\", \"confidence\": \"high\"}]}";
+    assert!(parse_conflict_suggestions(markers, 1).is_err());
+    assert!(parse_conflict_suggestions("no sé", 1).is_err());
+    let percent = "{\"conflicts\": [{\"resolution\": \"x\", \"confidence\": \"85%\"}]}";
+    assert_eq!(
+        parse_conflict_suggestions(percent, 1).unwrap()[0].confidence,
+        Confidence::High
     );
 }

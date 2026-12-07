@@ -3,7 +3,9 @@
 //! commits y ayuda con conflictos.
 //!
 //! Lo que cambia el repo (componer commits, resolver un conflicto) se
-//! muestra antes para que el usuario lo revise y lo acepte.
+//! muestra antes para que el usuario lo revise y lo acepte: las propuestas
+//! para un conflicto aparecen en cada bloque de la herramienta de
+//! conflictos, con su explicación y su confianza.
 //!
 //! Nada se envía hasta que el usuario lanza una acción y acepta el aviso de
 //! privacidad. Solo viaja lo que la acción necesita (diff y mensajes), nunca
@@ -13,7 +15,7 @@ use std::path::PathBuf;
 
 use freekraken_ai::{AiError, Config, Provider, Request, prompts};
 use freekraken_git::Oid;
-use freekraken_git_cli::GitCli;
+use freekraken_git_cli::{GitCli, StagedFile};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
 use freekraken_settings::AiProvider;
@@ -60,10 +62,10 @@ pub(crate) enum AiAction {
 /// Petición lista y lo que hace falta para usar la respuesta.
 struct Prepared {
     request: Request,
-    /// Archivos preparados (componer commits).
-    staged: Vec<PathBuf>,
-    /// El archivo en conflicto terminaba en salto de línea.
-    trailing_newline: bool,
+    /// Archivos preparados con sus bloques (componer commits).
+    staged: Vec<StagedFile>,
+    /// Bloques del archivo en conflicto.
+    conflict_blocks: usize,
 }
 
 impl Prepared {
@@ -71,7 +73,7 @@ impl Prepared {
         Self {
             request,
             staged: Vec::new(),
-            trailing_newline: false,
+            conflict_blocks: 0,
         }
     }
 }
@@ -79,8 +81,8 @@ impl Prepared {
 /// Respuesta del modelo y su contexto.
 pub(crate) struct Answer {
     pub text: String,
-    pub staged: Vec<PathBuf>,
-    pub trailing_newline: bool,
+    pub staged: Vec<StagedFile>,
+    pub conflict_blocks: usize,
 }
 
 /// Por qué no se pudo completar una acción.
@@ -212,16 +214,15 @@ fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Prep
             ready(prompts::stash_message(&diff, language))
         }
         AiAction::ComposeCommits => {
-            let staged = git.staged_paths().map_err(|err| err.to_string())?;
+            let staged = git.staged_files().map_err(|err| err.to_string())?;
             if staged.is_empty() {
                 return Err(t("ai.nothing_staged"));
             }
-            let diff = staged_diff(git)?;
-            let files: Vec<String> = staged.iter().map(|p| p.display().to_string()).collect();
+            let (files, diff) = compose_input(&staged);
             Ok(Prepared {
                 request: prompts::compose_commits(&files, &diff, language),
                 staged,
-                trailing_newline: false,
+                conflict_blocks: 0,
             })
         }
         AiAction::ResolveConflict(path) => {
@@ -229,16 +230,53 @@ fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Prep
             let text = git
                 .conflict_text(path, [&ours, &base, &theirs])
                 .map_err(|err| err.to_string())?;
+            let blocks =
+                freekraken_git::ConflictDoc::parse(&text).map_or(0, |doc| doc.conflicts().count());
+            if blocks == 0 {
+                return Err(t("ai.no_conflict_blocks"));
+            }
             Ok(Prepared {
-                request: prompts::resolve_conflict(&path.display().to_string(), &text, language),
+                request: prompts::resolve_conflicts(
+                    &path.display().to_string(),
+                    &text,
+                    blocks,
+                    language,
+                ),
                 staged: Vec::new(),
-                trailing_newline: text.ends_with('\n'),
+                conflict_blocks: blocks,
             })
         }
         AiAction::CommitMessage | AiAction::ExplainCommit(_) | AiAction::PullDescription { .. } => {
             build_basic_request(action, git, language).map(Prepared::new)
         }
     }
+}
+
+/// Lista de archivos y diff para componer commits: los bloques de los
+/// archivos que se pueden repartir llevan su identificador (`ruta#n`).
+pub(crate) fn compose_input(staged: &[StagedFile]) -> (Vec<String>, String) {
+    let mut files = Vec::with_capacity(staged.len());
+    let mut diff = String::new();
+    for file in staged {
+        let name = file.path.display().to_string();
+        diff.push_str(&file.header);
+        if file.splittable {
+            let ids: Vec<String> = (1..=file.hunks.len())
+                .map(|n| format!("{name}#{n}"))
+                .collect();
+            files.push(format!("{name} (hunks: {})", ids.join(", ")));
+            for (id, hunk) in ids.iter().zip(&file.hunks) {
+                diff.push_str("### hunk ");
+                diff.push_str(id);
+                diff.push('\n');
+                diff.push_str(hunk);
+            }
+        } else {
+            files.push(name);
+            diff.extend(file.hunks.iter().map(String::as_str));
+        }
+    }
+    (files, diff)
 }
 
 /// Peticiones de las acciones de siempre.
@@ -351,7 +389,7 @@ impl Workspace {
             Ok(Answer {
                 text,
                 staged: prepared.staged,
-                trailing_newline: prepared.trailing_newline,
+                conflict_blocks: prepared.conflict_blocks,
             })
         });
         self.ai_busy = true;
@@ -432,12 +470,12 @@ impl Workspace {
                 Err(_) => crate::view::notify_error(window, t("ai.bad_plan"), cx),
             },
             AiAction::ResolveConflict(path) => {
-                let resolved = prompts::clean_resolution(text, answer.trailing_newline);
-                if prompts::has_conflict_markers(&resolved) {
-                    crate::view::notify_error(window, t("ai.still_conflicted"), cx);
-                    return;
+                match prompts::parse_conflict_suggestions(text, answer.conflict_blocks) {
+                    Ok(suggestions) => {
+                        self.show_conflict_suggestions(repo, path, suggestions, window, cx);
+                    }
+                    Err(_) => crate::view::notify_error(window, t("ai.bad_conflict_answer"), cx),
                 }
-                self.review_resolution(repo, &path, resolved, window, cx);
             }
             AiAction::PullDescription { form, .. } => {
                 let (title, body) = prompts::split_title(text);
@@ -688,10 +726,31 @@ mod tests {
         std::fs::write(path.join("a.txt"), "uno\ndos\ncuatro\n").unwrap();
         git.run(&["add", "a.txt", "nuevo.txt"], None).unwrap();
         let request = build_request(&AiAction::ComposeCommits, &git, "English").unwrap();
+        let paths: Vec<_> = request.staged.iter().map(|f| f.path.clone()).collect();
         assert_eq!(
-            request.staged,
+            paths,
             vec![PathBuf::from("a.txt"), PathBuf::from("nuevo.txt")]
         );
         assert!(request.request.user.contains("+cuatro"));
+
+        // Un archivo con varios bloques los lleva identificados.
+        git.run(&["commit", "-q", "-m", "Tercero"], None).unwrap();
+        let lines: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
+        std::fs::write(path.join("b.txt"), lines.join("\n") + "\n").unwrap();
+        git.run(&["add", "b.txt"], None).unwrap();
+        git.run(&["commit", "-q", "-m", "Cuarto"], None).unwrap();
+        let mut changed = lines.clone();
+        changed[1] = "dos".into();
+        changed[18] = "diecinueve".into();
+        std::fs::write(path.join("b.txt"), changed.join("\n") + "\n").unwrap();
+        git.run(&["add", "b.txt"], None).unwrap();
+        let request = build_request(&AiAction::ComposeCommits, &git, "English").unwrap();
+        assert!(
+            request
+                .request
+                .user
+                .contains("b.txt (hunks: b.txt#1, b.txt#2)")
+        );
+        assert!(request.request.user.contains("### hunk b.txt#2\n@@"));
     }
 }

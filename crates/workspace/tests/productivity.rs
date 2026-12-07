@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use freekraken_settings::{AppPaths, Settings};
 use freekraken_test_support::TestRepo;
 use freekraken_workspace::{
-    AiTestAction, CommitPlanReview, ProfileHost, ProfileLoader, Profiles, ResolutionReview,
-    Services, TutorialStep, Workspace,
+    AiTestAction, CommitPlanReview, ProfileHost, ProfileLoader, Profiles, Services, TutorialStep,
+    Workspace,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -107,13 +107,64 @@ fn a_proposed_commit_split_is_reviewed_and_applied(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_proposed_conflict_resolution_is_reviewed_before_saving(cx: &mut TestAppContext) {
+fn a_commit_split_can_place_hunks_of_one_file_in_different_commits(cx: &mut TestAppContext) {
+    use freekraken_workspace::PlanItem;
+
     let repo = TestRepo::new();
-    repo.commit("a.txt", "base\n", "Base");
+    let lines: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
+    repo.commit("a.txt", &(lines.join("\n") + "\n"), "Base");
+    let mut changed = lines.clone();
+    changed[1] = "dos".into();
+    changed[18] = "diecinueve".into();
+    repo.write("a.txt", &(changed.join("\n") + "\n"));
+    repo.write("b.txt", "b\n");
+    repo.git(&["add", "a.txt", "b.txt"]);
+    let dir = tempfile::tempdir().unwrap();
+    let (ws, cx) = open_repo(cx, &repo, &dir);
+
+    let plan = r#"{"commits":[
+        {"message":"Arriba","hunks":["a.txt#1"]},
+        {"message":"Abajo y b","files":["b.txt"],"hunks":["a.txt#2"]}]}"#;
+    ws.update_in(cx, |w, window, cx| {
+        w.ai_answer_for_tests(AiTestAction::ComposeCommits, plan, window, cx);
+    });
+    let review = ws.read_with(cx, |w, _| w.plan_review_for_tests()).unwrap();
+    assert_eq!(review.read_with(cx, CommitPlanReview::problem), None);
+    // b.txt pasa al primer commit con las flechas.
+    let items = review.read_with(cx, |r, _| r.items());
+    assert_eq!(items[1][0], PlanItem::File("b.txt".into()));
+    review.update(cx, |r, cx| r.move_item(1, 0, -1, cx));
+    assert_eq!(
+        review.read_with(cx, |r, _| r.items())[0][1],
+        PlanItem::File("b.txt".into())
+    );
+    assert!(review.update(cx, |r, cx| r.apply(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        repo.git(&["log", "--format=%s", "-3"]),
+        "Abajo y b\nArriba\nBase"
+    );
+    let first = repo.git(&["show", "HEAD~1:a.txt"]);
+    assert!(first.contains("dos") && !first.contains("diecinueve"));
+    assert_eq!(
+        repo.git(&["show", "--name-only", "--format=", "HEAD~1"]),
+        "a.txt\nb.txt"
+    );
+    assert_eq!(repo.git(&["show", "HEAD:a.txt"]), changed.join("\n"));
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[gpui::test]
+fn conflict_proposals_are_accepted_or_rejected_block_by_block(cx: &mut TestAppContext) {
+    use freekraken_diff_view::{SuggestionConfidence, SuggestionState};
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\nbase\ndos\nbase2\ntres\n", "Base");
     repo.branch("tema");
-    repo.commit("a.txt", "nuestro\n", "Main");
+    repo.commit("a.txt", "uno\nA\ndos\nA2\ntres\n", "Main");
     repo.checkout("tema");
-    repo.commit("a.txt", "suyo\n", "Tema");
+    repo.commit("a.txt", "uno\nB\ndos\nB2\ntres\n", "Tema");
     repo.checkout("main");
     let dir = tempfile::tempdir().unwrap();
     let (ws, cx) = open_repo(cx, &repo, &dir);
@@ -126,48 +177,64 @@ fn a_proposed_conflict_resolution_is_reviewed_before_saving(cx: &mut TestAppCont
         );
     });
     cx.run_until_parked();
-    let active = ws.read_with(cx, |w, _| w.active_repo()).unwrap();
-    assert_eq!(
-        active.read_with(cx, |r, _| r.snapshot().unwrap().status.conflicted),
-        1
-    );
-
-    // Una respuesta que conserva marcadores se rechaza sin mostrarla.
-    let bad = "<<<<<<< nuestro\nnuestro\n=======\nsuyo\n>>>>>>> suyo\n";
     let conflict = AiTestAction::ResolveConflict("a.txt".into());
-    ws.update_in(cx, |w, window, cx| {
-        w.ai_answer_for_tests(conflict.clone(), bad, window, cx);
-    });
-    assert!(
-        ws.read_with(cx, |w, _| w.resolution_review_for_tests())
-            .is_none()
-    );
 
+    // Una respuesta con otro número de bloques no llega a la herramienta.
+    let one = r#"{"conflicts": [{"resolution": "A\n", "explanation": "x", "confidence": "high"}]}"#;
     ws.update_in(cx, |w, window, cx| {
-        w.ai_answer_for_tests(conflict, "```\nnuestro\nsuyo\n```", window, cx);
+        w.ai_answer_for_tests(conflict.clone(), one, window, cx);
     });
-    let review = ws
-        .read_with(cx, |w, _| w.resolution_review_for_tests())
-        .unwrap();
-    assert_eq!(
-        review.read_with(cx, ResolutionReview::text),
-        "nuestro\nsuyo\n"
-    );
-    // Nada se escribe hasta aplicarla.
+    cx.run_until_parked();
+    let tool = ws.read_with(cx, |w, _| w.active_conflict_view()).unwrap();
+    assert!(tool.read_with(cx, |t, _| t.suggestions().is_empty()));
+
+    // La propuesta abre el archivo en la herramienta con una por bloque.
+    let answer = r#"```json
+{"conflicts": [
+  {"resolution": "A\nB\n", "explanation": "Conserva las dos líneas.", "confidence": "high"},
+  {"resolution": "AB2\n", "explanation": "Mezcla dudosa.", "confidence": "low"}
+]}
+```"#;
+    ws.update_in(cx, |w, window, cx| {
+        w.ai_answer_for_tests(conflict, answer, window, cx);
+    });
+    cx.run_until_parked();
+    tool.update(cx, |tool, cx| {
+        assert_eq!(tool.path(), Some(&std::path::PathBuf::from("a.txt")));
+        let suggestions = tool.suggestions();
+        assert_eq!(suggestions.len(), 2);
+        assert_eq!(suggestions[0].0.explanation, "Conserva las dos líneas.");
+        assert_eq!(suggestions[1].0.confidence, SuggestionConfidence::Low);
+        // Nada cambia hasta aceptar.
+        assert_eq!(tool.counts(cx), (0, 2));
+        tool.accept_suggestion(0, cx);
+        tool.reject_suggestion(1, cx);
+        assert_eq!(tool.suggestions()[0].1, SuggestionState::Accepted);
+        assert_eq!(tool.suggestions()[1].1, SuggestionState::Rejected);
+        // El segundo bloque, rechazado, sigue con marcas.
+        assert_eq!(tool.counts(cx), (1, 2));
+        assert_eq!(tool.resolved_text(cx), None);
+        tool.resolve_block(1, freekraken_git::ConflictPick::Theirs, cx);
+        assert_eq!(
+            tool.resolved_text(cx).as_deref(),
+            Some("uno\nA\nB\ndos\nB2\ntres\n")
+        );
+        // Rechazar una aceptada deja el bloque sin decidir.
+        tool.reject_suggestion(0, cx);
+        assert_eq!(tool.counts(cx), (1, 2));
+        tool.accept_all_suggestions(cx);
+        assert_eq!(tool.counts(cx), (1, 2));
+        tool.accept_suggestion(0, cx);
+        assert_eq!(
+            tool.resolved_text(cx).as_deref(),
+            Some("uno\nA\nB\ndos\nB2\ntres\n")
+        );
+    });
+    // Nada se escribe hasta guardar.
     assert!(
         std::fs::read_to_string(repo.path().join("a.txt"))
             .unwrap()
             .contains("<<<<<<<")
-    );
-    assert!(review.update(cx, |r, cx| r.apply(cx)));
-    cx.run_until_parked();
-    assert_eq!(
-        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
-        "nuestro\nsuyo\n"
-    );
-    assert_eq!(
-        active.read_with(cx, |r, _| r.snapshot().unwrap().status.conflicted),
-        0
     );
 }
 
