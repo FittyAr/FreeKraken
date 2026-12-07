@@ -84,3 +84,11 @@ json = false
 retention_days = 7
 
 [profile]
+
+[plugins]
+enabled = true
+safe_mode = false
+registry_max_age_days = 30
+time_limit_ms = 2000
+memory_limit_mb = 64
+developer_mode = false

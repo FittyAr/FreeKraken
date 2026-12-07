@@ -1,0 +1,51 @@
+# Mensajes de commit con el formato «tipo(ámbito): descripción».
+name = "conventional-commits"
+version = "1.0.0"
+author = "FittyAr"
+description = "Suggests, checks and shows commit messages in the type(scope): description format."
+license = "MIT"
+homepage = "https://github.com/FittyAr/FreeKraken"
+min_freekraken = "0.3.0"
+default_language = "en"
+languages = ["en", "es"]
+tags = ["commits", "conventions", "messages"]
+
+# Solo lee el repo: el mensaje se escribe en la caja del commit, que el
+# usuario revisa antes de confirmar.
+permissions = ["repo:read"]
+
+hooks = ["before_commit"]
+
+# Propone el mensaje a partir de los archivos preparados.
+[commit_message]
+title = "provider.title"
+
+# Columna del grafo con el tipo de cada commit.
+[[columns]]
+id = "type"
+title = "columns.type"
+width = 80
+
+# Formulario para escribir el mensaje por partes.
+[[panels]]
+id = "compose"
+title = "panels.compose"
+
+# Desglosa el mensaje de un commit del grafo.
+[[commands]]
+id = "explain"
+title = "commands.explain"
+contexts = ["commit"]
+
+[settings.mode]
+type = "choice"
+default = "warn"
+options = ["warn", "block", "off"]
+label = "settings.mode"
+description = "settings.mode_help"
+
+[settings.types]
+type = "string"
+default = "feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert"
+label = "settings.types"
+description = "settings.types_help"

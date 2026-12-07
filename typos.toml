@@ -68,6 +68,16 @@ variante = "variante"
 variantes = "variantes"
 varios = "varios"
 visibles = "visibles"
+manifiesto = "manifiesto"
+Manifiesto = "Manifiesto"
+programas = "programas"
+Programas = "Programas"
+convencional = "convencional"
+serie = "serie"
+requiere = "requiere"
+posible = "posible"
+importan = "importan"
+frase = "frase"
 
 [files]
 # La prosa en español (Markdown) no se revisa; solo código y configuración.

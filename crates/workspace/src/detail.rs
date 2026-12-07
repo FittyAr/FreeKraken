@@ -409,9 +409,12 @@ impl Workspace {
                             )
                         })
                         .context_menu(move |popup, _, cx| {
-                            let entries = menu_view
+                            let mut entries = menu_view
                                 .read(cx)
                                 .commit_file_entries(commit, base, &menu_path, cx);
+                            let origin = crate::plugins::FileOrigin::Commit { commit, base };
+                            entries
+                                .extend(menu_view.read(cx).plugin_file_entries(&menu_path, origin));
                             crate::ref_menu::fill_menu(&menu_view, entries, popup)
                         })
                 })),

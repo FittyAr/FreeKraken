@@ -461,6 +461,7 @@ impl Workspace {
                 self.sync_wip_diff(repo, window, cx);
                 self.sync_conflict_view(repo, window, cx);
                 self.reload_workdir_diff(repo, window, cx);
+                self.plugins_on_snapshot(repo, cx);
             }
             // La comparación con el árbol de trabajo se recalculó.
             RepoEvent::DetailChanged => self.reload_workdir_diff(repo, window, cx),

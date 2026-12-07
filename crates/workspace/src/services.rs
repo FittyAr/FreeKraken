@@ -10,6 +10,10 @@ use freekraken_telemetry::{Auditor, ConsentFlag, UsageRecorder};
 
 /// Dependencias de la UI que viven fuera de GPUI.
 #[derive(Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "interruptores independientes que los tests desactivan"
+)]
 pub struct Services {
     pub paths: AppPaths,
     pub db: Arc<Database>,
@@ -24,6 +28,9 @@ pub struct Services {
     /// Lanzar un shell real en cada terminal integrada. Los tests lo
     /// desactivan: el hilo del PTY despertaría tareas de GPUI.
     pub spawn_shells: bool,
+    /// Cargar y arrancar los plugins instalados. Los tests lo desactivan:
+    /// cada plugin corre en su propio hilo.
+    pub load_plugins: bool,
     /// Variables extra para cada `git` (los tests aíslan la configuración).
     pub git_env: Vec<(String, String)>,
     /// Mover a la papelera lo que se descarta (los tests lo borran).
@@ -150,6 +157,7 @@ impl Services {
             db,
             watch_files: false,
             spawn_shells: false,
+            load_plugins: false,
             git_env: Vec::new(),
             git_trash: false,
             askpass: None,

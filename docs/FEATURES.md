@@ -346,10 +346,10 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | AGENT-03 | Revisar el diff del worktree contra su rama base, fusionarlo o descartarlo (con deshacer) | 6 |
 | JJ-01 | Detectar repos jj colocados y mostrar changes, el working copy commit, bookmarks y el operation log | 6 |
 | JJ-02 | Mutaciones con el binario `jj` (nuevo change, describir, squash, rebase, abandonar, deshacer por el operation log) | 6 |
-| PLUG-01 | Registro de plugins en la rama huérfana `plugin-registry`: índice y lista de bloqueo firmados con minisign, con serial y fecha | 6 |
-| PLUG-02 | Gestor de plugins: buscar, instalar (verificando firma y `sha256.sum`), actualizar, desactivar y desinstalar; permisos declarados con confirmación | 6 |
-| PLUG-03 | Runtime en sandbox con puntos de extensión: comandos, menús, hooks, mensaje de commit, columnas del grafo, acciones del diff y paneles declarativos | 6 |
-| PLUG-04 | Plantilla (`plugin-template`) y comandos de desarrollo `freekraken plugin new | check | pack` | 6 |
+| PLUG-01 | Registro de plugins en la rama huérfana `plugin-registry`: índice y lista de bloqueo firmados con minisign, con serial y fecha (se rechazan los repetidos, viejos o alterados); firma en CI con `scripts/sign_registry.py`; publicar la rama y la primera firma real pendientes | 6 |
+| PLUG-02 | Gestor de plugins: buscar, instalar (verificando firma y `sha256.sum`), actualizar, desactivar y desinstalar; permisos declarados con confirmación, modo de confianza, modo seguro, ajustes, ayuda e instalar desde carpeta (modo desarrollador); icono y capturas pendientes | 6 |
+| PLUG-03 | Runtime Lua en sandbox (un hilo por plugin, límites de tiempo y memoria) con puntos de extensión: comandos, menús, hooks, mensaje de commit, columnas del grafo, acciones del diff (en los menús de archivo) y paneles declarativos (en un diálogo) | 6 |
+| PLUG-04 | Plantilla (`plugin-template`) y comandos de desarrollo `freekraken plugin new | check | pack`; guía en `docs/PLUGINS.md` y plugin de ejemplo `conventional-commits` | 6 |
 
 ---
 

@@ -58,6 +58,7 @@ enum Target {
     Checkout(String),
     /// Cambiar de perfil (`None`: el predeterminado).
     Profile(Option<String>),
+    Plugin(crate::plugins::PluginAction),
 }
 
 struct Entry {
@@ -158,6 +159,7 @@ impl Workspace {
             }
             Target::Checkout(name) => self.checkout_branch(&name, cx),
             Target::Profile(profile) => self.switch_profile(profile, cx),
+            Target::Plugin(action) => self.run_plugin_action(action, window, cx),
             Target::Commit(oid) => {
                 self.home.open = false;
                 if let Some(tab) = self.active_tab() {
@@ -552,6 +554,15 @@ impl Workspace {
             ]);
             entries.retain(|entry| entry.key.is_none_or(|key| self.palette_offers(key, cx)));
             entries.extend(self.parameterized_entries(cx));
+            entries.extend(self.plugin_palette_entries().into_iter().map(
+                |(label, detail, action)| Entry {
+                    key: None,
+                    label,
+                    detail: (!detail.is_empty()).then_some(detail),
+                    icon: IconName::Puzzle,
+                    target: Target::Plugin(action),
+                },
+            ));
         }
         let titles = self.tab_titles(cx);
         for (ix, title) in titles.into_iter().enumerate() {

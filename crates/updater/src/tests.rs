@@ -468,3 +468,23 @@ fn bundles_fall_back_to_the_executable_when_the_package_has_no_app() {
     assert_eq!(std::fs::read(&exe).unwrap(), b"binario suelto");
     assert!(app.join("Contents/Info.plist").exists());
 }
+
+#[test]
+fn release_key_is_valid() {
+    assert!(parse_public_key(RELEASE_PUBLIC_KEY).is_ok());
+}
+
+#[test]
+fn verify_signed_returns_the_trusted_comment() {
+    let (public, pair) = keypair();
+    let key = parse_public_key(&public).unwrap();
+    let signature = sign(&pair, b"datos", "file:index.toml serial:3");
+    assert_eq!(
+        verify_signed(&key, b"datos", &signature).unwrap(),
+        "file:index.toml serial:3"
+    );
+    assert!(matches!(
+        verify_signed(&key, b"otros datos", &signature),
+        Err(UpdateError::BadSignature(_))
+    ));
+}

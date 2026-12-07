@@ -51,6 +51,11 @@ impl AppPaths {
         self.data_dir.join("logs")
     }
 
+    /// Plugins instalados, su estado y la caché del registro.
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
+    }
+
     pub fn avatars_dir(&self) -> PathBuf {
         self.cache_dir.join("avatars")
     }

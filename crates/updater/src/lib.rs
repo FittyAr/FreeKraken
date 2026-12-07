@@ -12,7 +12,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use minisign_verify::{PublicKey, Signature};
+pub use minisign_verify::PublicKey;
+use minisign_verify::Signature;
 use semver::Version;
 use serde_json::Value;
 
@@ -20,6 +21,9 @@ use serde_json::Value;
 pub const GITHUB_API: &str = "https://api.github.com";
 /// Repositorio de las releases oficiales.
 pub const DEFAULT_REPO: &str = "FittyAr/FreeKraken";
+/// Clave pública de minisign con la que se firman las releases (y el
+/// registro de plugins).
+pub const RELEASE_PUBLIC_KEY: &str = include_str!("../../../packaging/minisign.pub");
 /// Tope de descarga de un paquete.
 const MAX_DOWNLOAD: u64 = 400 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -125,13 +129,7 @@ impl Updater {
     /// `public_key` es el contenido de un archivo `.pub` de minisign (o solo
     /// la línea en base64).
     pub fn new(repo: &str, public_key: &str, current: &str) -> Result<Self> {
-        let key = public_key.trim();
-        let key = if key.lines().count() > 1 {
-            PublicKey::decode(key)
-        } else {
-            PublicKey::from_base64(key)
-        }
-        .map_err(|err| UpdateError::BadPublicKey(err.to_string()))?;
+        let key = parse_public_key(public_key)?;
         let current =
             Version::parse(current).map_err(|err| UpdateError::BadVersion(err.to_string()))?;
         let target = current_target().ok_or(UpdateError::UnsupportedTarget)?;
@@ -313,6 +311,29 @@ fn parse_release(value: &Value, current: &Version, target: &str) -> Result<Optio
     }))
 }
 
+/// Lee una clave pública de minisign: el archivo `.pub` completo o solo la
+/// línea en base64.
+pub fn parse_public_key(text: &str) -> Result<PublicKey> {
+    let key = text.trim();
+    if key.lines().count() > 1 {
+        PublicKey::decode(key)
+    } else {
+        PublicKey::from_base64(key)
+    }
+    .map_err(|err| UpdateError::BadPublicKey(err.to_string()))
+}
+
+/// Comprueba la firma minisign de `data` y devuelve su comentario de
+/// confianza (firmado junto con los datos), para que quien llama compruebe
+/// lo que tenga que decir.
+pub fn verify_signed(key: &PublicKey, data: &[u8], signature: &str) -> Result<String> {
+    let signature =
+        Signature::decode(signature).map_err(|err| UpdateError::BadSignature(err.to_string()))?;
+    key.verify(data, &signature, false)
+        .map_err(|err| UpdateError::BadSignature(err.to_string()))?;
+    Ok(signature.trusted_comment().to_owned())
+}
+
 /// Comprueba la firma y que el comentario firmado diga
 /// `file:<nombre> version:<versión>`, para que no se pueda servir otro
 /// paquete firmado (de otra versión o sistema) con este nombre.
@@ -323,11 +344,7 @@ pub fn verify(
     name: &str,
     version: &Version,
 ) -> Result<()> {
-    let signature =
-        Signature::decode(signature).map_err(|err| UpdateError::BadSignature(err.to_string()))?;
-    key.verify(data, &signature, false)
-        .map_err(|err| UpdateError::BadSignature(err.to_string()))?;
-    let comment = signature.trusted_comment();
+    let comment = verify_signed(key, data, signature)?;
     let has = |token: &str| comment.split_whitespace().any(|t| t == token);
     if has(&format!("file:{name}")) && has(&format!("version:{version}")) {
         Ok(())
