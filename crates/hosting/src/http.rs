@@ -31,6 +31,8 @@ pub(crate) enum Auth {
 pub(crate) enum Paging {
     /// Cabecera `Link: <…>; rel="next"`.
     Link,
+    /// Cabecera `Link` y elementos en `items` (búsqueda de GitHub).
+    LinkItems,
     /// Campo `next` del cuerpo y elementos en `values` (Bitbucket).
     BodyNext,
     /// Elementos en `value`, sin más páginas (Azure DevOps).
@@ -177,6 +179,12 @@ impl Http {
                 Paging::Link => {
                     if let Value::Array(page) = value {
                         items.extend(page);
+                    }
+                    next = link.as_deref().and_then(next_link);
+                }
+                Paging::LinkItems => {
+                    if let Some(Value::Array(page)) = value.get("items") {
+                        items.extend(page.iter().cloned());
                     }
                     next = link.as_deref().and_then(next_link);
                 }

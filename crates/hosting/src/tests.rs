@@ -530,3 +530,65 @@ fn pull_request_reviews_are_listed_and_submitted() {
     let sent: serde_json::Value = serde_json::from_str(&server.requests()[0].body).unwrap();
     assert_eq!(sent["event"], "APPROVED");
 }
+
+#[test]
+fn account_items_follow_every_page() {
+    let s = MockServer::start();
+    let item = |number: u64| {
+        format!(
+            r#"{{"number":{number},"title":"PR {number}","state":"open","user":{{"login":"yo"}},
+                "repository_url":"{}/repos/o/r","html_url":"x","pull_request":{{}}}}"#,
+            s.base
+        )
+    };
+    let next = format!(r#"<{}/search/page2>; rel="next""#, s.base);
+    s.route_with(
+        "GET",
+        "/search/issues",
+        200,
+        &format!(r#"{{"items":[{}]}}"#, item(1)),
+        &[("Link", &next)],
+    );
+    s.route(
+        "GET",
+        "/search/page2",
+        200,
+        &format!(r#"{{"items":[{}]}}"#, item(2)),
+    );
+    let host = connect(&account(ProviderKind::GitHub, &s), "t");
+    let mine = host.my_items().unwrap();
+    let numbers: Vec<u64> = mine.pulls.iter().map(|(_, pr)| pr.number).collect();
+    assert_eq!(numbers, [1, 2]);
+    let first = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.starts_with("/search/issues"))
+        .unwrap();
+    assert!(first.target.contains("per_page=100"), "{}", first.target);
+    assert!(first.target.contains("sort=updated"), "{}", first.target);
+}
+
+#[test]
+fn gitlab_account_items_follow_every_page() {
+    let s = MockServer::start();
+    let mr = |iid: u64| {
+        format!(
+            r#"{{"iid":{iid},"title":"MR {iid}","state":"opened","author":{{"username":"yo"}},
+                "references":{{"full":"g/app!{iid}"}},"web_url":"x"}}"#
+        )
+    };
+    let next = format!(r#"<{}/merge_requests_p2>; rel="next""#, s.base);
+    s.route_with(
+        "GET",
+        "/merge_requests",
+        200,
+        &format!("[{}]", mr(1)),
+        &[("Link", &next)],
+    );
+    s.route("GET", "/merge_requests_p2", 200, &format!("[{}]", mr(2)));
+    s.route("GET", "/issues", 200, "[]");
+    let host = connect(&account(ProviderKind::GitLab, &s), "t");
+    let mine = host.my_items().unwrap();
+    let numbers: Vec<u64> = mine.pulls.iter().map(|(_, pr)| pr.number).collect();
+    assert_eq!(numbers, [1, 2]);
+}

@@ -230,11 +230,14 @@ impl Host for GitHub {
     }
 
     fn my_items(&self) -> Result<AccountItems> {
+        // Todas las páginas (hasta el límite general), lo más reciente
+        // primero.
         let search = |q: &str| -> Result<Vec<Value>> {
-            let v = self
-                .http
-                .get("search/issues", &[("q", q), ("per_page", "50")])?;
-            Ok(v.list("/items").into_iter().cloned().collect())
+            self.http.get_all(
+                "search/issues",
+                &[("q", q), ("per_page", "100"), ("sort", "updated")],
+                Paging::LinkItems,
+            )
         };
         let repo = |v: &Value| {
             repo_from_api_url(

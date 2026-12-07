@@ -182,23 +182,24 @@ impl Host for GitLab {
             ],
         ];
         for query in mine {
-            let mut params = vec![("state", "opened"), ("per_page", "50")];
+            let mut params = vec![("state", "opened"), ("per_page", "100")];
             params.extend_from_slice(query);
-            for v in self.http.get("merge_requests", &params)?.list("") {
+            for v in &self.http.get_all("merge_requests", &params, Paging::Link)? {
                 if let Some(repo) = repo_of_reference(&self.host, v) {
                     items.pulls.push((repo, mr_of(v)));
                 }
             }
         }
-        let issues = self.http.get(
+        let issues = self.http.get_all(
             "issues",
             &[
                 ("state", "opened"),
                 ("scope", "assigned_to_me"),
-                ("per_page", "50"),
+                ("per_page", "100"),
             ],
+            Paging::Link,
         )?;
-        for v in issues.list("") {
+        for v in &issues {
             if let Some(repo) = repo_of_reference(&self.host, v) {
                 items.issues.push((repo, issue_of(v)));
             }
