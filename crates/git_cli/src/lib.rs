@@ -10,6 +10,7 @@ mod compose;
 mod config;
 mod flow;
 mod journal;
+mod moves;
 mod ops;
 mod progress;
 mod runner;
@@ -20,7 +21,7 @@ pub use advanced::{
 };
 pub use compose::{CommitGroup, GroupsError, check_groups};
 pub use config::{ConfigScope, certificate_failure, server_of, verify_key};
-pub use flow::{FinishOptions, FlowKind, GitflowConfig};
+pub use flow::{FinishOptions, FlowKind, GitflowConfig, PendingFinish};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
 pub use progress::{Progress, ProgressParser};

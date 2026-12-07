@@ -76,6 +76,14 @@ fn paths_args(base: &[&str], paths: &[PathBuf]) -> Vec<OsString> {
     args
 }
 
+/// Trae también los commits nuevos de los submódulos que los necesiten
+/// (SYNC-08), salvo que el usuario lo haya configurado a su manera.
+fn recurse_submodules_flag(configured: Option<&str>) -> Option<&'static str> {
+    configured
+        .is_none()
+        .then_some("--recurse-submodules=on-demand")
+}
+
 impl GitCli {
     /// Comprueba que `name` sea un nombre de rama válido.
     pub fn check_branch_name(&self, name: &str) -> Result<()> {
@@ -465,11 +473,29 @@ impl GitCli {
         if prune {
             args.push("--prune");
         }
+        args.extend(recurse_submodules_flag(
+            self.config_get("fetch.recurseSubmodules").as_deref(),
+        ));
         match remote {
             Some(remote) => args.extend(["--end-of-options", remote]),
             None => args.push("--all"),
         }
         self.run_with_progress(&args, cancel, on_progress)
+    }
+
+    /// Si el repo es un clon superficial (le falta historia).
+    pub fn is_shallow(&self) -> Result<bool> {
+        let out = self.run(&["rev-parse", "--is-shallow-repository"], None)?;
+        Ok(out.stdout.trim() == "true")
+    }
+
+    /// Completa la historia de un clon superficial (`fetch --unshallow`).
+    pub fn unshallow(
+        &self,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(&["fetch", "--progress", "--unshallow"], cancel, on_progress)
     }
 
     /// `git pull` de la rama actual desde su upstream.
@@ -484,7 +510,11 @@ impl GitCli {
             PullMode::FastForwardOnly => "--ff-only",
             PullMode::Rebase => "--rebase",
         };
-        self.run_with_progress(&["pull", "--progress", mode], cancel, on_progress)
+        let mut args = vec!["pull", "--progress", mode];
+        args.extend(recurse_submodules_flag(
+            self.config_get("fetch.recurseSubmodules").as_deref(),
+        ));
+        self.run_with_progress(&args, cancel, on_progress)
     }
 
     pub fn push(
@@ -554,4 +584,16 @@ impl GitCli {
 
 fn invalid_name(name: &str) -> GitError {
     GitError::Backend(format!("nombre no válido: «{name}»"))
+}
+
+#[cfg(test)]
+mod flag_tests {
+    #[test]
+    fn submodules_are_fetched_on_demand_unless_configured() {
+        assert_eq!(
+            super::recurse_submodules_flag(None),
+            Some("--recurse-submodules=on-demand")
+        );
+        assert_eq!(super::recurse_submodules_flag(Some("false")), None);
+    }
 }

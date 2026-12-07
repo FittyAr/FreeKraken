@@ -756,6 +756,15 @@ fn restore_patches_and_signatures() {
     git.apply_patch_file(&file, true).unwrap();
     assert_eq!(repo.git(&["log", "--format=%s", "-1"]), "Cambio");
 
+    // Sin `am`, el parche solo toca el árbol de trabajo: no crea commits.
+    repo.git(&["reset", "--hard", "HEAD~1"]);
+    git.apply_patch_file(&file, false).unwrap();
+    assert_eq!(repo.git(&["log", "--format=%s", "-1"]), "Base");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a2\n"
+    );
+
     let signature = git.signature(second).unwrap();
     assert!(!signature.is_signed());
     assert!(!signature.is_good());
@@ -783,6 +792,54 @@ fn clone_init_and_worktrees() {
     )
     .unwrap();
     assert!(dest.join("b.txt").exists());
+
+    // Con una URL `file://` la profundidad se respeta: el clon queda
+    // superficial hasta completar la historia.
+    let shallow = dir.path().join("superficial");
+    crate::clone(
+        &crate::CloneOptions {
+            url: format!("file://{}", source.path().display()),
+            dest: shallow.clone(),
+            depth: Some(1),
+            ..crate::CloneOptions::default()
+        },
+        &base,
+        &AtomicBool::new(false),
+        &mut no_progress,
+    )
+    .unwrap();
+    let shallow = base.at(shallow);
+    assert!(shallow.is_shallow().unwrap());
+    shallow
+        .unshallow(&AtomicBool::new(false), &mut no_progress)
+        .unwrap();
+    assert!(!shallow.is_shallow().unwrap());
+    assert!(!base.is_shallow().unwrap());
+
+    // Clonado con sparse checkout: solo la raíz y las carpetas pedidas.
+    source.commit("docs/d.md", "d\n", "Docs");
+    source.commit("src/s.rs", "s\n", "Src");
+    let sparse = dir.path().join("parcial");
+    crate::clone(
+        &crate::CloneOptions {
+            url: source.path().display().to_string(),
+            dest: sparse.clone(),
+            sparse: Some(vec!["docs".into()]),
+            extra_args: vec!["--no-tags".into()],
+            ..crate::CloneOptions::default()
+        },
+        &base,
+        &AtomicBool::new(false),
+        &mut no_progress,
+    )
+    .unwrap();
+    assert!(sparse.join("a.txt").exists());
+    assert!(sparse.join("docs/d.md").exists());
+    assert!(!sparse.join("src/s.rs").exists());
+    assert_eq!(
+        base.at(sparse.clone()).sparse_checkout().unwrap(),
+        Some(vec!["docs".into()])
+    );
 
     let empty = dir.path().join("nuevo");
     crate::init(&empty, Some("principal"), &base).unwrap();
@@ -1085,4 +1142,72 @@ fn staged_changes_are_split_into_several_commits_without_touching_the_rest() {
         .is_err()
     );
     assert_eq!(repo.head(), head);
+}
+
+#[test]
+fn leftover_conflict_markers_are_found_in_staged_and_unstaged_files() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.commit("b c.txt", "b\n", "Otro");
+    let git = cli(&repo);
+    assert!(git.conflict_markers(true).unwrap().is_empty());
+    let marked = "<<<<<<< HEAD\nuno\n=======\ndos\n>>>>>>> tema\n";
+    repo.write("a.txt", marked);
+    repo.write("b c.txt", "b \n");
+    assert_eq!(
+        git.conflict_markers(false).unwrap(),
+        [PathBuf::from("a.txt")]
+    );
+    assert!(git.conflict_markers(true).unwrap().is_empty());
+    repo.git(&["add", "-A"]);
+    assert_eq!(
+        git.conflict_markers(true).unwrap(),
+        [PathBuf::from("a.txt")]
+    );
+}
+
+#[test]
+fn marker_lines_are_parsed_without_whitespace_warnings() {
+    let text = "a.txt:1: leftover conflict marker\na.txt:3: leftover conflict marker\nb.txt:2: trailing whitespace.\n+b \ndir/c:d.txt:9: leftover conflict marker\n";
+    assert_eq!(
+        crate::advanced::leftover_markers(text),
+        [PathBuf::from("a.txt"), PathBuf::from("dir/c:d.txt")]
+    );
+}
+
+#[test]
+fn the_merge_message_is_offered_and_can_be_changed() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "main\n", "En main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "tema\n", "En tema");
+    repo.checkout("main");
+    let git = cli(&repo);
+    assert_eq!(git.pending_merge_message(), None);
+    assert!(git.merge("tema", crate::MergeMode::Default, None).is_err());
+    let proposed = git.pending_merge_message().unwrap();
+    assert!(proposed.starts_with("Merge branch 'tema'"), "{proposed}");
+    assert!(!proposed.contains('#'));
+    git.resolve_with(&["a.txt".into()], crate::ConflictSide::Ours)
+        .unwrap();
+    git.continue_merge_with("Fusiona tema a mano\n\nCon cuerpo")
+        .unwrap();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%B"]),
+        "Fusiona tema a mano\n\nCon cuerpo"
+    );
+    assert_eq!(git.pending_merge_message(), None);
+
+    // Un squash deja su mensaje en SQUASH_MSG.
+    repo.checkout("tema");
+    repo.commit("b.txt", "b\n", "Otro de tema");
+    repo.checkout("main");
+    git.merge("tema", crate::MergeMode::Squash, None).unwrap();
+    assert!(
+        git.pending_merge_message()
+            .unwrap()
+            .contains("Otro de tema")
+    );
 }

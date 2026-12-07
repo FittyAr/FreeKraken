@@ -80,6 +80,7 @@ fn clone_into(url: &str, dest: &Path, base: &GitCli) -> freekraken_git::Result<(
         depth: None,
         blobless: false,
         recurse_submodules: false,
+        ..CloneOptions::default()
     };
     freekraken_git_cli::clone(&options, base, &AtomicBool::new(false), &mut no_progress).map(|_| ())
 }
