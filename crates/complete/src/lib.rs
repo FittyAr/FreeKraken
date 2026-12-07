@@ -49,7 +49,7 @@ pub struct Trigger {
     pub query: String,
 }
 
-/// Caracteres que pueden formar parte de lo que se completa.
+/// Caracteres que pueden ir en lo que se completa.
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '+')
 }
