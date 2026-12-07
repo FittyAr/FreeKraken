@@ -10,7 +10,7 @@ use crate::{
     NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail, PullUpdate,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{IssueState, IssueUpdate};
+use crate::{IssueState, IssueUpdate, NewRepo};
 
 const API: (&str, &str) = ("api-version", "7.1");
 /// Los comentarios de work items siguen en vista previa en la 7.1.
@@ -679,7 +679,7 @@ impl Host for Azure {
         Ok(())
     }
 
-    fn create_repo(&self, _: &str, _: bool) -> Result<RemoteRepo> {
+    fn create_repo(&self, _: &NewRepo) -> Result<RemoteRepo> {
         Err(HostError::Unsupported)
     }
 

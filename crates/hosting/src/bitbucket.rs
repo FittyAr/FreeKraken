@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
 
 /// Repos recorridos al buscar PRs con revisión pedida e issues asignadas:
 /// Bitbucket no tiene una búsqueda global, así que se miran los repos de la
@@ -573,13 +573,34 @@ impl Host for Bitbucket {
         Ok(())
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
+    /// El repo va al workspace `owner` o al del usuario.
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        let workspace = new.owner.as_deref().unwrap_or(&self.username);
+        let mut body = json!({ "scm": "git", "is_private": new.private });
+        if let Some(description) = &new.description {
+            body["description"] = description.clone().into();
+        }
         let v = self.http.send(
             "POST",
-            &format!("repositories/{}/{name}", self.username),
-            &json!({ "scm": "git", "is_private": private }),
+            &format!("repositories/{workspace}/{}", new.name),
+            &body,
         )?;
         Ok(repo_of(&v))
+    }
+
+    /// Workspaces de la cuenta, sin el personal.
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all(
+                "user/permissions/workspaces",
+                &[("pagelen", "50")],
+                Paging::BodyNext,
+            )?
+            .iter()
+            .filter_map(|p| p.opt_string("/workspace/slug"))
+            .filter(|slug| *slug != self.username)
+            .collect())
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

@@ -358,6 +358,17 @@ pub struct NewIssue {
     pub assignees: Vec<String>,
 }
 
+/// Datos para crear un repo en el proveedor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewRepo {
+    pub name: String,
+    pub description: Option<String>,
+    pub private: bool,
+    /// Organización, grupo o workspace donde crearlo (uno de
+    /// [`Host::owners`]); `None` crea el repo en la cuenta del usuario.
+    pub owner: Option<String>,
+}
+
 /// Cómo fusionar un PR en el proveedor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MergeMethod {
@@ -395,8 +406,13 @@ pub trait Host: Send + Sync {
     fn issues(&self, repo: &RepoRef, state: ListState) -> Result<Vec<Issue>>;
     fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue>;
     fn comment(&self, repo: &RepoRef, thread: Thread, body: &str) -> Result<()>;
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo>;
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo>;
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo>;
+    /// Organizaciones, grupos o workspaces donde la cuenta puede crear
+    /// repos, además de la suya.
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     /// Relanza los checks fallidos de un PR.
     fn rerun_checks(&self, _repo: &RepoRef, _number: u64) -> Result<()> {
         Err(HostError::Unsupported)

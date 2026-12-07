@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitLab {
     http: Http,
@@ -474,16 +474,38 @@ impl Host for GitLab {
         }
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
-        let v = self.http.send(
-            "POST",
-            "projects",
-            &json!({
-                "name": name,
-                "visibility": if private { "private" } else { "public" },
-            }),
-        )?;
-        Ok(repo_of(&v))
+    /// En un grupo, el proyecto va a su espacio de nombres
+    /// (`namespaces/:id` acepta la ruta completa codificada).
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        let mut body = json!({
+            "name": new.name,
+            "visibility": if new.private { "private" } else { "public" },
+        });
+        if let Some(description) = &new.description {
+            body["description"] = description.clone().into();
+        }
+        if let Some(group) = &new.owner {
+            let namespace = self
+                .http
+                .get(&format!("namespaces/{}", encode_segment(group)), &[])?;
+            body["namespace_id"] = namespace.u64_at("/id").ok_or(HostError::NotFound)?.into();
+        }
+        Ok(repo_of(&self.http.send("POST", "projects", &body)?))
+    }
+
+    /// Grupos donde la cuenta es al menos Developer (nivel 30), el mínimo
+    /// para crear proyectos con la configuración por defecto.
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all(
+                "groups",
+                &[("min_access_level", "30"), ("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .filter_map(|g| g.opt_string("/full_path"))
+            .collect())
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

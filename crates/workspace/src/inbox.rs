@@ -556,8 +556,7 @@ mod tests {
         }
         fn create_repo(
             &self,
-            _: &str,
-            _: bool,
+            _: &freekraken_hosting::NewRepo,
         ) -> freekraken_hosting::Result<freekraken_hosting::RemoteRepo> {
             Err(HostError::Unsupported)
         }

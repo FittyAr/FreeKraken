@@ -3,14 +3,15 @@
 use serde_json::{Value, json};
 
 use crate::github::{
-    comment_of, issue_of, issue_patch, pull_of, pull_patch, repo_of, review_of, user_of,
+    comment_of, create_repo_body, create_repo_path, issue_of, issue_patch, pull_of, pull_patch,
+    repo_of, review_of, user_of,
 };
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Host, Issue, ListState, MergeMethod, NewIssue, NewPullRequest,
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
-use crate::{AccountItems, Comment, IssueUpdate, PullUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, Comment, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Gitea {
     http: Http,
@@ -306,13 +307,21 @@ impl Host for Gitea {
         Ok(())
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
-        let v = self.http.send(
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        Ok(repo_of(&self.http.send(
             "POST",
-            "user/repos",
-            &json!({ "name": name, "private": private }),
-        )?;
-        Ok(repo_of(&v))
+            &create_repo_path(new),
+            &create_repo_body(new),
+        )?))
+    }
+
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all("user/orgs", &[("limit", "50")], Paging::Link)?
+            .iter()
+            .filter_map(|o| o.opt_string("/username").or_else(|| o.opt_string("/name")))
+            .collect())
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

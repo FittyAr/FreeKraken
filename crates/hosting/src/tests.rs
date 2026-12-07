@@ -1291,3 +1291,111 @@ fn bitbucket_account_items_scan_recent_repos() {
             .any(|r| r.target.starts_with("/repositories/eq/sin/issues"))
     );
 }
+
+#[test]
+fn repos_are_created_in_organizations_with_a_description() {
+    use crate::NewRepo;
+    use serde_json::json;
+
+    let new = NewRepo {
+        name: "app".into(),
+        description: Some("Mi app".into()),
+        private: true,
+        owner: Some("org".into()),
+    };
+    let created = r#"{"full_name":"org/app","clone_url":"c","html_url":"h"}"#;
+
+    // GitHub y Gitea: `orgs/{org}/repos` y la lista de organizaciones.
+    for kind in [ProviderKind::GitHub, ProviderKind::Gitea] {
+        let s = MockServer::start();
+        s.route("POST", "/orgs/org/repos", 201, created);
+        s.route("POST", "/user/repos", 201, created);
+        s.route(
+            "GET",
+            "/user/orgs",
+            200,
+            r#"[{"login":"org","username":"org"},{"login":"otra","username":"otra"}]"#,
+        );
+        let host = connect(&account(kind, &s), "t");
+        assert_eq!(host.create_repo(&new).unwrap().full_name, "org/app");
+        assert_eq!(
+            sent_to(&s, "POST", "/orgs/org/repos"),
+            json!({ "name": "app", "private": true, "description": "Mi app" })
+        );
+        host.create_repo(&NewRepo {
+            name: "x".into(),
+            ..NewRepo::default()
+        })
+        .unwrap();
+        assert_eq!(
+            sent_to(&s, "POST", "/user/repos"),
+            json!({ "name": "x", "private": false })
+        );
+        assert_eq!(host.owners().unwrap(), ["org", "otra"]);
+    }
+
+    // GitLab: el grupo se convierte en `namespace_id`.
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/namespaces/grupo%2Fsub",
+        200,
+        r#"{"id":77,"full_path":"grupo/sub"}"#,
+    );
+    s.route(
+        "POST",
+        "/projects",
+        201,
+        r#"{"path_with_namespace":"grupo/sub/app","http_url_to_repo":"c","web_url":"w"}"#,
+    );
+    s.route("GET", "/groups", 200, r#"[{"full_path":"grupo/sub"}]"#);
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    gl.create_repo(&NewRepo {
+        owner: Some("grupo/sub".into()),
+        ..new.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/projects"),
+        json!({ "name": "app", "visibility": "private", "description": "Mi app", "namespace_id": 77 })
+    );
+    assert_eq!(gl.owners().unwrap(), ["grupo/sub"]);
+    let groups = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.starts_with("/groups"))
+        .unwrap();
+    assert!(groups.target.contains("min_access_level=30"));
+
+    // Bitbucket: el workspace va en la ruta; el personal no es un dueño
+    // aparte.
+    let s = MockServer::start();
+    s.route(
+        "POST",
+        "/repositories/eq/app",
+        200,
+        r#"{"full_name":"eq/app","links":{"html":{"href":"h"}}}"#,
+    );
+    s.route(
+        "GET",
+        "/user/permissions/workspaces",
+        200,
+        r#"{"values":[{"workspace":{"slug":"yo"}},{"workspace":{"slug":"eq"}}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    bb.create_repo(&NewRepo {
+        owner: Some("eq".into()),
+        ..new.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        sent_to(&s, "POST", "/repositories/eq/app"),
+        json!({ "scm": "git", "is_private": true, "description": "Mi app" })
+    );
+    assert_eq!(bb.owners().unwrap(), ["eq"]);
+
+    let s = MockServer::start();
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    assert_eq!(az.create_repo(&new), Err(HostError::Unsupported));
+    assert_eq!(az.owners().unwrap(), Vec::<String>::new());
+}

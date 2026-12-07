@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitHub {
     http: Http,
@@ -140,6 +140,24 @@ pub(crate) fn pull_patch(update: &PullUpdate) -> Value {
         open: update.open,
         assignees: None,
     })
+}
+
+/// Ruta para crear un repo (GitHub y Gitea): en una organización o en la
+/// cuenta.
+pub(crate) fn create_repo_path(new: &NewRepo) -> String {
+    new.owner.as_deref().map_or_else(
+        || "user/repos".to_owned(),
+        |org| format!("orgs/{org}/repos"),
+    )
+}
+
+/// Cuerpo para crear un repo (GitHub y Gitea).
+pub(crate) fn create_repo_body(new: &NewRepo) -> Value {
+    let mut body = json!({ "name": new.name, "private": new.private });
+    if let Some(description) = &new.description {
+        body["description"] = description.clone().into();
+    }
+    body
 }
 
 /// Revisión de la API de GitHub o de Gitea. Las pendientes (borradores)
@@ -498,13 +516,21 @@ impl Host for GitHub {
         Ok(())
     }
 
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo> {
-        let v = self.http.send(
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo> {
+        Ok(repo_of(&self.http.send(
             "POST",
-            "user/repos",
-            &json!({ "name": name, "private": private }),
-        )?;
-        Ok(repo_of(&v))
+            &create_repo_path(new),
+            &create_repo_body(new),
+        )?))
+    }
+
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all("user/orgs", &[("per_page", "100")], Paging::Link)?
+            .iter()
+            .filter_map(|o| o.opt_string("/login"))
+            .collect())
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
