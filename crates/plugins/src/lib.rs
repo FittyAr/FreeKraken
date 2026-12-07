@@ -15,6 +15,7 @@
 //! formularios a partir de lo que declara cada manifiesto.
 
 pub mod call;
+pub mod devtools;
 pub mod install;
 pub mod manager;
 pub mod manifest;
