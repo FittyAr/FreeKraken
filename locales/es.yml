@@ -310,6 +310,8 @@ ops:
   pull: "Pull"
   push: "Push de %{name}"
   nothing_to_stash: "No hay cambios para guardar en el stash"
+  compose_one: "Componer %{count} commit"
+  compose_other: "Componer %{count} commits"
   undo: "Deshacer: %{name}"
   redo: "Rehacer: %{name}"
   running: "%{name}…"
