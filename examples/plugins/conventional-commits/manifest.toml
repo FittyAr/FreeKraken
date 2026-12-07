@@ -2,13 +2,13 @@
 name = "conventional-commits"
 version = "1.0.0"
 author = "FittyAr"
-description = "Propone, comprueba y muestra mensajes de commit con el formato tipo(ámbito): descripción."
+description = "Suggests, checks and shows commit messages in the type(scope): description format."
 license = "MIT"
 homepage = "https://github.com/FittyAr/FreeKraken"
 min_freekraken = "0.3.0"
 default_language = "en"
 languages = ["en", "es"]
-tags = ["commits", "convenciones", "mensajes"]
+tags = ["commits", "conventions", "messages"]
 
 # Solo lee el repo: el mensaje se escribe en la caja del commit, que el
 # usuario revisa antes de confirmar.
