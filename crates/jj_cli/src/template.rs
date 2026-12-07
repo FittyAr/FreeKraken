@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn templates_only_use_known_escapes() {
-        // jj solo admite estas secuencias dentro de comillas dobles.
+        // jj solo admite estas secuencias dentro de un literal entre `"`.
         for template in [LOG, OP_LOG, BOOKMARKS, FILES] {
             let mut chars = template.chars();
             while let Some(c) = chars.next() {

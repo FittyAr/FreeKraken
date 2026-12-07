@@ -95,8 +95,8 @@ pub enum JjCommand {
     },
 }
 
-/// Literal de cadena de jj (revsets, filesets, patrones): entre comillas
-/// dobles, con `\` y `"` escapados.
+/// Literal de cadena de jj (revsets, filesets, nombres exactos): entre `"`,
+/// con `\` y `"` escapados.
 fn quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
