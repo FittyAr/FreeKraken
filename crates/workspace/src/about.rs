@@ -778,10 +778,22 @@ mod tests {
             std::fs::write(path, &current).expect("escribir third_party.tsv");
             return;
         }
+        // En Windows el checkout puede convertir los saltos de línea a CRLF.
+        let saved: Vec<&str> = THIRD_PARTY.lines().collect();
+        let expected: Vec<&str> = current.lines().collect();
+        let first_diff = saved
+            .iter()
+            .zip(&expected)
+            .find(|(a, b)| a != b)
+            .map(|(a, b)| format!("guardada: {a}\nactual:   {b}"));
         assert!(
-            THIRD_PARTY == current,
-            "third_party.tsv está desactualizado; regenerarlo con \
-             UPDATE_THIRD_PARTY=1 cargo nextest run -p freekraken-workspace third_party"
+            saved == expected,
+            "third_party.tsv está desactualizado ({} líneas guardadas, {} actuales; {}); \
+             regenerarlo con UPDATE_THIRD_PARTY=1 cargo nextest run -p freekraken-workspace \
+             third_party",
+            saved.len(),
+            expected.len(),
+            first_diff.unwrap_or_else(|| "difieren al final".to_owned()),
         );
     }
 }
