@@ -2508,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-ai"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "keyring",
  "pretty_assertions",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-askpass"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "pretty_assertions",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-avatars"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "pretty_assertions",
  "sha2 0.10.9",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-db"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "diesel",
  "diesel_migrations",
@@ -2581,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-diff-view"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-git",
  "freekraken-git-gix",
@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-editor-view"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-fuzzy"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "nucleo-matcher",
  "pretty_assertions",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-git"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "pretty_assertions",
  "tempfile",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-git-cli"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-git",
  "freekraken-git-gix",
@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-git-gix"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-git",
  "freekraken-test-support",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-graph"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-test-support",
  "insta",
@@ -2660,7 +2660,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-graph-view"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-avatars",
  "freekraken-git",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-history-view"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-diff-view",
  "freekraken-git",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-hosting"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-i18n"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "rust-i18n",
  "serde_norway",
@@ -2718,7 +2718,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-launcher"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "interprocess",
  "opener",
@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-repo-state"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-git",
  "freekraken-git-cli",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-settings"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "figment2",
@@ -2773,7 +2773,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-telemetry"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
  "freekraken-db",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-terminal-view"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "freekraken-i18n",
@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-test-support"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "pretty_assertions",
  "tempfile",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-ui"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "freekraken-i18n",
  "freekraken-settings",
@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-updater"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "minisign",
@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "freekraken-workspace"
-version = "1.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "directories",

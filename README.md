@@ -4,7 +4,7 @@ Cliente Git de escritorio libre y multiplataforma, escrito en Rust con [GPUI](ht
 
 Une un flujo de trabajo guiado (staging por línea, stash automático, deshacer, integración con PRs) con una interfaz visual centrada en el grafo de commits (pestañas, arrastrar y soltar, rebase interactivo visual, herramienta de conflictos de tres paneles).
 
-> **Estado:** 1.0 publicada, con las cinco fases de la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta) completas: visor, flujo diario, operaciones avanzadas, PRs e issues, y productividad. Lo pendiente está en cada fase del plan.
+> **Estado:** en desarrollo, builds 0.x. Las cinco fases de la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta) (visor, flujo diario, operaciones avanzadas, PRs e issues, y productividad) tienen su base hecha, pero falta completarlas antes de la 1.0. Lo pendiente está en cada fase del plan.
 
 ## Documentación
 

@@ -1,4 +1,4 @@
-# Auditoría de la interfaz — FreeKraken 1.0.1
+# Auditoría de la interfaz — FreeKraken 0.1.1 (publicada como 1.0.1)
 
 Fecha: 2026-12-06 · Compilación: `target/debug` de `main` (`c85a378`) · Linux (X11 bajo Xwayland).
 

@@ -43,7 +43,7 @@ Después, la segunda línea de `packaging/minisign.pub` (la clave en base64) se 
 
 1. Subir la versión en `Cargo.toml` (`[workspace.package] version`) y hacer commit.
 2. Ensayo opcional: `gh workflow run release.yml`. Hace todo con una clave de usar y tirar y no publica nada.
-3. Etiquetar y subir: `git tag v1.0.0 && git push origin v1.0.0`.
+3. Etiquetar y subir: `git tag v0.4.0 && git push origin v0.4.0`.
 
 El flujo compila para Linux (x86_64 y aarch64), Windows x86_64 y macOS aarch64, y hace estas comprobaciones antes de publicar:
 
