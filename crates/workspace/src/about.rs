@@ -723,6 +723,9 @@ mod tests {
         let output = std::process::Command::new(cargo)
             .args([
                 "tree",
+                // El CI pone CARGO_TERM_COLOR=always, que colorea la marca `(*)`.
+                "--color",
+                "never",
                 "--workspace",
                 "--locked",
                 "--edges",
