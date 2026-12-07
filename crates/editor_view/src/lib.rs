@@ -542,7 +542,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("menu.txt");
         // UTF-8 válido que en realidad se escribió en Windows-1252.
-        std::fs::write(&path, b"caf\xc3\xa9").unwrap();
+        std::fs::write(&path, b"ni\xc3\xb1o").unwrap();
         cx.update(|cx| {
             freekraken_ui::init(cx);
             init(cx);
@@ -553,7 +553,7 @@ mod tests {
         });
         assert_eq!(
             editor.read_with(cx, super::FileEditor::text).unwrap(),
-            "café"
+            "niño"
         );
 
         editor.update_in(cx, |editor, window, cx| {
@@ -561,7 +561,7 @@ mod tests {
         });
         assert_eq!(
             editor.read_with(cx, super::FileEditor::text).unwrap(),
-            "cafÃ©"
+            "niÃ±o"
         );
         assert_eq!(
             editor.read_with(cx, |e, _| e.encoding()).unwrap().encoding,
@@ -576,7 +576,7 @@ mod tests {
         };
         editor.update(cx, |e, cx| e.save_with(utf16, cx)).unwrap();
         let mut expected = vec![0xFF, 0xFE];
-        for unit in "cafÃ©".encode_utf16() {
+        for unit in "niÃ±o".encode_utf16() {
             expected.extend_from_slice(&unit.to_le_bytes());
         }
         assert_eq!(std::fs::read(&path).unwrap(), expected);

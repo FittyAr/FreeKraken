@@ -248,10 +248,10 @@ mod tests {
     #[test]
     fn a_chosen_encoding_reads_the_file_again() {
         // Bytes válidos en UTF-8 que en realidad eran Windows-1252.
-        let bytes = b"caf\xc3\xa9";
-        assert_eq!(decode(bytes).text, "café");
+        let bytes = b"ni\xc3\xb1o";
+        assert_eq!(decode(bytes).text, "niño");
         let latin = decode_as(bytes, encoding_rs::WINDOWS_1252);
-        assert_eq!(latin.text, "cafÃ©");
+        assert_eq!(latin.text, "niÃ±o");
         assert!(!latin.bom);
 
         // El BOM de la codificación elegida se reconoce y se conserva.
