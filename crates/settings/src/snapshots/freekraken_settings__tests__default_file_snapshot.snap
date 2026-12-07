@@ -35,12 +35,14 @@ image_mode = "side_by_side"
 pull = "fast_forward_or_merge"
 confirm_discard = true
 sign_off = false
+prune_gone_branches = false
 
 [hosting]
 refresh_minutes = 5
 notify_checks = false
 notify_reviews = false
 notify_comments = false
+keep_running = false
 
 [tools]
 

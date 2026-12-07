@@ -237,6 +237,9 @@ pub struct GitSettings {
     /// de `diff.tool` de git.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_tool: Option<String>,
+    /// Tras cada fetch, borrar las ramas locales ya fusionadas cuyo
+    /// upstream desapareció del remoto (por ejemplo, al fusionar su PR).
+    pub prune_gone_branches: bool,
 }
 
 impl Default for GitSettings {
@@ -247,11 +250,16 @@ impl Default for GitSettings {
             sign_off: false,
             merge_tool: None,
             diff_tool: None,
+            prune_gone_branches: false,
         }
     }
 }
 
 /// Integraciones con proveedores de hosting.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "interruptores independientes de las preferencias"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct HostingSettings {
@@ -271,6 +279,9 @@ pub struct HostingSettings {
     pub notify_reviews: bool,
     /// Aviso del sistema cuando alguien comenta en un PR propio.
     pub notify_comments: bool,
+    /// Seguir revisando las cuentas (y avisando) con la ventana cerrada:
+    /// cerrarla la oculta o la minimiza en lugar de salir.
+    pub keep_running: bool,
 }
 
 impl HostingSettings {
@@ -289,6 +300,7 @@ impl Default for HostingSettings {
             notify_checks: false,
             notify_reviews: false,
             notify_comments: false,
+            keep_running: false,
         }
     }
 }
