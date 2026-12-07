@@ -3,8 +3,10 @@
 //! Consulta la última release estable del repositorio en GitHub, descarga el
 //! paquete del sistema actual y su firma minisign, comprueba la firma con la
 //! clave pública incluida en la app (y que el comentario firmado nombra ese
-//! mismo archivo y versión) y reemplaza el ejecutable. Bloquea: llamar desde
-//! un hilo de fondo. No envía datos de uso: solo descarga.
+//! mismo archivo y versión) y reemplaza el ejecutable. En macOS, si la app
+//! corre dentro de un paquete `.app`, reemplaza el paquete entero para que el
+//! sello de la firma siga siendo válido. Bloquea: llamar desde un hilo de
+//! fondo. No envía datos de uso: solo descarga.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -84,6 +86,8 @@ pub enum UpdateError {
     SignatureMismatch(String),
     #[error("el paquete no contiene el ejecutable")]
     MissingExecutable,
+    #[error("el paquete contiene una ruta no permitida: {0}")]
+    UnsafePath(String),
     #[error("no se pudo escribir: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -213,15 +217,34 @@ impl Updater {
         Ok(path)
     }
 
-    /// Extrae el ejecutable de `package` y reemplaza `exe` (el ejecutable en
-    /// marcha incluido).
+    /// Instala `package` sobre `exe` (el ejecutable en marcha incluido).
+    ///
+    /// Si `exe` vive dentro de un paquete `.app` (macOS) y el paquete trae
+    /// uno, se reemplaza el `.app` entero: cambiar solo el ejecutable deja
+    /// el sello de la firma (`_CodeSignature`) calculado para otros archivos
+    /// y `codesign --verify` falla. Si no, se reemplaza solo el ejecutable.
     pub fn install(&self, package: &Path, exe: &Path) -> Result<()> {
-        let name = exe_name(&self.target);
         let bytes = std::fs::read(package)?;
-        let binary = if package.extension().is_some_and(|e| e == "zip") {
-            extract_zip(&bytes, name)?
+        let is_zip = package.extension().is_some_and(|e| e == "zip");
+        // `install.sh` deja un enlace en el PATH hacia el ejecutable del
+        // paquete: se mira la ruta real.
+        let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+        if !is_zip && let Some(bundle) = app_bundle_of(&real) {
+            match install_bundle(&bytes, &bundle) {
+                Err(UpdateError::MissingExecutable) => {}
+                other => return other,
+            }
+        }
+        self.install_executable(&bytes, is_zip, exe)
+    }
+
+    /// Reemplaza solo el ejecutable.
+    fn install_executable(&self, bytes: &[u8], is_zip: bool, exe: &Path) -> Result<()> {
+        let name = exe_name(&self.target);
+        let binary = if is_zip {
+            extract_zip(bytes, name)?
         } else {
-            extract_tar_gz(&bytes, name)?
+            extract_tar_gz(bytes, name)?
         };
         let staged = exe.with_extension("new");
         std::fs::write(&staged, binary)?;
@@ -311,6 +334,123 @@ pub fn verify(
     } else {
         Err(UpdateError::SignatureMismatch(name.to_owned()))
     }
+}
+
+/// Paquete `.app` que contiene `exe`, si `exe` está en
+/// `<Nombre>.app/Contents/MacOS/`. Se comprueba la ruta (no el sistema) para
+/// poder probarlo en cualquier plataforma.
+#[must_use]
+pub fn app_bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    is_bundle.then(|| bundle.to_path_buf())
+}
+
+/// Reemplaza el paquete `bundle` por el `.app` que trae el `.tar.gz`.
+///
+/// Extrae a una carpeta hermana (mismo sistema de archivos, para que los
+/// `rename` sean atómicos), aparta el paquete viejo, pone el nuevo en su
+/// sitio y borra el viejo; si falla a medias, deja el viejo como estaba.
+/// Devuelve `MissingExecutable` si el archivo no trae un `.app` con el
+/// ejecutable, para que se pueda reemplazar solo el ejecutable.
+fn install_bundle(bytes: &[u8], bundle: &Path) -> Result<()> {
+    let parent = bundle
+        .parent()
+        .ok_or_else(|| UpdateError::UnsafePath(bundle.display().to_string()))?;
+    let bundle_name = bundle
+        .file_name()
+        .ok_or_else(|| UpdateError::UnsafePath(bundle.display().to_string()))?
+        .to_string_lossy()
+        .into_owned();
+    let pid = std::process::id();
+    let staging = parent.join(format!(".{bundle_name}.update-{pid}"));
+    let backup = parent.join(format!(".{bundle_name}.old-{pid}"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+    let result = (|| {
+        unpack_tar_gz(bytes, &staging)?;
+        let new_bundle = find_bundle(&staging)?;
+        swap_dirs(&new_bundle, bundle, &backup)
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// Desempaqueta `bytes` en `dir` conservando permisos y enlaces simbólicos
+/// (los frameworks de un `.app` los usan) y rechazando rutas que salgan de
+/// `dir`.
+fn unpack_tar_gz(bytes: &[u8], dir: &Path) -> Result<()> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    archive.set_preserve_permissions(true);
+    archive.set_overwrite(true);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let escapes = path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
+        if escapes {
+            return Err(UpdateError::UnsafePath(path.display().to_string()));
+        }
+        if !entry.unpack_in(dir)? {
+            return Err(UpdateError::UnsafePath(path.display().to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Único `.app` de primer nivel en `dir` que trae `Contents/MacOS` con al
+/// menos un archivo.
+fn find_bundle(dir: &Path) -> Result<PathBuf> {
+    let mut found = None;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "app") && path.is_dir() {
+            if found.is_some() {
+                return Err(UpdateError::Parse("el paquete trae más de un .app".into()));
+            }
+            found = Some(path);
+        }
+    }
+    let bundle = found.ok_or(UpdateError::MissingExecutable)?;
+    let has_exe = std::fs::read_dir(bundle.join("Contents").join("MacOS"))
+        .is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.path().is_file())));
+    if has_exe {
+        Ok(bundle)
+    } else {
+        Err(UpdateError::MissingExecutable)
+    }
+}
+
+/// Pone `new` en el lugar de `target` apartando antes `target` en `backup`.
+/// Si el segundo paso falla, devuelve `target` a su sitio.
+fn swap_dirs(new: &Path, target: &Path, backup: &Path) -> Result<()> {
+    let _ = std::fs::remove_dir_all(backup);
+    let had_old = target.exists();
+    if had_old {
+        std::fs::rename(target, backup)?;
+    }
+    if let Err(err) = std::fs::rename(new, target) {
+        if had_old {
+            let _ = std::fs::rename(backup, target);
+        }
+        return Err(err.into());
+    }
+    if had_old {
+        // El proceso en marcha sigue usando su ejecutable aunque se borre:
+        // el sistema lo libera al salir.
+        let _ = std::fs::remove_dir_all(backup);
+    }
+    Ok(())
 }
 
 fn extract_tar_gz(bytes: &[u8], name: &str) -> Result<Vec<u8>> {
