@@ -14,7 +14,7 @@
 //! commits más recientes por fecha, ordenados topológicamente entre ellos.
 
 use std::cmp::Ordering as CmpOrdering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_git::{GitError, Result};
@@ -73,7 +73,9 @@ struct Commits<'r> {
     /// El commit-graph trae fechas corregidas (generación v2).
     corrected: bool,
     nodes: Vec<Node>,
-    index: HashMap<ObjectId, usize>,
+    /// Con el hash propio de los ids (ya son hashes): el historial entero
+    /// de un repo grande son millones de entradas.
+    index: gix::hashtable::HashMap<ObjectId, usize>,
 }
 
 impl<'r> Commits<'r> {
@@ -89,7 +91,7 @@ impl<'r> Commits<'r> {
             graph,
             corrected,
             nodes: Vec::new(),
-            index: HashMap::new(),
+            index: gix::hashtable::HashMap::default(),
         }
     }
 
@@ -246,8 +248,8 @@ impl<'r> TopoWalk<'r> {
             let Some(entry) = self.indegree_queue.pop() else {
                 break;
             };
-            let parents = self.commits.nodes[entry.node].parents.clone();
-            for parent in parents {
+            for p in 0..self.commits.nodes[entry.node].parents.len() {
+                let parent = self.commits.nodes[entry.node].parents[p];
                 let ix = self.commits.node(parent)?;
                 let node = &mut self.commits.nodes[ix];
                 node.indegree = if node.indegree == 0 {
@@ -267,8 +269,8 @@ impl<'r> TopoWalk<'r> {
             return Ok(None);
         };
         self.commits.nodes[ix].indegree = 0;
-        let parents = self.commits.nodes[ix].parents.clone();
-        for parent in parents {
+        for n in 0..self.commits.nodes[ix].parents.len() {
+            let parent = self.commits.nodes[ix].parents[n];
             let p = self.commits.node(parent)?;
             let generation = self.commits.nodes[p].generation;
             if generation < self.min_generation {
