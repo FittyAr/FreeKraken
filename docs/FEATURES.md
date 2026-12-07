@@ -272,7 +272,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar | 4 |
 | ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |
 | LP-01 | **Launchpad**: pestañas PRs, Issues, WIPs, Todo y Pospuestos; columnas (actualizado, estado, título, autor, repo y rama, acciones); fijar y posponer; vistas filtradas guardadas | 4 |
-| NOTIF-01 | Notificaciones del SO, opcionales por tipo: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en mis PRs; al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |
+| NOTIF-01 | Notificaciones del SO, opcionales por tipo: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en mis PRs; opcionalmente también con la ventana cerrada (la app se oculta o minimiza en lugar de salir); al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |
 | NOTIF-02 | Notificaciones dentro de la app (toasts) con posición configurable | 2 |
 
 ## 16. Productividad
