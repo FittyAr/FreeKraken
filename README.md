@@ -32,6 +32,12 @@ Modo portable (configuración y datos en una carpeta propia):
 cargo run -- --data-dir ./.freekraken-dev
 ```
 
+Para ver imágenes AVIF en el diff, compilar con la feature `avif` (necesita `libdav1d` y `pkg-config` en el sistema):
+
+```bash
+cargo run --features avif
+```
+
 ## Tests y calidad
 
 ```bash

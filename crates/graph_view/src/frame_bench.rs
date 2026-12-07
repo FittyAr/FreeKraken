@@ -87,7 +87,7 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
-        reason = "índice de un percentil"
+        reason = "posición en la lista ordenada"
     )]
     let ix = ((sorted.len() - 1) as f64 * p).round() as usize;
     sorted[ix]

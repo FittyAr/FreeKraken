@@ -681,7 +681,9 @@ fn file_finder_opens_the_history(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     let all = ws.read_with(h.cx, |w, _| w.palette_labels());
     assert_eq!(all.len(), 2, "{all:?}");
-    ws.update_in(h.cx, |w, window, cx| w.set_palette_query("modlib", window, cx));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_palette_query("modlib", window, cx);
+    });
     h.cx.run_until_parked();
     let labels = ws.read_with(h.cx, |w, _| w.palette_labels());
     assert_eq!(labels.first().map(String::as_str), Some("lib.rs"));

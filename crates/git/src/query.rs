@@ -232,7 +232,7 @@ impl Token {
     }
 }
 
-/// Separa por espacios respetando las comillas dobles, también tras `clave:`.
+/// Separa por espacios respetando lo que va entre comillas `"`, también tras `clave:`.
 fn tokenize(input: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();

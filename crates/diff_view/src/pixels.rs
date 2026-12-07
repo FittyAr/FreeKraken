@@ -156,7 +156,7 @@ pub(crate) fn encode_png(image: &RgbaImage) -> Vec<u8> {
     bytes
 }
 
-/// Extensiones que no pinta GPUI pero sí se decodifican aquí.
+/// Tipos de archivo que no pinta GPUI pero sí se decodifican aquí.
 pub(crate) fn is_extra_format(ext: &str) -> bool {
     cfg!(feature = "avif") && ext.eq_ignore_ascii_case("avif")
 }
