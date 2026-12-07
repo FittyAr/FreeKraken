@@ -58,6 +58,9 @@ pub struct TerminalOptions {
     pub shell: Option<String>,
     pub font_size: f32,
     pub scrollback: usize,
+    /// Programa y argumentos que se lanzan en lugar del shell (un agente de
+    /// código). La terminal termina cuando termina el programa.
+    pub command: Option<Vec<String>>,
 }
 
 /// Puente de los eventos del hilo del PTY al hilo de la interfaz.
@@ -207,14 +210,17 @@ impl TerminalView {
             ..Config::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
-        let shell = match &options.shell {
-            Some(line) => {
+        let shell = match (&options.command, &options.shell) {
+            (Some(command), _) => command
+                .split_first()
+                .map(|(program, args)| tty::Shell::new(program.clone(), args.to_vec())),
+            (None, Some(line)) => {
                 let mut words = line.split_whitespace().map(str::to_owned);
                 words
                     .next()
                     .map(|program| tty::Shell::new(program, words.collect()))
             }
-            None => default_shell(),
+            (None, None) => default_shell(),
         };
         let pty_options = tty::Options {
             shell,

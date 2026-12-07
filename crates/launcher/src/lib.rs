@@ -4,10 +4,12 @@
 //!
 //! Sin GPUI: se prueba sin interfaz.
 
+mod agent;
 mod apps;
 mod instance;
 mod link;
 
+pub use agent::agent_command;
 pub use apps::{AppKind, ExternalApp, custom_app, detect, open_default, reveal};
 pub use instance::{Instance, acquire, socket_name};
 pub use link::{Request, parse_args, parse_link};

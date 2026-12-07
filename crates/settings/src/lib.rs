@@ -226,6 +226,27 @@ mod tests {
     }
 
     #[test]
+    fn coding_agents_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "[[tools.agents]]\nname = \"Uno\"\ncommand = \"uno {task}\"\n",
+        )
+        .unwrap();
+        let mut settings = load_with_env(&path, no_env()).unwrap();
+        assert_eq!(settings.tools.agents[0].command, "uno {task}");
+        settings.tools.agents.push(AgentTool {
+            name: "Dos".into(),
+            command: "dos --dir {path}".into(),
+        });
+        save(&path, &settings).unwrap();
+        let loaded = load_with_env(&path, no_env()).unwrap();
+        assert_eq!(loaded.tools.agents.len(), 2);
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
     fn save_preserves_user_comments() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
