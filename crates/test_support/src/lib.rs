@@ -118,6 +118,69 @@ impl TestRepo {
         self.git(&["rev-parse", "--abbrev-ref", "HEAD"])
     }
 
+    /// Escribe bytes en `relative` (creando directorios) sin stagear.
+    pub fn write_bytes(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path().join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("no se pudo crear el directorio");
+        }
+        std::fs::write(&path, bytes).expect("no se pudo escribir el archivo");
+        path
+    }
+
+    /// Escenario de conflicto binario: `main` y `tema` cambian de forma
+    /// distinta el archivo binario `relative`. Queda en `main`, sin fusionar.
+    pub fn binary_conflict(&self, relative: &str) {
+        let commit = |bytes: &[u8], message: &str| {
+            self.write_bytes(relative, bytes);
+            self.git(&["add", "--", relative]);
+            self.commit_staged(message);
+        };
+        commit(b"\x89PNG\0base", "Base binaria");
+        self.branch("tema");
+        commit(b"\x89PNG\0nuestro", "Binario en main");
+        self.checkout("tema");
+        commit(b"\x89PNG\0suyo!", "Binario en tema");
+        self.checkout("main");
+    }
+
+    /// Escenario de conflicto de submódulo: `relative` es un repo anidado
+    /// con tres commits (base y dos que divergen) y el padre lo apunta a
+    /// uno distinto en `main` y en `tema`. Queda en `main`, sin fusionar.
+    /// Devuelve los SHA de base, el de `main` y el de `tema`.
+    pub fn submodule_conflict(&self, relative: &str) -> [String; 3] {
+        let dir = self.path().join(relative);
+        std::fs::create_dir_all(&dir).expect("no se pudo crear el submódulo");
+        let sub = dir.display().to_string();
+        let in_sub = |args: &[&str]| {
+            let mut all = vec!["-C", sub.as_str()];
+            all.extend_from_slice(args);
+            self.git(&all)
+        };
+        in_sub(&["init", "--initial-branch=main", "--quiet"]);
+        let commit = |message: &str| {
+            in_sub(&["commit", "--quiet", "--allow-empty", "-m", message]);
+            in_sub(&["rev-parse", "HEAD"])
+        };
+        let base = commit("Sub base");
+        let ours = commit("Sub nuestro");
+        in_sub(&["checkout", "--quiet", "--detach", &base]);
+        let theirs = commit("Sub suyo");
+        in_sub(&["checkout", "--quiet", &ours]);
+        let link = |sha: &str, message: &str| {
+            let info = format!("160000,{sha},{relative}");
+            self.git(&["update-index", "--add", "--cacheinfo", &info]);
+            self.commit_staged(message);
+        };
+        link(&base, "Añade el submódulo");
+        self.branch("tema");
+        link(&ours, "Submódulo en main");
+        self.git(&["checkout", "--quiet", "tema"]);
+        link(&theirs, "Submódulo en tema");
+        self.git(&["checkout", "--quiet", "main"]);
+        [base, ours, theirs]
+    }
+
     /// Entorno de identidad y configuración aislada que usan los tests para
     /// que `git` no dependa de la configuración del usuario.
     pub fn isolated_env(&self) -> Vec<(&'static str, String)> {

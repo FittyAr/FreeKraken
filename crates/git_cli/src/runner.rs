@@ -148,6 +148,15 @@ impl GitCli {
         finish(&name, output.status, &output.stdout, &output.stderr)
     }
 
+    /// Como [`Self::run`], con la salida estándar en bytes (contenido binario).
+    pub fn run_bytes<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Vec<u8>> {
+        let name = subcommand(args);
+        tracing::debug!(command = %name, "git");
+        let output = self.spawn(args, false)?.wait_with_output()?;
+        finish(&name, output.status, &[], &output.stderr)?;
+        Ok(output.stdout)
+    }
+
     /// Como [`Self::run`], pero un código de salida distinto de cero no es
     /// un error: se devuelve junto a la salida (`merge-tree`, `diff --quiet`).
     pub fn run_code<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<(Option<i32>, CmdOutput)> {

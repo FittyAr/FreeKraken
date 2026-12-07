@@ -833,3 +833,79 @@ fn reports_the_git_version_without_the_prefix() {
         "{version}"
     );
 }
+
+#[test]
+fn binary_conflicts_are_detected_and_resolved_with_one_side() {
+    use crate::{ConflictSide, MergeMode, Sequence};
+    use freekraken_git::ConflictKind;
+    let repo = TestRepo::new();
+    repo.binary_conflict("logo.png");
+    let git = cli(&repo);
+    assert!(git.merge("tema", MergeMode::Default, None).is_err());
+    let info = git.conflict_info(Path::new("logo.png")).unwrap();
+    assert_eq!(info.kind, ConflictKind::Binary);
+    assert_eq!(info.ours.as_ref().and_then(|s| s.size), Some(12));
+    assert_eq!(info.theirs.as_ref().and_then(|s| s.size), Some(10));
+
+    // Cada versión se puede sacar a un archivo para abrirla.
+    let out = repo.path().join("suyo.png");
+    git.write_blob(info.theirs.unwrap().oid, &out).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), b"\x89PNG\0suyo!");
+    std::fs::remove_file(out).unwrap();
+
+    git.resolve_with(&[PathBuf::from("logo.png")], ConflictSide::Theirs)
+        .unwrap();
+    assert!(!git.has_conflicts().unwrap());
+    git.sequence_continue(Sequence::Merge).unwrap();
+    assert_eq!(
+        std::fs::read(repo.path().join("logo.png")).unwrap(),
+        b"\x89PNG\0suyo!"
+    );
+}
+
+#[test]
+fn submodule_conflicts_show_both_commits_and_take_one() {
+    use crate::{ConflictSide, MergeMode, Sequence};
+    use freekraken_git::ConflictKind;
+    let repo = TestRepo::new();
+    repo.commit("README.md", "hola\n", "Inicio");
+    let [base, ours, theirs] = repo.submodule_conflict("sub");
+    let git = cli(&repo);
+    assert!(git.merge("tema", MergeMode::Default, None).is_err());
+    assert!(git.has_conflicts().unwrap());
+    let info = git.conflict_info(Path::new("sub")).unwrap();
+    assert_eq!(info.kind, ConflictKind::Submodule);
+    let sha = |s: &Option<freekraken_git::ConflictStage>| s.as_ref().unwrap().oid.to_string();
+    assert_eq!(sha(&info.base), base);
+    assert_eq!(sha(&info.ours), ours);
+    assert_eq!(sha(&info.theirs), theirs);
+    assert_eq!(
+        info.theirs.as_ref().unwrap().summary.as_deref(),
+        Some("Sub suyo")
+    );
+
+    git.resolve_with(&[PathBuf::from("sub")], ConflictSide::Theirs)
+        .unwrap();
+    assert!(!git.has_conflicts().unwrap());
+    git.sequence_continue(Sequence::Merge).unwrap();
+    assert_eq!(repo.git(&["rev-parse", "HEAD:sub"]), theirs);
+}
+
+#[test]
+fn delete_modify_conflicts_are_their_own_kind() {
+    use crate::MergeMode;
+    use freekraken_git::ConflictKind;
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.git(&["rm", "-q", "a.txt"]);
+    repo.commit_staged("Borra");
+    repo.checkout("tema");
+    repo.commit("a.txt", "cambio\n", "Cambia");
+    repo.checkout("main");
+    let git = cli(&repo);
+    assert!(git.merge("tema", MergeMode::Default, None).is_err());
+    let info = git.conflict_info(Path::new("a.txt")).unwrap();
+    assert_eq!(info.kind, ConflictKind::Deleted);
+    assert!(info.ours.is_none() && info.theirs.is_some());
+}

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use freekraken_git::{GitError, Oid, Result};
+use freekraken_git::{ConflictInfo, ConflictKind, ConflictStage, GitError, Oid, Result};
 
 use crate::progress::Progress;
 use crate::runner::{CmdOutput, GitCli};
@@ -147,6 +147,11 @@ impl SignatureStatus {
     }
 }
 
+/// Ruta con barras normales, como la espera git en el índice.
+fn git_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// Comillas simples para `sh` (`GIT_SEQUENCE_EDITOR` lo ejecuta un shell).
 fn sh_quote(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
@@ -285,20 +290,34 @@ impl GitCli {
     }
 
     /// Resuelve conflictos tomando entero un lado y los marca resueltos. Si
-    /// ese lado borró el archivo, el archivo se borra.
+    /// ese lado borró el archivo, el archivo se borra. En un submódulo, el
+    /// índice pasa a apuntar al commit de ese lado.
     pub fn resolve_with(&self, paths: &[PathBuf], side: ConflictSide) -> Result<CmdOutput> {
         let (flag, stage) = match side {
             ConflictSide::Ours => ("--ours", 2),
             ConflictSide::Theirs => ("--theirs", 3),
         };
-        let (keep, gone): (Vec<&PathBuf>, Vec<&PathBuf>) =
-            paths.iter().partition(|path| self.has_stage(path, stage));
+        let mut keep = Vec::new();
+        let mut gone = Vec::new();
+        for path in paths {
+            let entry = self
+                .conflict_stages(path)?
+                .into_iter()
+                .find(|(n, _)| *n == stage);
+            match entry {
+                Some((_, entry)) if entry.is_submodule() => {
+                    let info = format!("160000,{},{}", entry.oid, git_path(path));
+                    self.run(&["update-index", "--cacheinfo", &info], None)?;
+                }
+                Some(_) => keep.push(path.clone()),
+                None => gone.push(path),
+            }
+        }
         if !keep.is_empty() {
             let mut args: Vec<std::ffi::OsString> =
                 vec!["checkout".into(), flag.into(), "--".into()];
             args.extend(keep.iter().map(|p| p.as_os_str().to_owned()));
             self.run(&args, None)?;
-            let keep: Vec<PathBuf> = keep.into_iter().cloned().collect();
             self.mark_resolved(&keep)?;
         }
         if !gone.is_empty() {
@@ -314,9 +333,102 @@ impl GitCli {
         Ok(CmdOutput::default())
     }
 
-    fn has_stage(&self, path: &Path, stage: u8) -> bool {
-        let spec = format!(":{stage}:{}", path.to_string_lossy().replace('\\', "/"));
-        self.run(&["cat-file", "-e", &spec], None).is_ok()
+    /// Las etapas del índice de un archivo en conflicto (1 base, 2 nuestra,
+    /// 3 suya), sin tamaños ni asuntos.
+    fn conflict_stages(&self, path: &Path) -> Result<Vec<(u8, ConflictStage)>> {
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "ls-files".into(),
+            "--unmerged".into(),
+            "-z".into(),
+            "--".into(),
+        ];
+        args.push(path.as_os_str().to_owned());
+        let out = self.run(&args, None)?;
+        Ok(out
+            .stdout
+            .split('\0')
+            .filter_map(|record| {
+                let (meta, _) = record.split_once('\t')?;
+                let mut parts = meta.split(' ');
+                let mode = u32::from_str_radix(parts.next()?, 8).ok()?;
+                let oid = parts.next()?.parse().ok()?;
+                let stage = parts.next()?.parse().ok()?;
+                Some((
+                    stage,
+                    ConflictStage {
+                        mode,
+                        oid,
+                        size: None,
+                        summary: None,
+                    },
+                ))
+            })
+            .collect())
+    }
+
+    /// Qué tipo de conflicto tiene `path` y sus etapas: tamaño de cada
+    /// versión y, en un submódulo presente, el asunto de cada commit.
+    pub fn conflict_info(&self, path: &Path) -> Result<ConflictInfo> {
+        let mut stages = [None, None, None];
+        for (stage, mut entry) in self.conflict_stages(path)? {
+            if entry.is_submodule() {
+                let sub = self.at(self.workdir().join(path));
+                entry.summary = sub
+                    .run(&["log", "-1", "--format=%s", &entry.oid.to_string()], None)
+                    .ok()
+                    .filter(|_| sub.workdir().join(".git").exists())
+                    .map(|out| out.stdout.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+            } else {
+                entry.size = self
+                    .run(&["cat-file", "-s", &entry.oid.to_string()], None)
+                    .ok()
+                    .and_then(|out| out.stdout.trim().parse().ok());
+            }
+            if let Some(slot) = stages.get_mut(usize::from(stage).wrapping_sub(1)) {
+                *slot = Some(entry);
+            }
+        }
+        let [base, ours, theirs] = stages;
+        let kind = match (&ours, &theirs) {
+            _ if [&base, &ours, &theirs]
+                .iter()
+                .any(|s| s.as_ref().is_some_and(ConflictStage::is_submodule)) =>
+            {
+                ConflictKind::Submodule
+            }
+            (Some(ours), Some(theirs)) if self.is_binary_pair(ours.oid, theirs.oid) => {
+                ConflictKind::Binary
+            }
+            (Some(_), Some(_)) => ConflictKind::Text,
+            _ => ConflictKind::Deleted,
+        };
+        Ok(ConflictInfo {
+            kind,
+            base,
+            ours,
+            theirs,
+        })
+    }
+
+    /// git ve como binario alguno de los dos blobs (`diff --numstat` da `-`).
+    fn is_binary_pair(&self, ours: Oid, theirs: Oid) -> bool {
+        if ours == theirs {
+            return false;
+        }
+        self.run(
+            &["diff", "--numstat", &ours.to_string(), &theirs.to_string()],
+            None,
+        )
+        .is_ok_and(|out| out.stdout.starts_with("-\t-"))
+    }
+
+    /// Escribe el contenido de un blob en `dest` (para abrir una versión de
+    /// un archivo en conflicto con el programa del sistema).
+    pub fn write_blob(&self, oid: Oid, dest: &Path) -> Result<()> {
+        let bytes = self.run_bytes(&["cat-file", "blob", &oid.to_string()])?;
+        std::fs::write(dest, bytes)?;
+        Ok(())
     }
 
     /// El archivo en conflicto con las tres partes (estilo diff3), generado
