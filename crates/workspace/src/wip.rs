@@ -513,7 +513,8 @@ impl Workspace {
                 .result
                 .as_ref()
                 .is_err_and(|err| crate::git_actions::is_auth_error(err));
-            self.credentials.operation_finished(auth_failed);
+            self.credentials
+                .operation_finished(auth_failed, &self.services.git_credentials);
         }
         let path = repo.read(cx).path().display().to_string();
         let background = outcome.kind == "fetch" && self.background_ops.remove(&repo.entity_id());
@@ -581,7 +582,20 @@ impl Workspace {
                 let title = t_with("ops.failed", &[("name", &outcome.label)]);
                 tracing::error!(target: ACTIVITY_TARGET,
                     repo_id, "{title}: {err}");
+                let certificate = freekraken_git_cli::certificate_failure(err);
                 match &outcome.op {
+                    Some(op) if certificate.is_some() => {
+                        let server = certificate.unwrap_or_default();
+                        crate::view::notify_error(window, format!("{title}\n{err}"), cx);
+                        self.offer_certificate_trust(
+                            repo.clone(),
+                            server,
+                            op.clone(),
+                            err.clone(),
+                            window,
+                            cx,
+                        );
+                    }
                     Some(Operation::Push(options))
                         if !options.force_with_lease && push_rejected(err) =>
                     {

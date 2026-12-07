@@ -369,6 +369,9 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         askpass,
         tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
         ai_keys: std::sync::Arc::new(freekraken_ai::KeyringKeys),
+        git_credentials: freekraken_askpass::SavedCredentials::new(std::sync::Arc::new(
+            freekraken_askpass::KeyringSecrets,
+        )),
         updates: updates::support(cache_dir),
     };
     Ok(Bootstrap {

@@ -193,6 +193,7 @@ impl Workspace {
                     .into_iter()
                     .fold(git, |git, (key, value)| git.with_env(key, value))
             });
+            self.apply_session_trust(&mut repo);
             repo
         });
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);

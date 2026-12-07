@@ -226,6 +226,7 @@ impl Workspace {
             self.preferences = None;
         } else {
             self.preferences = Some(DetectedApps::detect());
+            self.refresh_connection_info(cx);
             self.hosting.launchpad.open = false;
         }
         cx.notify();
@@ -458,6 +459,7 @@ impl Workspace {
                         f.text(|s| s.git.diff_tool.clone(), |s, v| s.git.diff_tool = v),
                     )),
             )
+            .group(self.connection_settings(cx))
             .group(
                 SettingGroup::new()
                     .title(t("prefs.hosting.title"))

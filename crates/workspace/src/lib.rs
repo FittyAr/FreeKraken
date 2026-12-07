@@ -11,6 +11,7 @@ pub mod actions;
 mod ai;
 mod bulk;
 mod co_authors;
+mod connection;
 mod detail;
 mod git_actions;
 mod home;

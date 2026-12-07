@@ -151,3 +151,180 @@ fn co_authors_are_written_as_trailers_and_come_back_on_amend(cx: &mut TestAppCon
     );
     assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "4");
 }
+
+/// Respuesta a una pregunta de credenciales escrita en el diálogo, con
+/// «guardar en el llavero» marcado: se guarda cuando la operación de red
+/// sale bien.
+#[gpui::test]
+fn credentials_are_saved_in_the_keyring_after_a_good_operation(cx: &mut TestAppContext) {
+    use freekraken_askpass::{PromptKind, Request};
+    use freekraken_workspace::AskpassRequests;
+
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("README.md", "# demo\n", "Primer commit");
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        &remote.path().display().to_string(),
+    ]);
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let h = open_rooted(cx, &repo, |services| {
+        services.askpass = Some(AskpassRequests::new(rx));
+    });
+    let ws = h.workspace.clone();
+
+    let prompt = "Password for 'https://ana@git.casa.test': ";
+    let (request, reply) = Request::detached(prompt, PromptKind::Secret);
+    tx.unbounded_send(request).unwrap();
+    h.cx.run_until_parked();
+    // Sin credential helper en git, se ofrece guardar.
+    let save = h.cx.debug_bounds("askpass-save").unwrap();
+    h.cx.simulate_click(save.center(), gpui::Modifiers::none());
+    h.cx.simulate_input("s3creto");
+    h.cx.simulate_keystrokes("enter");
+    h.cx.run_until_parked();
+    assert_eq!(reply.try_recv().unwrap(), Some("s3creto".to_owned()));
+    // Hasta que la operación sale bien no se guarda nada.
+    assert_eq!(h.services.git_credentials.get(prompt), None);
+
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    ws.update(h.cx, |w, cx| {
+        w.run_operation(freekraken_repo_state::Operation::Fetch { remote: None }, cx);
+    });
+    h.cx.run_until_parked();
+    active.read_with(h.cx, |r, _| {
+        assert!(r.last_outcome().unwrap().result.is_ok());
+    });
+    assert_eq!(
+        h.services.git_credentials.get(prompt).as_deref(),
+        Some("s3creto")
+    );
+
+    // Las preferencias lo cuentan y lo olvidan.
+    ws.update(h.cx, |w, cx| w.toggle_preferences(cx));
+    h.cx.run_until_parked();
+    let forgotten = ws.update(h.cx, |w, cx| w.forget_saved_credentials(cx));
+    assert_eq!(forgotten, Ok(1));
+    assert_eq!(h.services.git_credentials.get(prompt), None);
+}
+
+/// Un fetch que falla por un certificado no verificado abre el aviso; al
+/// aceptarlo en la sesión, el fetch se repite y sale bien.
+#[gpui::test]
+fn an_unverified_certificate_can_be_accepted_for_the_session(cx: &mut TestAppContext) {
+    let Some(server) = freekraken_test_support::GitHttpServer::start_tls("ana", "s3creto") else {
+        eprintln!("sin git http-backend: test saltado");
+        return;
+    };
+    let repo = TestRepo::new();
+    repo.commit("README.md", "# demo\n", "Primer commit");
+    // Las credenciales van en la URL: en los tests no hay askpass.
+    let url = server.url().replace("https://", "https://ana:s3creto@");
+    repo.git(&["remote", "add", "origin", &url]);
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+
+    ws.update(h.cx, |w, cx| {
+        w.run_operation(freekraken_repo_state::Operation::Fetch { remote: None }, cx);
+    });
+    h.cx.run_until_parked();
+    let err = active.read_with(h.cx, |r, _| r.last_outcome().unwrap().result.clone());
+    assert!(err.is_err());
+
+    let accept = h.cx.debug_bounds("cert-trust-session").unwrap();
+    h.cx.simulate_click(accept.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let server_url = server.url().trim_end_matches("repo.git").to_owned();
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.session_trusted_servers()),
+        [server_url.clone()]
+    );
+    active.read_with(h.cx, |r, _| {
+        let outcome = r.last_outcome().unwrap();
+        assert_eq!(outcome.kind, "fetch");
+        assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    });
+
+    // Volver a verificarlo lo quita de la sesión.
+    ws.update(h.cx, |w, cx| w.verify_server_again(&server_url, cx))
+        .unwrap();
+    assert!(
+        ws.read_with(h.cx, |w, _| w.session_trusted_servers())
+            .is_empty()
+    );
+}
+
+/// La CA propia y los servidores aceptados para siempre se escriben en la
+/// configuración de git (global o del repo).
+#[gpui::test]
+fn custom_ca_and_permanent_trust_go_to_the_git_config(cx: &mut TestAppContext) {
+    use freekraken_git_cli::ConfigScope;
+
+    let repo = TestRepo::new();
+    repo.commit("README.md", "# demo\n", "Primer commit");
+    let global_dir = tempfile::tempdir().unwrap();
+    let global = global_dir.path().join("gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let ca = global_dir.path().join("ca.pem");
+    std::fs::write(&ca, freekraken_test_support::TEST_CERT_PEM).unwrap();
+    let global_env = global.display().to_string();
+    let h = open_rooted(cx, &repo, move |services| {
+        services
+            .git_env
+            .retain(|(key, _)| key != "GIT_CONFIG_GLOBAL");
+        services
+            .git_env
+            .push(("GIT_CONFIG_GLOBAL".into(), global_env));
+    });
+    let ws = h.workspace.clone();
+
+    ws.update(h.cx, |w, cx| {
+        w.set_custom_ca(ConfigScope::Repo, Some(ca.clone()), cx)
+            .unwrap();
+        w.set_custom_ca(ConfigScope::Global, Some(ca.clone()), cx)
+            .unwrap();
+        assert!(
+            w.set_custom_ca(
+                ConfigScope::Repo,
+                Some(global_dir.path().join("no.pem")),
+                cx
+            )
+            .is_err()
+        );
+        w.trust_server("https://git.casa.test:8443/", true, cx)
+            .unwrap();
+    });
+    assert_eq!(
+        repo.git(&["config", "--local", "--get", "http.sslCAInfo"]),
+        ca.display().to_string()
+    );
+    let global_text = std::fs::read_to_string(&global).unwrap();
+    assert!(global_text.contains("sslCAInfo"), "{global_text}");
+    assert!(
+        global_text.contains("[http \"https://git.casa.test:8443/\"]"),
+        "{global_text}"
+    );
+
+    // La pantalla de preferencias se dibuja con todo eso.
+    ws.update(h.cx, |w, cx| w.toggle_preferences(cx));
+    h.cx.run_until_parked();
+
+    ws.update(h.cx, |w, cx| {
+        w.verify_server_again("https://git.casa.test:8443/", cx)
+            .unwrap();
+        w.set_custom_ca(ConfigScope::Repo, None, cx).unwrap();
+    });
+    assert!(
+        !std::fs::read_to_string(&global)
+            .unwrap()
+            .contains("sslVerify")
+    );
+    assert!(
+        repo.git_output(&["config", "--local", "--get", "http.sslCAInfo"])
+            .stdout
+            .is_empty()
+    );
+}
