@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod activity;
 pub mod audit;
 pub mod hosting_cache;
+pub mod repo_settings;
 pub mod repositories;
 pub mod schema;
 pub mod session;

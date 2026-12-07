@@ -101,7 +101,16 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    repo_settings (repository_id, setting) {
+        repository_id -> Integer,
+        setting -> Text,
+        value -> Text,
+    }
+}
+
 diesel::joinable!(repository_accounts -> repositories (repository_id));
+diesel::joinable!(repo_settings -> repositories (repository_id));
 diesel::joinable!(repository_groups -> repositories (repository_id));
 diesel::joinable!(repository_accounts -> accounts (account_id));
 diesel::joinable!(session_tabs -> repositories (repository_id));
@@ -118,4 +127,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     repository_accounts,
     launchpad_items,
     hosting_cache,
+    repo_settings,
 );
