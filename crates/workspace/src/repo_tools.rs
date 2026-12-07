@@ -398,13 +398,15 @@ impl Workspace {
 
     /// Diálogo para clonar un repo.
     pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_clone_dialog_with(None, window, cx);
+        self.open_clone_dialog_with(None, None, window, cx);
     }
 
-    /// Diálogo de clonado con la URL ya escrita (enlaces `freekraken://`).
+    /// Diálogo de clonado con la URL ya escrita y, si se da, la rama
+    /// (línea de comandos y enlaces `freekraken://`).
     pub fn open_clone_dialog_with(
         &mut self,
         url: Option<String>,
+        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -416,6 +418,10 @@ impl Workspace {
                 .ok()
                 .flatten();
         let form = cx.new(|cx| CloneForm::new(last_parent, window, cx));
+        if let Some(branch) = branch {
+            let input = form.read(cx).branch.clone();
+            input.update(cx, |input, cx| input.set_value(branch, window, cx));
+        }
         if let Some(url) = url {
             let input = form.read(cx).url.clone();
             input.update(cx, |input, cx| input.set_value(url, window, cx));

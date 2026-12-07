@@ -21,13 +21,14 @@ struct Harness<'a> {
 
 /// Ventana con `Root` alrededor del `Workspace`, como en la app real.
 fn open_rooted<'a>(cx: &'a mut TestAppContext, repo: &TestRepo) -> Harness<'a> {
-    open_rooted_with(cx, repo, None)
+    open_rooted_with(cx, repo, None, Settings::default())
 }
 
 fn open_rooted_with<'a>(
     cx: &'a mut TestAppContext,
     repo: &TestRepo,
     askpass: Option<AskpassRequests>,
+    settings: Settings,
 ) -> Harness<'a> {
     cx.update(|cx| {
         freekraken_ui::init(cx);
@@ -44,7 +45,7 @@ fn open_rooted_with<'a>(
     let kept = services.clone();
     let mut workspace = None;
     let window = cx.add_window(|window, cx| {
-        let ws = cx.new(|cx| Workspace::new(services, Settings::default(), window, cx));
+        let ws = cx.new(|cx| Workspace::new(services, settings, window, cx));
         workspace = Some(ws.clone());
         Root::new(ws, window, cx)
     });
@@ -95,7 +96,12 @@ fn enter_answers_a_credentials_prompt(cx: &mut TestAppContext) {
 
     let repo = TestRepo::new();
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    let h = open_rooted_with(cx, &repo, Some(AskpassRequests::new(rx)));
+    let h = open_rooted_with(
+        cx,
+        &repo,
+        Some(AskpassRequests::new(rx)),
+        Settings::default(),
+    );
     let (request, reply) = Request::detached("Username for 'http://host': ", PromptKind::Text);
     tx.unbounded_send(request).unwrap();
     h.cx.run_until_parked();
@@ -122,7 +128,12 @@ fn the_account_token_answers_https_prompts(cx: &mut TestAppContext) {
 
     let repo = TestRepo::new();
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    let h = open_rooted_with(cx, &repo, Some(AskpassRequests::new(rx)));
+    let h = open_rooted_with(
+        cx,
+        &repo,
+        Some(AskpassRequests::new(rx)),
+        Settings::default(),
+    );
     freekraken_db::accounts::add(&h.services.db, "gitea", "git.casa.test:3000", "ana", None)
         .unwrap();
     let account = Account {
@@ -149,4 +160,100 @@ fn the_account_token_answers_https_prompts(cx: &mut TestAppContext) {
         ask("Password for 'http://ana@git.casa.test:3300': ", &mut h),
         Some("t0k3n".to_owned())
     );
+}
+
+/// Lo escrito en la bienvenida se guarda aunque se salga por uno de sus
+/// atajos (aquí, elegir tema) en vez de por «Empezar».
+#[gpui::test]
+fn the_welcome_identity_is_kept_when_leaving_through_a_shortcut(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let global = repo.path().join("global.gitconfig");
+    std::fs::write(&global, "").unwrap();
+    cx.update(|cx| {
+        freekraken_ui::init(cx);
+        freekraken_workspace::init(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut services = Services::for_tests(dir.path()).unwrap();
+    services.git_env = repo
+        .isolated_env()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .filter(|(k, _)| k != "GIT_CONFIG_GLOBAL")
+        .chain([("GIT_CONFIG_GLOBAL".to_owned(), global.display().to_string())])
+        .collect();
+    let mut workspace = None;
+    let window = cx.add_window(|window, cx| {
+        let ws = cx.new(|cx| Workspace::new(services, Settings::default(), window, cx));
+        workspace = Some(ws.clone());
+        Root::new(ws, window, cx)
+    });
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let ws = workspace.unwrap();
+    ws.update_in(cx, Workspace::open_welcome);
+    cx.run_until_parked();
+
+    for (field, value) in [
+        ("welcome-name", "Ana Nueva"),
+        ("welcome-email", "ana@nueva.test"),
+    ] {
+        let bounds = cx.debug_bounds(field).unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.simulate_input(value);
+    }
+    let theme = cx.debug_bounds("welcome-theme").unwrap();
+    cx.simulate_click(theme.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let config = std::fs::read_to_string(&global).unwrap();
+    assert!(config.contains("Ana Nueva"), "{config}");
+    assert!(config.contains("ana@nueva.test"), "{config}");
+}
+
+/// Generar el mensaje con IA pregunta antes de sustituir uno escrito, y la
+/// petición en curso se puede detener: su respuesta se descarta.
+#[gpui::test]
+fn ai_messages_ask_before_replacing_and_can_be_stopped(cx: &mut TestAppContext) {
+    use freekraken_workspace::actions::GenerateCommitMessage;
+    use gpui::Window;
+    use gpui::component::WindowExt as _;
+
+    let repo = TestRepo::new();
+    repo.commit("README.md", "# demo\n", "Primer commit");
+    std::fs::write(repo.path().join("README.md"), "# demo\nmás\n").unwrap();
+    repo.git(&["add", "README.md"]);
+    let mut settings = Settings::default();
+    settings.ai.enabled = true;
+    settings.ai.acknowledged = true;
+    let h = open_rooted_with(cx, &repo, None, settings);
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    // Con un mensaje escrito, primero se pregunta: no se pide nada aún.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message("Mío", "", window, cx);
+    });
+    h.cx.dispatch_action(GenerateCommitMessage);
+    h.cx.run_until_parked();
+    assert!(!ws.read_with(h.cx, |w, _| w.is_ai_busy()));
+    assert!(h.cx.update(Window::has_active_dialog));
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert!(!h.cx.update(Window::has_active_dialog));
+
+    // Sin mensaje, se pide al momento. Detenerla descarta la respuesta (aquí,
+    // que falta la clave: no se abre su diálogo). Se detiene en el mismo paso
+    // en que se pide, porque `dispatch_action` espera a que todo acabe.
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message("", "", window, cx);
+        w.generate_commit_message(window, cx);
+        assert!(w.is_ai_busy());
+        w.stop_ai(cx);
+        assert!(!w.is_ai_busy());
+    });
+    h.cx.run_until_parked();
+    assert!(!h.cx.update(Window::has_active_dialog));
+    assert!(!ws.read_with(h.cx, |w, _| w.is_ai_busy()));
 }

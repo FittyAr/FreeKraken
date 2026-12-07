@@ -229,6 +229,7 @@ impl Workspace {
             shell: self.settings.terminal.shell.clone(),
             font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
+            announce_output: self.settings.terminal.announce_output,
         };
         let spawn = self.services.spawn_shells;
         let view = cx.new(|cx| {
@@ -421,8 +422,8 @@ impl Workspace {
         for request in requests {
             match request {
                 freekraken_launcher::Request::Open(path) => paths.push(path),
-                freekraken_launcher::Request::Clone(url) => {
-                    self.open_clone_dialog_with(Some(url), window, cx);
+                freekraken_launcher::Request::Clone { url, branch } => {
+                    self.open_clone_dialog_with(Some(url), branch, window, cx);
                 }
                 freekraken_launcher::Request::Focus => {}
             }
@@ -436,6 +437,11 @@ impl Workspace {
     /// Mantenimiento del repo activo.
     pub(crate) fn run_maintenance(&mut self, cx: &mut Context<Self>) {
         self.run_operation(Operation::Maintenance, cx);
+    }
+
+    /// `git gc` en el repo activo.
+    pub(crate) fn run_gc(&mut self, cx: &mut Context<Self>) {
+        self.run_operation(Operation::Gc, cx);
     }
 
     #[allow(clippy::unused_self, reason = "firma de los manejadores de eventos")]

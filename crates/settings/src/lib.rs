@@ -18,7 +18,10 @@ use figment2::providers::{Env, Format as _, Serialized, Toml};
 
 pub use model::*;
 pub use paths::AppPaths;
-pub use profiles::{list_profiles, profile_paths, validate_profile_name};
+pub use profiles::{
+    global_git_configs, identity_gitconfig, list_profiles, profile_avatar, profile_paths,
+    rename_profile, validate_profile_name,
+};
 pub use watch::SettingsWatcher;
 
 /// Prefijo de las variables de entorno que sobrescriben preferencias.

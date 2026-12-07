@@ -21,7 +21,7 @@ pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
     SignatureStatus, clone, init, rebase_todo,
 };
-pub use compose::{CommitGroup, GroupsError, check_groups};
+pub use compose::{CommitGroup, GroupsError, HunkRef, StagedFile, check_groups};
 pub use config::{
     ConfigScope, certificate_failure, pin_key, pinned_key_mismatch, pinned_session_config,
     server_of, verify_key,

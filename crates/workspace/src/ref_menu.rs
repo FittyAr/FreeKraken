@@ -283,6 +283,13 @@ impl Workspace {
             .and_then(|tab| tab.repo.read(cx).snapshot().cloned())
     }
 
+    /// Siguientes tags posibles según los de versión del repo activo
+    /// (TAG-05); el diálogo de tag nuevo propone el parche.
+    pub fn next_tag_suggestion(&self, cx: &App) -> Option<freekraken_git::NextTags> {
+        let snapshot = self.snapshot_refs(cx)?;
+        freekraken_git::next_tags(snapshot.refs.tags.iter().map(|tag| tag.name.as_str()))
+    }
+
     /// Entradas del menú de `menu`, como (clave de texto, acción, peligrosa).
     #[allow(
         clippy::too_many_lines,
@@ -344,10 +351,27 @@ impl Workspace {
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                     let target = target.clone();
+                    // Con tags de versión, se propone el siguiente parche y
+                    // el título dice el último y las otras opciones.
+                    let (title, suggested) = match this.next_tag_suggestion(cx) {
+                        Some(next) => (
+                            t_with(
+                                "ops.new_tag_title_next",
+                                &[
+                                    ("latest", &next.latest),
+                                    ("patch", &next.patch),
+                                    ("minor", &next.minor),
+                                    ("major", &next.major),
+                                ],
+                            ),
+                            next.patch,
+                        ),
+                        None => (t("ops.new_tag_title"), String::new()),
+                    };
                     this.prompt_fields(
-                        t("ops.new_tag_title"),
+                        title,
                         vec![
-                            (t("ops.new_tag_placeholder"), String::new()),
+                            (t("ops.new_tag_placeholder"), suggested),
                             (t("ops.new_tag_message"), String::new()),
                         ],
                         Rc::new(move |this, values, _, cx| {

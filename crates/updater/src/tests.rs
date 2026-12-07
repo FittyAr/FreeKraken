@@ -282,3 +282,189 @@ fn install_scripts_embed_the_release_key() {
         Ok(_) | Err(UpdateError::UnsupportedTarget)
     ));
 }
+
+/// `.tar.gz` con varias entradas (ruta, contenido, modo).
+fn tar_gz_entries(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    for (name, content, mode) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(*mode);
+        header.set_cksum();
+        builder.append_data(&mut header, name, *content).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// Paquete de macOS como lo genera el flujo de release.
+fn mac_package(version: &str) -> Vec<u8> {
+    let plist = format!("<plist>{version}</plist>");
+    let binary = format!("binario {version}");
+    let seal = format!("sello {version}");
+    tar_gz_entries(&[
+        (
+            "FreeKraken.app/Contents/Info.plist",
+            plist.as_bytes(),
+            0o644,
+        ),
+        (
+            "FreeKraken.app/Contents/MacOS/freekraken",
+            binary.as_bytes(),
+            0o755,
+        ),
+        (
+            "FreeKraken.app/Contents/Resources/freekraken.icns",
+            b"icono",
+            0o644,
+        ),
+        (
+            "FreeKraken.app/Contents/_CodeSignature/CodeResources",
+            seal.as_bytes(),
+            0o644,
+        ),
+    ])
+}
+
+/// Crea un `.app` instalado de la versión `version` en `dir`.
+fn installed_app(dir: &Path, version: &str) -> PathBuf {
+    let app = dir.join("FreeKraken.app");
+    let contents = app.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+    std::fs::create_dir_all(contents.join("_CodeSignature")).unwrap();
+    std::fs::write(
+        contents.join("Info.plist"),
+        format!("<plist>{version}</plist>"),
+    )
+    .unwrap();
+    std::fs::write(
+        contents.join("MacOS/freekraken"),
+        format!("binario {version}"),
+    )
+    .unwrap();
+    std::fs::write(
+        contents.join("_CodeSignature/CodeResources"),
+        format!("sello {version}"),
+    )
+    .unwrap();
+    // Un archivo que la versión nueva ya no trae.
+    std::fs::write(contents.join("Resources-viejo.txt"), "sobra").unwrap();
+    app
+}
+
+#[test]
+fn bundles_are_recognized_by_their_path() {
+    let exe = Path::new("/Applications/FreeKraken.app/Contents/MacOS/freekraken");
+    assert_eq!(
+        app_bundle_of(exe),
+        Some(PathBuf::from("/Applications/FreeKraken.app"))
+    );
+    assert_eq!(app_bundle_of(Path::new("/usr/bin/freekraken")), None);
+    assert_eq!(
+        app_bundle_of(Path::new("/x/FreeKraken/Contents/MacOS/freekraken")),
+        None
+    );
+    assert_eq!(
+        app_bundle_of(Path::new("/x/FreeKraken.app/Contents/bin/freekraken")),
+        None
+    );
+}
+
+/// En macOS se reemplaza el `.app` entero: el `Info.plist` y el sello de la
+/// firma pasan a ser los de la versión nueva junto con el ejecutable, y no
+/// quedan archivos viejos ni carpetas temporales.
+#[test]
+fn macos_updates_replace_the_whole_app_bundle() {
+    let (public, _) = keypair();
+    let updater = Updater::new(DEFAULT_REPO, &public, "1.0.0")
+        .unwrap()
+        .with_target("aarch64-apple-darwin");
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("Applications");
+    let app = installed_app(&apps, "1.0.0");
+    let package = dir
+        .path()
+        .join("freekraken-1.0.1-aarch64-apple-darwin.tar.gz");
+    std::fs::write(&package, mac_package("1.0.1")).unwrap();
+
+    let exe = app.join("Contents/MacOS/freekraken");
+    updater.install(&package, &exe).unwrap();
+
+    let contents = app.join("Contents");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"binario 1.0.1");
+    assert_eq!(
+        std::fs::read_to_string(contents.join("Info.plist")).unwrap(),
+        "<plist>1.0.1</plist>"
+    );
+    assert_eq!(
+        std::fs::read_to_string(contents.join("_CodeSignature/CodeResources")).unwrap(),
+        "sello 1.0.1"
+    );
+    assert!(contents.join("Resources/freekraken.icns").exists());
+    assert!(!contents.join("Resources-viejo.txt").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+    }
+    let left: Vec<_> = std::fs::read_dir(&apps)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, vec!["FreeKraken.app".to_owned()]);
+}
+
+/// Un paquete con rutas que salen de la carpeta se rechaza y la app
+/// instalada queda intacta.
+#[test]
+fn bundles_with_escaping_paths_leave_the_app_untouched() {
+    let (public, _) = keypair();
+    let updater = Updater::new(DEFAULT_REPO, &public, "1.0.0")
+        .unwrap()
+        .with_target("aarch64-apple-darwin");
+    let dir = tempfile::tempdir().unwrap();
+    let app = installed_app(dir.path(), "1.0.0");
+    let exe = app.join("Contents/MacOS/freekraken");
+    let package = dir.path().join("p.tar.gz");
+    // `tar::Builder` no deja escribir `..`: se escribe la ruta a mano en la
+    // cabecera.
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(4);
+    header.set_mode(0o644);
+    header.as_gnu_mut().unwrap().name[..12].copy_from_slice(b"../fuera.txt");
+    header.set_cksum();
+    builder.append(&header, &b"malo"[..]).unwrap();
+    let bytes = builder.into_inner().unwrap().finish().unwrap();
+    std::fs::write(&package, bytes).unwrap();
+
+    assert!(matches!(
+        updater.install(&package, &exe),
+        Err(UpdateError::UnsafePath(_))
+    ));
+    assert!(!dir.path().join("fuera.txt").exists());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"binario 1.0.0");
+    let entries = std::fs::read_dir(dir.path()).unwrap().count();
+    // Solo el `.app` y el paquete: la carpeta temporal se borró.
+    assert_eq!(entries, 2);
+}
+
+/// Un paquete antiguo sin `.app` (solo el ejecutable) sigue sirviendo:
+/// se reemplaza el ejecutable dentro del paquete instalado.
+#[test]
+fn bundles_fall_back_to_the_executable_when_the_package_has_no_app() {
+    let (public, _) = keypair();
+    let updater = Updater::new(DEFAULT_REPO, &public, "1.0.0")
+        .unwrap()
+        .with_target("aarch64-apple-darwin");
+    let dir = tempfile::tempdir().unwrap();
+    let app = installed_app(dir.path(), "1.0.0");
+    let exe = app.join("Contents/MacOS/freekraken");
+    let package = dir.path().join("p.tar.gz");
+    std::fs::write(&package, tar_gz("freekraken", b"binario suelto")).unwrap();
+    updater.install(&package, &exe).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"binario suelto");
+    assert!(app.join("Contents/Info.plist").exists());
+}

@@ -5,6 +5,12 @@
 //!
 //! Los conflictos que no son de texto (binario, submódulo, un lado que borró
 //! el archivo) muestran sus versiones y se resuelven eligiendo una entera.
+//!
+//! Una propuesta de resolución (de la IA, por ejemplo) se muestra dentro de
+//! cada bloque, con su explicación y su confianza, y se acepta o rechaza
+//! bloque a bloque o para todo el archivo.
+
+use std::collections::HashMap;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -121,6 +127,41 @@ pub enum ConflictEvent {
     },
 }
 
+/// Confianza de una propuesta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionConfidence {
+    High,
+    Medium,
+    Low,
+}
+
+impl SuggestionConfidence {
+    fn key(self) -> &'static str {
+        match self {
+            Self::High => "conflict.confidence_high",
+            Self::Medium => "conflict.confidence_medium",
+            Self::Low => "conflict.confidence_low",
+        }
+    }
+}
+
+/// Propuesta para un bloque en conflicto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockSuggestion {
+    /// Texto que sustituye al bloque entero.
+    pub text: String,
+    pub explanation: String,
+    pub confidence: SuggestionConfidence,
+}
+
+/// Qué se hizo con una propuesta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionState {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
 /// Lo que se muestra del archivo abierto.
 enum Content {
     /// Texto: los bloques (si quedan marcas) y lo elegido en cada uno.
@@ -150,6 +191,11 @@ pub struct ConflictView {
     /// suya propia.
     search: Option<ConflictSearch>,
     blocks_scroll: ScrollHandle,
+    /// Propuestas del archivo abierto, una por bloque, y su estado.
+    suggestions: Vec<(BlockSuggestion, SuggestionState)>,
+    /// Propuestas que llegaron para otro archivo: se muestran al abrirlo
+    /// si tiene el mismo número de bloques.
+    waiting: HashMap<PathBuf, Vec<BlockSuggestion>>,
     focus_handle: FocusHandle,
     _subscription: Subscription,
 }
@@ -183,6 +229,8 @@ impl ConflictView {
             error: None,
             search: None,
             blocks_scroll: ScrollHandle::new(),
+            suggestions: Vec::new(),
+            waiting: HashMap::new(),
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
@@ -217,8 +265,18 @@ impl ConflictView {
     ) {
         let doc = ConflictDoc::parse(text);
         let choices = doc.as_ref().map_or_default(ConflictDoc::undecided);
+        let blocks = choices.len();
         self.content = Content::Text { doc, choices };
         self.error = None;
+        self.suggestions = self
+            .waiting
+            .remove(&path)
+            .filter(|list| list.len() == blocks && blocks > 0)
+            .map_or_default(|list| {
+                list.into_iter()
+                    .map(|s| (s, SuggestionState::Pending))
+                    .collect()
+            });
         self.path = Some(path);
         self.files = files;
         self.set_generated(text.to_owned(), cx);
@@ -406,6 +464,7 @@ impl ConflictView {
     ) {
         self.content = Content::Versions(info);
         self.error = None;
+        self.suggestions.clear();
         self.path = Some(path);
         self.files = files;
         self.set_generated(String::new(), cx);
@@ -427,6 +486,7 @@ impl ConflictView {
                 doc: None,
                 choices: Vec::new(),
             };
+            self.suggestions.clear();
             self.set_generated(String::new(), cx);
             cx.emit(ConflictEvent::Closed);
             cx.notify();
@@ -502,6 +562,102 @@ impl ConflictView {
                 choice.toggle(theirs, line);
             }
         });
+    }
+
+    /// Pone una propuesta por bloque para `path`. Si `path` es el archivo
+    /// abierto y tiene tantos bloques como propuestas, se muestran ya; si
+    /// no, se guardan para cuando se abra (o se vuelva a abrir) y se
+    /// descartan entonces si los bloques no coinciden. Devuelve si se
+    /// muestran.
+    pub fn set_suggestions(
+        &mut self,
+        path: PathBuf,
+        suggestions: Vec<BlockSuggestion>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let blocks = match &self.content {
+            Content::Text { choices, .. } => choices.len(),
+            Content::Versions(_) => 0,
+        };
+        if self.path.as_ref() != Some(&path) || blocks == 0 || suggestions.len() != blocks {
+            // Otro archivo, o el abierto cambió: se comprueba al (re)abrirlo.
+            self.waiting.insert(path, suggestions);
+            return false;
+        }
+        self.suggestions = suggestions
+            .into_iter()
+            .map(|s| (s, SuggestionState::Pending))
+            .collect();
+        cx.notify();
+        true
+    }
+
+    /// Las propuestas del archivo abierto y su estado.
+    pub fn suggestions(&self) -> &[(BlockSuggestion, SuggestionState)] {
+        &self.suggestions
+    }
+
+    /// Acepta la propuesta del bloque `ix`: el bloque pasa a tener su texto.
+    pub fn accept_suggestion(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((suggestion, state)) = self.suggestions.get_mut(ix) else {
+            return;
+        };
+        *state = SuggestionState::Accepted;
+        let text = suggestion.text.clone();
+        let Content::Text { doc: Some(doc), .. } = &self.content else {
+            return;
+        };
+        let Some(hunk) = doc.conflicts().nth(ix).cloned() else {
+            return;
+        };
+        self.update_choices(cx, |choices| {
+            if let Some(choice) = choices.get_mut(ix) {
+                choice.set_custom(&hunk, &text);
+            }
+        });
+    }
+
+    /// Rechaza la propuesta del bloque `ix`. Si estaba aceptada, el bloque
+    /// vuelve a quedar sin decidir.
+    pub fn reject_suggestion(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((_, state)) = self.suggestions.get_mut(ix) else {
+            return;
+        };
+        let was_accepted = *state == SuggestionState::Accepted;
+        *state = SuggestionState::Rejected;
+        if was_accepted {
+            self.update_choices(cx, |choices| {
+                if let Some(choice) = choices.get_mut(ix)
+                    && choice.custom.is_some()
+                {
+                    *choice = HunkChoice {
+                        ours: vec![false; choice.ours.len()],
+                        theirs: vec![false; choice.theirs.len()],
+                        ..HunkChoice::default()
+                    };
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// Acepta las propuestas pendientes de todos los bloques.
+    pub fn accept_all_suggestions(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.suggestions.len() {
+            if self.suggestions[ix].1 == SuggestionState::Pending {
+                self.accept_suggestion(ix, cx);
+            }
+        }
+    }
+
+    /// Rechaza las propuestas que quedan pendientes.
+    pub fn reject_all_suggestions(&mut self, cx: &mut Context<Self>) {
+        for (_, state) in &mut self.suggestions {
+            if *state == SuggestionState::Pending {
+                *state = SuggestionState::Rejected;
+            }
+        }
+        cx.notify();
     }
 
     fn update_choices(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut [HunkChoice])) {
@@ -695,10 +851,12 @@ impl ConflictView {
         hunk: &ConflictHunk,
         choice: &HunkChoice,
         hit: &dyn Fn(LinePos) -> Option<Hit>,
+        suggestion: Option<&(BlockSuggestion, SuggestionState)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let current = choice.as_pick();
+        let suggestion = suggestion.map(|(s, state)| Self::render_suggestion(ix, s, *state, cx));
         let block = |key: &'static str, pick: ConflictPick, cx: &mut Context<Self>| {
             Button::new(ElementId::NamedInteger(key.into(), ix as u64))
                 .xsmall()
@@ -826,6 +984,7 @@ impl ConflictView {
                     .child(block("conflict.pick_both", ConflictPick::Both, cx))
                     .child(block("conflict.pick_neither", ConflictPick::Neither, cx)),
             )
+            .children(suggestion)
             .child(
                 h_flex()
                     .items_start()
@@ -871,6 +1030,194 @@ impl ConflictView {
             .into_any_element()
     }
 
+    /// Propuesta rechazada: solo una línea, para poder recuperarla.
+    fn render_rejected_suggestion(
+        ix: usize,
+        status: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .border_b_1()
+            .border_color(border)
+            .text_xs()
+            .text_color(muted)
+            .child(Icon::new(IconName::Sparkles).xsmall())
+            .child(div().flex_1().children(status))
+            .child(
+                Button::new(("conflict-suggestion-restore", ix))
+                    .xsmall()
+                    .ghost()
+                    .label(t("conflict.suggestion_accept"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.accept_suggestion(ix, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// La propuesta de un bloque: confianza, explicación, el texto y los
+    /// botones de aceptar y rechazar.
+    fn render_suggestion(
+        ix: usize,
+        suggestion: &BlockSuggestion,
+        state: SuggestionState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let confidence_color = match suggestion.confidence {
+            SuggestionConfidence::High => theme.success,
+            SuggestionConfidence::Medium => theme.warning,
+            SuggestionConfidence::Low => theme.danger,
+        };
+        let status = match state {
+            SuggestionState::Pending => None,
+            SuggestionState::Accepted => Some(t("conflict.suggestion_accepted")),
+            SuggestionState::Rejected => Some(t("conflict.suggestion_rejected")),
+        };
+        if state == SuggestionState::Rejected {
+            return Self::render_rejected_suggestion(ix, status, cx);
+        }
+        let preview = if suggestion.text.is_empty() {
+            vec![t("conflict.suggestion_empty")]
+        } else {
+            suggestion
+                .text
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        v_flex()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .border_b_1()
+            .border_l_2()
+            .border_color(theme.primary)
+            .bg(theme.primary.opacity(0.06))
+            .text_xs()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Sparkles)
+                            .xsmall()
+                            .text_color(theme.primary),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(t("conflict.suggestion")),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(confidence_color)
+                            .text_color(confidence_color)
+                            .child(t(suggestion.confidence.key())),
+                    )
+                    .child(div().flex_1())
+                    .children(status.map(|s| div().text_color(theme.muted_foreground).child(s)))
+                    .when(state == SuggestionState::Pending, |this| {
+                        this.child(
+                            Button::new(("conflict-suggestion-accept", ix))
+                                .xsmall()
+                                .primary()
+                                .label(t("conflict.suggestion_accept"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.accept_suggestion(ix, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new(("conflict-suggestion-reject", ix))
+                            .xsmall()
+                            .ghost()
+                            .label(t("conflict.suggestion_reject"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.reject_suggestion(ix, cx);
+                            })),
+                    ),
+            )
+            .when(!suggestion.explanation.is_empty(), |this| {
+                this.child(
+                    div()
+                        .whitespace_normal()
+                        .child(suggestion.explanation.clone()),
+                )
+            })
+            .child(
+                v_flex()
+                    .px_2()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.muted_foreground)
+                    .children(
+                        preview
+                            .into_iter()
+                            .map(|line| div().whitespace_nowrap().overflow_hidden().child(line)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Barra con todas las propuestas pendientes del archivo.
+    fn render_suggestions_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pending = self
+            .suggestions
+            .iter()
+            .filter(|(_, state)| *state == SuggestionState::Pending)
+            .count();
+        if pending == 0 {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.primary.opacity(0.06))
+                .text_xs()
+                .child(
+                    Icon::new(IconName::Sparkles)
+                        .xsmall()
+                        .text_color(theme.primary),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .whitespace_normal()
+                        .child(freekraken_i18n::t_count(
+                            "conflict.suggestions_pending",
+                            pending,
+                            &[],
+                        )),
+                )
+                .child(
+                    Button::new("conflict-suggestions-accept")
+                        .xsmall()
+                        .primary()
+                        .label(t("conflict.suggestions_accept_all"))
+                        .on_click(cx.listener(|this, _, _, cx| this.accept_all_suggestions(cx))),
+                )
+                .child(
+                    Button::new("conflict-suggestions-reject")
+                        .xsmall()
+                        .ghost()
+                        .label(t("conflict.suggestions_reject_all"))
+                        .on_click(cx.listener(|this, _, _, cx| this.reject_all_suggestions(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_text(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let edited = self.is_edited(cx);
@@ -911,13 +1258,15 @@ impl ConflictView {
                     .zip(choices)
                     .enumerate()
                     .map(|(ix, (hunk, choice))| {
-                        Self::render_hunk(ix, total, hunk, choice, &hit, cx)
+                        let suggestion = self.suggestions.get(ix);
+                        Self::render_hunk(ix, total, hunk, choice, &hit, suggestion, cx)
                     })
                     .collect()
             }
             _ => Vec::new(),
         };
         let has_blocks = !blocks.is_empty();
+        let suggestions_bar = self.render_suggestions_bar(cx);
         let output = v_flex()
             .flex_1()
             .min_h_0()
@@ -961,6 +1310,7 @@ impl ConflictView {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.blocks_scroll)
+                        .children(suggestions_bar)
                         .children(blocks),
                 )
             })

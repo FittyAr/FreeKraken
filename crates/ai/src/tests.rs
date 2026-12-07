@@ -2,9 +2,9 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use crate::prompts::{
-    ProposedCommit, clean_message, clean_resolution, clean_stash_message, commit_message,
-    compose_commits, explain_range, has_conflict_markers, parse_commit_plan, resolve_conflict,
-    split_title, stash_message,
+    Confidence, ConflictSuggestion, ProposedCommit, clean_message, clean_stash_message,
+    commit_message, compose_commits, explain_range, explain_working_changes, has_conflict_markers,
+    parse_commit_plan, parse_conflict_suggestions, resolve_conflicts, split_title, stash_message,
 };
 use crate::*;
 
@@ -37,7 +37,7 @@ fn config_fills_defaults_and_checks_required_fields() {
 #[test]
 fn anthropic_body_uses_low_effort_and_fallbacks_on_current_models() {
     let config = Config::resolve(Provider::Anthropic, None, None).unwrap();
-    let body = anthropic::body(&config, &commit_message("diff", "Spanish"));
+    let body = anthropic::body(&config, &commit_message("diff", &[], "Spanish"));
     assert_eq!(body["model"], "claude-opus-5-5");
     assert_eq!(body["output_config"]["effort"], "low");
     assert_eq!(body["fallbacks"], "default");
@@ -45,7 +45,7 @@ fn anthropic_body_uses_low_effort_and_fallbacks_on_current_models() {
     assert!(body.get("thinking").is_none());
 
     let old = Config::resolve(Provider::Anthropic, Some("claude-haiku-4-5"), None).unwrap();
-    let body = anthropic::body(&old, &commit_message("diff", "Spanish"));
+    let body = anthropic::body(&old, &commit_message("diff", &[], "Spanish"));
     assert!(body.get("output_config").is_none());
     assert!(body.get("fallbacks").is_none());
 }
@@ -101,7 +101,7 @@ fn openai_replies_are_parsed() {
 #[test]
 fn oversized_or_empty_input_is_rejected_before_sending() {
     let config = Config::resolve(Provider::Anthropic, None, None).unwrap();
-    let huge = commit_message(&"x".repeat(MAX_INPUT_BYTES), "Spanish");
+    let huge = commit_message(&"x".repeat(MAX_INPUT_BYTES), &[], "Spanish");
     assert!(matches!(
         complete(&config, Some("key"), &huge),
         Err(AiError::TooLarge { .. })
@@ -114,7 +114,7 @@ fn oversized_or_empty_input_is_rejected_before_sending() {
         complete(&config, Some("key"), &empty),
         Err(AiError::NothingToSend)
     );
-    let small = commit_message("diff", "Spanish");
+    let small = commit_message("diff", &[], "Spanish");
     assert_eq!(complete(&config, None, &small), Err(AiError::MissingKey));
 }
 
@@ -147,12 +147,15 @@ fn memory_keys_round_trip() {
 fn new_requests_mark_the_repository_content_as_data() {
     let files = vec!["src/a.rs".to_owned(), "README.md".to_owned()];
     for request in [
-        explain_range("- Uno\n- Dos", "+x", "Spanish"),
+        explain_range("- Uno\n- Dos", "+x", false, "Spanish"),
+        explain_range("", "+x", true, "Spanish"),
+        explain_working_changes("+x", "Spanish"),
         stash_message("+x", "Spanish"),
         compose_commits(&files, "+x", "Spanish"),
-        resolve_conflict(
+        resolve_conflicts(
             "src/a.rs",
             "<<<<<<< actual\na\n=======\nb\n>>>>>>> otra",
+            1,
             "Spanish",
         ),
     ] {
@@ -166,6 +169,7 @@ fn new_requests_mark_the_repository_content_as_data() {
     let compose = compose_commits(&files, "+x", "English");
     assert!(compose.user.contains("src/a.rs\nREADME.md"));
     assert!(compose.system.contains("exactly one commit"));
+    assert!(compose.system.contains("path#n"));
 }
 
 #[test]
@@ -177,15 +181,27 @@ fn commit_plans_are_parsed_from_json_with_noise_around() {
             ProposedCommit {
                 message: "Añade a\n\nPorque sí".into(),
                 files: vec!["a.rs".into()],
+                hunks: Vec::new(),
             },
             ProposedCommit {
                 message: "Documenta".into(),
                 files: vec!["README.md".into()],
+                hunks: Vec::new(),
             },
         ]
     );
     assert!(parse_commit_plan("no sé").is_err());
     assert!(parse_commit_plan("{\"commits\": 3}").is_err());
+    // Bloques sueltos, con o sin archivos enteros.
+    let hunks = parse_commit_plan(
+        "{\"commits\": [{\"message\": \"Uno\", \"hunks\": [\"a.rs#2\"]}, \
+         {\"message\": \"Dos\", \"files\": [\"b.rs\"], \"hunks\": [\" a.rs#1 \"]}]}",
+    )
+    .unwrap();
+    assert_eq!(hunks[0].files, Vec::<String>::new());
+    assert_eq!(hunks[0].hunks, ["a.rs#2"]);
+    assert_eq!(hunks[1].hunks, ["a.rs#1"]);
+    assert!(parse_commit_plan("{\"commits\": [{\"message\": \"x\", \"hunks\": [3]}]}").is_err());
 }
 
 #[test]
@@ -194,12 +210,6 @@ fn resolutions_and_stash_messages_are_cleaned() {
     assert!(has_conflict_markers("a\n=======\nb"));
     assert!(!has_conflict_markers("a\n========\n== b"));
     assert_eq!(
-        clean_resolution("```rust\nfn a() {}\n```", true),
-        "fn a() {}\n"
-    );
-    assert_eq!(clean_resolution("\nuno\ndos\n\n", false), "uno\ndos");
-    assert_eq!(clean_resolution("```x``` y", true), "```x``` y\n");
-    assert_eq!(
         clean_stash_message("\"Arregla el login.\"\nMás texto"),
         "Arregla el login"
     );
@@ -207,4 +217,70 @@ fn resolutions_and_stash_messages_are_cleaned() {
         clean_stash_message("```\nPrueba de caché\n```"),
         "Prueba de caché"
     );
+}
+
+#[test]
+fn conflict_suggestions_come_one_per_block_with_confidence() {
+    let reply = "```json\n{\"conflicts\": [\n  {\"resolution\": \"a\\nb\\n\", \"explanation\": \" Une los dos. \", \"confidence\": \"high\"},\n  {\"resolution\": \"\", \"explanation\": \"Sobra\", \"confidence\": 0.6},\n  {\"resolution\": \"x\", \"confidence\": \"no sé\"}\n]}\n```";
+    let parsed = parse_conflict_suggestions(reply, 3).unwrap();
+    assert_eq!(
+        parsed,
+        [
+            ConflictSuggestion {
+                resolution: "a\nb\n".into(),
+                explanation: "Une los dos.".into(),
+                confidence: Confidence::High,
+            },
+            ConflictSuggestion {
+                resolution: String::new(),
+                explanation: "Sobra".into(),
+                confidence: Confidence::Medium,
+            },
+            ConflictSuggestion {
+                resolution: "x".into(),
+                explanation: String::new(),
+                confidence: Confidence::Low,
+            },
+        ]
+    );
+    // Otro número de bloques, o marcadores en una propuesta, se rechazan.
+    assert!(parse_conflict_suggestions(reply, 2).is_err());
+    let markers = "{\"conflicts\": [{\"resolution\": \"<<<<<<< a\\nx\\n=======\\ny\\n>>>>>>> b\", \"confidence\": \"high\"}]}";
+    assert!(parse_conflict_suggestions(markers, 1).is_err());
+    assert!(parse_conflict_suggestions("no sé", 1).is_err());
+    let percent = "{\"conflicts\": [{\"resolution\": \"x\", \"confidence\": \"85%\"}]}";
+    assert_eq!(
+        parse_conflict_suggestions(percent, 1).unwrap()[0].confidence,
+        Confidence::High
+    );
+}
+
+#[test]
+fn ranges_that_reach_the_working_tree_say_so() {
+    assert!(
+        explain_range("", "+x", true, "Spanish")
+            .system
+            .contains("working tree")
+    );
+    assert!(
+        !explain_range("- a", "+x", false, "Spanish")
+            .system
+            .contains("working tree")
+    );
+    let request = explain_working_changes("+línea", "Spanish");
+    assert!(request.user.contains("+línea"));
+}
+
+#[test]
+fn commit_messages_follow_the_repository_pattern() {
+    let plain = commit_message("+x", &[], "Spanish");
+    assert!(!plain.user.contains("recent_summaries"));
+    let recent = vec!["feat(ui): add a button".to_owned(), "fix: typo".to_owned()];
+    let request = commit_message("+x", &recent, "Spanish");
+    assert!(
+        request
+            .user
+            .starts_with("<recent_summaries>\nfeat(ui): add a button\nfix: typo\n")
+    );
+    assert!(request.system.contains("convention"));
 }

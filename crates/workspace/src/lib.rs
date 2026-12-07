@@ -50,7 +50,7 @@ mod wip;
 
 pub use actions::{CONTEXT, init};
 #[doc(hidden)]
-pub use ai_review::{AiTestAction, CommitPlanReview, ResolutionReview};
+pub use ai_review::{AiTestAction, CommitPlanReview, PlanItem};
 pub use branch_picker::BranchPurpose;
 pub use bulk::{BulkAction, BulkSummary};
 pub use flow::Prediction;

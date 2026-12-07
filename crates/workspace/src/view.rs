@@ -83,6 +83,9 @@ pub struct Workspace {
     pub(crate) terminal_open: bool,
     /// Hay una petición de IA en curso.
     pub(crate) ai_busy: bool,
+    /// Número de la última petición de IA: al detenerla cambia y la
+    /// respuesta que llegue después se descarta.
+    pub(crate) ai_generation: u64,
     /// Propuestas de la IA abiertas para revisar.
     pub(crate) ai_reviews: crate::ai_review::AiReviews,
     /// Tutorial guiado en curso.
@@ -171,6 +174,7 @@ impl Workspace {
             hosting: crate::hosting::HostingState::default(),
             terminal_open: false,
             ai_busy: false,
+            ai_generation: 0,
             ai_reviews: crate::ai_review::AiReviews::default(),
             tutorial: None,
             preferences: None,
@@ -195,6 +199,7 @@ impl Workspace {
         };
         Self::intercept_window_close(window, cx);
         this.init_launchpad(window, cx);
+        this.apply_profile_identity(cx);
         this.reload_repos(cx);
         this.load_accounts();
         if this.services.watch_files {
@@ -360,7 +365,11 @@ impl Workspace {
                     .update(cx, |view, cx| view.set_settings(diff, cx));
             }
         }
+        let profile_changed = settings.profile != self.settings.profile;
         self.settings = settings;
+        if profile_changed {
+            self.apply_profile_identity(cx);
+        }
         cx.notify();
     }
 
@@ -643,14 +652,36 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        Button::new("toggle-theme")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(theme_icon))
-                            .hint(t("toolbar.toggle_theme"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_theme(&ToggleTheme, window, cx);
-                            })),
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(self.services.profiles.is_some(), |this| {
+                                // El perfil en uso, con su avatar: abre el
+                                // selector de perfiles.
+                                this.child(
+                                    Button::new("profile-switcher")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(self.profile_avatar())
+                                        .hint(t_with(
+                                            "profiles.current_hint",
+                                            &[("profile", &self.profile_label())],
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_profile_picker(window, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("toggle-theme")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(theme_icon))
+                                    .hint(t("toolbar.toggle_theme"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.on_toggle_theme(&ToggleTheme, window, cx);
+                                    })),
+                            ),
                     ),
             )
     }
@@ -741,13 +772,17 @@ impl Workspace {
                 Box::new(Pull),
             ))
             .child(self.render_pull_menu(has_repo, cx))
-            .child(tool(
-                "push",
-                IconName::ArrowUpFromLine,
-                "toolbar.push",
-                None,
-                has_repo,
-                Box::new(Push),
+            .child(crate::tutorial::highlight(
+                div().child(tool(
+                    "push",
+                    IconName::ArrowUpFromLine,
+                    "toolbar.push",
+                    None,
+                    has_repo,
+                    Box::new(Push),
+                )),
+                self.tutorial_highlights(crate::tutorial::TutorialTarget::Push, cx),
+                cx,
             ))
             .child(crate::tutorial::highlight(
                 div().child(tool(
@@ -1204,6 +1239,15 @@ fn tab_menu(
                     view.update(cx, |this, cx| {
                         this.activate_tab(ix, window, cx);
                         this.run_maintenance(cx);
+                    });
+                })
+            })
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.gc")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.run_gc(cx);
                     });
                 })
             })

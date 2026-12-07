@@ -10,4 +10,4 @@ mod link;
 
 pub use apps::{AppKind, ExternalApp, custom_app, detect, open_default, reveal};
 pub use instance::{Instance, acquire, socket_name};
-pub use link::{Request, parse_args, parse_link};
+pub use link::{Request, clone_request, parse_args, parse_link};

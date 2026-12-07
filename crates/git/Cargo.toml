@@ -12,6 +12,8 @@ publish.workspace = true
 imara-diff.workspace = true
 # Fechas de `after:` y `before:` en la búsqueda (GRAPH-21).
 jiff.workspace = true
+# Siguiente tag con versionado semántico (TAG-05).
+semver.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

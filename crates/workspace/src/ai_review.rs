@@ -2,19 +2,23 @@
 //! editar) antes de aplicarla.
 //!
 //! - Componer commits: reparto de lo preparado en varios commits.
-//! - Ayuda con conflictos: el archivo resuelto, que se guarda y marca como
-//!   resuelto solo si el usuario lo acepta.
+//! - Ayuda con conflictos: una propuesta por bloque, con explicación y
+//!   confianza, que se acepta o rechaza en la herramienta de conflictos.
 
 use std::path::PathBuf;
 
-use freekraken_ai::prompts::ProposedCommit;
-use freekraken_git_cli::{CommitGroup, CommitOptions, check_groups};
+use freekraken_ai::prompts::{Confidence, ProposedCommit};
+use freekraken_diff_view::{BlockSuggestion, SuggestionConfidence};
+use freekraken_git_cli::{CommitGroup, CommitOptions, HunkRef, StagedFile, check_groups};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, Repository};
 use freekraken_settings::AiProvider;
+use freekraken_ui::{ButtonHint as _, IconName};
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Editor, EditorState, Textarea, TextareaState};
-use gpui::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -29,26 +33,45 @@ use crate::ai::AiAction;
 #[derive(Default)]
 pub(crate) struct AiReviews {
     pub plan: Option<Entity<CommitPlanReview>>,
-    pub resolution: Option<Entity<ResolutionReview>>,
+}
+
+/// Qué lleva un commit propuesto: un archivo entero o un bloque.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanItem {
+    File(PathBuf),
+    Hunk(HunkRef),
+}
+
+/// Lee un identificador `ruta#n` (n desde 1). Uno mal formado queda como
+/// un bloque que no existe, para que la validación lo señale.
+fn parse_hunk_id(id: &str) -> HunkRef {
+    let (path, index) = id
+        .rsplit_once('#')
+        .and_then(|(path, n)| Some((path, n.trim().parse::<usize>().ok()?.checked_sub(1)?)))
+        .unwrap_or((id, usize::MAX));
+    HunkRef {
+        path: PathBuf::from(path.trim()),
+        index,
+    }
 }
 
 /// Un commit propuesto, con su mensaje editable.
 struct PlanRow {
     message: Entity<TextareaState>,
-    files: Vec<PathBuf>,
+    items: Vec<PlanItem>,
 }
 
 /// Contenido del diálogo de componer commits.
 pub struct CommitPlanReview {
     rows: Vec<PlanRow>,
-    staged: Vec<PathBuf>,
+    staged: Vec<StagedFile>,
     repo: WeakEntity<Repository>,
 }
 
 impl CommitPlanReview {
     fn new(
         plan: Vec<ProposedCommit>,
-        staged: Vec<PathBuf>,
+        staged: Vec<StagedFile>,
         repo: WeakEntity<Repository>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -58,10 +81,18 @@ impl CommitPlanReview {
             .map(|commit| {
                 let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6));
                 message.update(cx, |state, cx| state.set_value(commit.message, window, cx));
-                PlanRow {
-                    message,
-                    files: commit.files.into_iter().map(PathBuf::from).collect(),
-                }
+                let items = commit
+                    .files
+                    .into_iter()
+                    .map(|f| PlanItem::File(PathBuf::from(f)))
+                    .chain(
+                        commit
+                            .hunks
+                            .iter()
+                            .map(|id| PlanItem::Hunk(parse_hunk_id(id))),
+                    )
+                    .collect();
+                PlanRow { message, items }
             })
             .collect();
         Self { rows, staged, repo }
@@ -71,11 +102,68 @@ impl CommitPlanReview {
     pub fn groups(&self, cx: &gpui::App) -> Vec<CommitGroup> {
         self.rows
             .iter()
-            .map(|row| CommitGroup {
-                message: row.message.read(cx).value().trim().to_owned(),
-                paths: row.files.clone(),
+            .map(|row| {
+                let mut group = CommitGroup {
+                    message: row.message.read(cx).value().trim().to_owned(),
+                    ..CommitGroup::default()
+                };
+                for item in &row.items {
+                    match item {
+                        PlanItem::File(path) => group.paths.push(path.clone()),
+                        PlanItem::Hunk(hunk) => group.hunks.push(hunk.clone()),
+                    }
+                }
+                group
             })
             .collect()
+    }
+
+    /// Lo que lleva cada commit, en orden.
+    pub fn items(&self) -> Vec<Vec<PlanItem>> {
+        self.rows.iter().map(|row| row.items.clone()).collect()
+    }
+
+    /// Pasa el elemento `item` del commit `row` al commit anterior
+    /// (`delta` < 0) o al siguiente; si el commit se queda vacío, se quita.
+    pub fn move_item(&mut self, row: usize, item: usize, delta: isize, cx: &mut Context<Self>) {
+        let Some(target) = row.checked_add_signed(delta) else {
+            return;
+        };
+        if target >= self.rows.len() || item >= self.rows[row].items.len() {
+            return;
+        }
+        let moved = self.rows[row].items.remove(item);
+        self.rows[target].items.push(moved);
+        if self.rows[row].items.is_empty() {
+            self.rows.remove(row);
+        }
+        cx.notify();
+    }
+
+    /// Texto de un elemento: la ruta o la ruta con el bloque y su cabecera.
+    fn item_label(&self, item: &PlanItem) -> String {
+        match item {
+            PlanItem::File(path) => path.display().to_string(),
+            PlanItem::Hunk(hunk) => {
+                let file = self.staged.iter().find(|f| f.path == hunk.path);
+                let total = file.map_or(0, |f| f.hunks.len());
+                let header = file
+                    .and_then(|f| f.hunks.get(hunk.index))
+                    .and_then(|h| h.lines().next())
+                    .unwrap_or_default();
+                format!(
+                    "{} · {} {header}",
+                    hunk.path.display(),
+                    t_with(
+                        "ai.plan_hunk",
+                        &[
+                            ("n", &hunk.index.saturating_add(1).to_string()),
+                            ("total", &total.to_string())
+                        ]
+                    )
+                )
+            }
+        }
     }
 
     /// Por qué no se puede aplicar, si es el caso.
@@ -123,6 +211,47 @@ impl Render for CommitPlanReview {
                     .child(t("ai.plan_intro")),
             )
             .children(self.rows.iter().enumerate().map(|(ix, row)| {
+                let items: Vec<_> = row
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(item_ix, item)| {
+                        let id = ix * 1000 + item_ix;
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(self.item_label(item)),
+                            )
+                            .when(total > 1, |this| {
+                                this.child(
+                                    Button::new(("ai-plan-up", id))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(Icon::new(IconName::ArrowUp))
+                                        .hint(t("ai.plan_move_up"))
+                                        .disabled(ix == 0)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.move_item(ix, item_ix, -1, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("ai-plan-down", id))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(Icon::new(IconName::ArrowDown))
+                                        .hint(t("ai.plan_move_down"))
+                                        .disabled(ix + 1 >= total)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.move_item(ix, item_ix, 1, cx);
+                                        })),
+                                )
+                            })
+                    })
+                    .collect();
                 v_flex()
                     .gap_1()
                     .child(
@@ -141,7 +270,7 @@ impl Render for CommitPlanReview {
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
-                            .children(row.files.iter().map(|f| f.display().to_string())),
+                            .children(items),
                     )
             }))
             .when_some(problem, |this, problem| {
@@ -153,67 +282,6 @@ impl Render for CommitPlanReview {
                         .whitespace_normal()
                         .bg(theme.warning.opacity(0.15))
                         .child(problem),
-                )
-            })
-    }
-}
-
-/// Contenido del diálogo de revisión de una resolución.
-pub struct ResolutionReview {
-    editor: Entity<EditorState>,
-    repo: WeakEntity<Repository>,
-    path: PathBuf,
-}
-
-impl ResolutionReview {
-    pub fn text(&self, cx: &gpui::App) -> String {
-        self.editor.read(cx).value().to_string()
-    }
-
-    /// Guarda la resolución tal como está en el editor y marca el archivo
-    /// como resuelto. Se niega si aún quedan marcadores de conflicto.
-    pub fn apply(&self, cx: &mut gpui::App) -> bool {
-        let content = self.text(cx);
-        if freekraken_ai::prompts::has_conflict_markers(&content) {
-            return false;
-        }
-        let path = self.path.clone();
-        self.repo
-            .update(cx, |repo, cx| {
-                repo.run(Operation::WriteResolution { path, content }, cx);
-            })
-            .is_ok()
-    }
-}
-
-impl Render for ResolutionReview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let still = freekraken_ai::prompts::has_conflict_markers(&self.text(cx));
-        v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(theme.muted_foreground)
-                    .child(t("ai.resolution_intro")),
-            )
-            .child(
-                div()
-                    .h(px(380.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(Editor::new(&self.editor).h_full().bordered(false)),
-            )
-            .when(still, |this| {
-                this.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .bg(theme.warning.opacity(0.15))
-                        .child(t("ai.still_conflicted")),
                 )
             })
     }
@@ -243,29 +311,27 @@ impl Workspace {
         let Some(tab) = self.active_tab() else { return };
         let repo = tab.repo.clone();
         let git = repo.read(cx).git().clone();
-        let (action, staged, trailing_newline) = match action {
-            AiTestAction::StashMessage => (AiAction::StashMessage, Vec::new(), false),
+        let (action, staged, conflict_blocks) = match action {
+            AiTestAction::StashMessage => (AiAction::StashMessage, Vec::new(), 0),
             AiTestAction::ComposeCommits => (
                 AiAction::ComposeCommits,
-                git.staged_paths().unwrap_or_default(),
-                false,
+                git.staged_files().unwrap_or_default(),
+                0,
             ),
             AiTestAction::ResolveConflict(path) => {
                 let [ours, base, theirs] = crate::sequence::conflict_labels();
                 let original = git
                     .conflict_text(&path, [&ours, &base, &theirs])
                     .unwrap_or_default();
-                (
-                    AiAction::ResolveConflict(path),
-                    Vec::new(),
-                    original.ends_with('\n'),
-                )
+                let blocks = freekraken_git::ConflictDoc::parse(&original)
+                    .map_or(0, |doc| doc.conflicts().count());
+                (AiAction::ResolveConflict(path), Vec::new(), blocks)
             }
         };
         let answer = crate::ai::Answer {
             text: text.to_owned(),
             staged,
-            trailing_newline,
+            conflict_blocks,
         };
         self.deliver_ai(action, &repo, &answer, window, cx);
     }
@@ -274,12 +340,6 @@ impl Workspace {
     #[doc(hidden)]
     pub fn plan_review_for_tests(&self) -> Option<Entity<CommitPlanReview>> {
         self.ai_reviews.plan.clone()
-    }
-
-    /// Para tests: la última resolución propuesta mostrada.
-    #[doc(hidden)]
-    pub fn resolution_review_for_tests(&self) -> Option<Entity<ResolutionReview>> {
-        self.ai_reviews.resolution.clone()
     }
 
     /// Nombre del destino de los datos para los avisos.
@@ -389,7 +449,7 @@ impl Workspace {
         &mut self,
         repo: &Entity<Repository>,
         plan: Vec<ProposedCommit>,
-        staged: &[PathBuf],
+        staged: &[StagedFile],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -400,9 +460,9 @@ impl Workspace {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
-        let count = review.read(cx).rows.len();
         window.open_dialog(cx, move |dialog, _, cx| {
             let ok = review.read(cx).problem(cx).is_none();
+            let count = review.read(cx).rows.len();
             let apply = {
                 let review = review.clone();
                 Button::new("ai-plan-apply")
@@ -434,59 +494,49 @@ impl Workspace {
         });
     }
 
-    /// Muestra la resolución propuesta, editable, antes de guardarla.
-    pub(crate) fn review_resolution(
+    /// Lleva las propuestas a la herramienta de conflictos de la pestaña
+    /// de `repo`, abriendo `path` en ella si muestra otro archivo.
+    pub(crate) fn show_conflict_suggestions(
         &mut self,
         repo: &Entity<Repository>,
-        path: &std::path::Path,
-        resolved: String,
+        path: PathBuf,
+        suggestions: Vec<freekraken_ai::prompts::ConflictSuggestion>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let language = freekraken_editor_view::language_for(path);
-        let editor = cx.new(|cx| EditorState::new(window, cx).language(language));
-        editor.update(cx, |state, cx| state.set_value(resolved, window, cx));
-        let review = cx.new(|_| ResolutionReview {
-            editor,
-            repo: repo.downgrade(),
-            path: path.to_path_buf(),
-        });
-        self.ai_reviews.resolution = Some(review.clone());
-        if window.root::<gpui::base::Root>().flatten().is_none() {
+        let Some(tab) = self.tabs.iter().find(|tab| &tab.repo == repo) else {
             return;
-        }
-        let title = t_with(
-            "ai.resolution_title",
-            &[("path", &path.display().to_string())],
-        );
-        window.open_dialog(cx, move |dialog, _, _| {
-            let apply = {
-                let review = review.clone();
-                Button::new("ai-resolution-apply")
-                    .primary()
-                    .label(t("ai.resolution_apply"))
-                    .on_click(move |_, window, cx| {
-                        if review.update(cx, |review, cx| review.apply(cx)) {
-                            window.close_dialog(cx);
-                        }
-                    })
-            };
-            dialog
-                .title(title.clone())
-                .w(px(760.))
-                .child(review.clone())
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("ai-resolution-cancel")
-                                .label(t("wip.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(apply),
-                )
+        };
+        let view = tab.conflict.clone();
+        let blocks = suggestions.len();
+        let suggestions = suggestions
+            .into_iter()
+            .map(|s| BlockSuggestion {
+                text: s.resolution,
+                explanation: s.explanation,
+                confidence: match s.confidence {
+                    Confidence::High => SuggestionConfidence::High,
+                    Confidence::Medium => SuggestionConfidence::Medium,
+                    Confidence::Low => SuggestionConfidence::Low,
+                },
+            })
+            .collect();
+        let shown = view.update(cx, |view, cx| {
+            view.set_suggestions(path.clone(), suggestions, cx)
         });
+        tracing::info!(
+            target: freekraken_telemetry::ACTIVITY_TARGET,
+            "{}",
+            freekraken_i18n::t_count(
+                "ai.conflict_ready",
+                blocks,
+                &[("path", &path.display().to_string())]
+            )
+        );
+        let open_here = self.active_tab().is_some_and(|tab| &tab.repo == repo);
+        if !shown && open_here {
+            // Se muestran al terminar de abrir el archivo.
+            self.open_conflict(path, window, cx);
+        }
     }
 }

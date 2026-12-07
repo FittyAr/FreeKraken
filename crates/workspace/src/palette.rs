@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use freekraken_fuzzy::Fuzzy;
 use freekraken_git::Oid;
-use freekraken_i18n::t;
+use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::NodeId;
 use freekraken_ui::IconName;
 use gpui::component::command::{Command, CommandItem, CommandState};
@@ -54,6 +54,10 @@ enum Target {
     Commit(Oid),
     /// Historial de un archivo hasta este commit.
     FileHistory(Oid, PathBuf),
+    /// Cambiar a la rama local.
+    Checkout(String),
+    /// Cambiar de perfil (`None`: el predeterminado).
+    Profile(Option<String>),
 }
 
 struct Entry {
@@ -152,6 +156,8 @@ impl Workspace {
                 self.home.open = false;
                 self.open_file_history(start, path, window, cx);
             }
+            Target::Checkout(name) => self.checkout_branch(&name, cx),
+            Target::Profile(profile) => self.switch_profile(profile, cx),
             Target::Commit(oid) => {
                 self.home.open = false;
                 if let Some(tab) = self.active_tab() {
@@ -223,11 +229,16 @@ impl Workspace {
             }
             "palette.publish" => snapshot.is_some_and(|s| s.refs.remotes.is_empty()),
             "palette.create_pull" | "palette.create_issue" | "palette.fork" => hosting,
-            "palette.ai_commit" | "palette.ai_explain" => tab.is_some() && self.settings.ai.enabled,
+            "palette.ai_commit" | "palette.ai_explain" | "palette.ai_explain_branch" => {
+                tab.is_some() && self.settings.ai.enabled
+            }
             "palette.ai_compose" => {
                 self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.staged.is_empty())
             }
             "palette.ai_stash" => {
+                self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.is_clean())
+            }
+            "palette.ai_explain_working" => {
                 self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.is_clean())
             }
             "palette.ai_explain_range" => {
@@ -248,6 +259,7 @@ impl Workspace {
             | "palette.open_terminal"
             | "palette.reveal"
             | "palette.maintenance"
+            | "palette.gc"
             | "palette.close_tab"
             | "palette.filter_refs" => tab.is_some(),
             _ => true,
@@ -410,6 +422,11 @@ impl Workspace {
                     Box::new(crate::actions::RunMaintenance),
                 ),
                 action(
+                    "palette.gc",
+                    IconName::Package,
+                    Box::new(crate::actions::RunGc),
+                ),
+                action(
                     "palette.ai_commit",
                     IconName::Sparkles,
                     Box::new(crate::actions::GenerateCommitMessage),
@@ -423,6 +440,16 @@ impl Workspace {
                     "palette.ai_explain_range",
                     IconName::Sparkles,
                     Box::new(crate::actions::ExplainRange),
+                ),
+                action(
+                    "palette.ai_explain_working",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ExplainWorkingChanges),
+                ),
+                action(
+                    "palette.ai_explain_branch",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ExplainBranch),
                 ),
                 action(
                     "palette.ai_compose",
@@ -524,6 +551,7 @@ impl Workspace {
                 action("palette.zoom_reset", IconName::Rows2, Box::new(ZoomReset)),
             ]);
             entries.retain(|entry| entry.key.is_none_or(|key| self.palette_offers(key, cx)));
+            entries.extend(self.parameterized_entries(cx));
         }
         let titles = self.tab_titles(cx);
         for (ix, title) in titles.into_iter().enumerate() {
@@ -617,6 +645,42 @@ impl Workspace {
                 }
             })
             .collect()
+    }
+
+    /// Comandos con parámetro: «Checkout <rama>» por cada rama local que no
+    /// es la actual y «Cambiar a perfil <nombre>» por cada perfil que no está
+    /// en uso.
+    fn parameterized_entries(&self, cx: &gpui::App) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        if let Some(snapshot) = self
+            .active_tab()
+            .and_then(|t| t.repo.read(cx).snapshot().cloned())
+            && snapshot.in_progress.is_none()
+        {
+            for branch in snapshot.refs.branches.iter().filter(|b| !b.is_head) {
+                entries.push(Entry {
+                    key: None,
+                    label: t_with("palette.checkout_branch", &[("branch", &branch.name)]),
+                    detail: None,
+                    icon: IconName::GitBranch,
+                    target: Target::Checkout(branch.name.clone()),
+                });
+            }
+        }
+        if let Some(profiles) = &self.services.profiles {
+            let names = std::iter::once(None).chain(profiles.names().into_iter().map(Some));
+            for profile in names.filter(|name| *name != profiles.current) {
+                let label = profile.clone().unwrap_or_else(|| t("profiles.default"));
+                entries.push(Entry {
+                    key: None,
+                    label: t_with("palette.switch_to_profile", &[("profile", &label)]),
+                    detail: None,
+                    icon: IconName::User,
+                    target: Target::Profile(profile),
+                });
+            }
+        }
+        entries
     }
 
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

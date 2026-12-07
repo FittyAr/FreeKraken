@@ -14,8 +14,8 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, WeakEntity, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, WeakEntity, Window, div, px,
 };
 
 use crate::Workspace;
@@ -63,12 +63,59 @@ fn tutorial_steps() -> Vec<(&'static str, String, String)> {
     ]
 }
 
-/// Crea el repo de práctica en `path` con unos commits, una rama y un
-/// cambio sin guardar para probar el stage.
+/// Remoto `bare` del repo de práctica: una carpeta hermana, para practicar
+/// push y pull requests sin cuenta ni red.
+pub(crate) fn tutorial_remote_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(|| "tutorial".into(), |n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!("{name}-remoto.git"))
+}
+
+/// Da al repo de práctica un remoto `origin` local (`bare`) con `main`
+/// subida, si aún no tiene. Los repos de práctica de versiones anteriores
+/// no lo tenían.
+pub(crate) fn ensure_tutorial_remote(path: &Path, base: &GitCli) -> Result<(), String> {
+    let err = |e: &dyn std::fmt::Display| e.to_string();
+    let git = base.at(path.to_path_buf());
+    if git.run(&["remote", "get-url", "origin"], None).is_ok() {
+        return Ok(());
+    }
+    let remote = tutorial_remote_path(path);
+    if !remote.join("HEAD").exists() {
+        std::fs::create_dir_all(&remote).map_err(|e| err(&e))?;
+        base.at(remote.clone())
+            .run(&["init", "-q", "--bare", "--initial-branch=main"], None)
+            .map_err(|e| err(&e))?;
+    }
+    let url = remote.to_string_lossy().into_owned();
+    git.run(&["remote", "add", "origin", &url], None)
+        .map_err(|e| err(&e))?;
+    // Solo `main`: `practica` y las ramas propias se publican en el tutorial.
+    // El remoto es de la app: si quedó uno de un repo de práctica anterior,
+    // se sobrescribe.
+    git.run(
+        &[
+            "push",
+            "-q",
+            "-u",
+            "--force",
+            "--no-verify",
+            "origin",
+            "main",
+        ],
+        None,
+    )
+    .map_err(|e| err(&e))?;
+    Ok(())
+}
+
+/// Crea el repo de práctica en `path` con unos commits, una rama, un
+/// cambio sin guardar para probar el stage y un remoto local.
 pub(crate) fn create_tutorial_repo(path: &Path, base: &GitCli) -> Result<(), String> {
     let err = |e: &dyn std::fmt::Display| e.to_string();
     if path.join(".git").exists() {
-        return Ok(());
+        return ensure_tutorial_remote(path, base);
     }
     freekraken_git_cli::init(path, Some("main"), base).map_err(|e| err(&e))?;
     let git = base
@@ -100,6 +147,7 @@ pub(crate) fn create_tutorial_repo(path: &Path, base: &GitCli) -> Result<(), Str
     .map_err(|e| err(&e))?;
     git.run(&["switch", "-q", "main"], None)
         .map_err(|e| err(&e))?;
+    ensure_tutorial_remote(path, base)?;
     // Un cambio sin stagear para el primer commit propio.
     let notes = path.join("notas.txt");
     let mut text = std::fs::read_to_string(&notes).map_err(|e| err(&e))?;
@@ -311,6 +359,7 @@ impl Render for WelcomeForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let workspace = self.workspace.clone();
+        let form = cx.entity().downgrade();
         let step = |icon: IconName, key: &str| {
             h_flex()
                 .gap_2()
@@ -324,14 +373,20 @@ impl Render for WelcomeForm {
              key: &str,
              run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
                 let workspace = workspace.clone();
-                Button::new(id)
-                    .small()
-                    .icon(Icon::new(icon))
-                    .label(t(key))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let _ = workspace.update(cx, |ws, cx| run(ws, window, cx));
-                    })
+                let form = form.clone();
+                div().debug_selector(move || id.into()).child(
+                    Button::new(id)
+                        .small()
+                        .icon(Icon::new(icon))
+                        .label(t(key))
+                        .on_click(move |_, window, cx| {
+                            // Lo escrito en nombre y correo no se pierde por
+                            // ir a otra cosa desde la bienvenida.
+                            let _ = form.update(cx, |form, cx| form.save_identity(window, cx));
+                            window.close_dialog(cx);
+                            let _ = workspace.update(cx, |ws, cx| run(ws, window, cx));
+                        }),
+                )
             };
         v_flex()
             .gap_3()
@@ -363,8 +418,18 @@ impl Render for WelcomeForm {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.name)))
-                    .child(div().flex_1().child(Input::new(&self.email))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "welcome-name".into())
+                            .child(Input::new(&self.name)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "welcome-email".into())
+                            .child(Input::new(&self.email)),
+                    ),
             )
             .child(
                 h_flex()

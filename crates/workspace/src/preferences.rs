@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use freekraken_i18n::t;
+use freekraken_i18n::{t, t_with};
 use freekraken_launcher::AppKind;
 use freekraken_settings::{AiProvider, Settings, ThemeChoice};
 use freekraken_ui::ButtonHint as _;
@@ -278,6 +278,44 @@ impl Workspace {
                             (500.0, 100_000.0, 100.0),
                             |s| f64::from(s.general.initial_graph_commits),
                             |s, v| s.general.initial_graph_commits = to_u32(v),
+                        ),
+                    )),
+            );
+
+        let profile = SettingPage::new(t("prefs.profile.title"))
+            .icon(Icon::new(IconName::User))
+            .description(t_with(
+                "prefs.profile.description",
+                &[("profile", &self.profile_label())],
+            ))
+            .group(
+                SettingGroup::new()
+                    .item(described(
+                        "prefs.profile.avatar",
+                        f.text(|s| s.profile.avatar.clone(), |s, v| s.profile.avatar = v),
+                    ))
+                    .item(described(
+                        "prefs.profile.git_name",
+                        f.text(
+                            |s| s.profile.git_name.clone(),
+                            |s, v| s.profile.git_name = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.profile.git_email",
+                        f.text(
+                            |s| s.profile.git_email.clone(),
+                            |s, v| s.profile.git_email = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.profile.switch",
+                        f.button(
+                            "prefs-profiles",
+                            "prefs.profile.switch_button",
+                            |ws, window, cx| {
+                                ws.open_profile_picker(window, cx);
+                            },
                         ),
                     )),
             );
@@ -725,6 +763,13 @@ impl Workspace {
                             |s| f64::from(s.terminal.scrollback),
                             |s, v| s.terminal.scrollback = to_u32(v),
                         ),
+                    ))
+                    .item(described(
+                        "prefs.terminal.announce_output",
+                        f.switch(
+                            |s| s.terminal.announce_output,
+                            |s, v| s.terminal.announce_output = v,
+                        ),
                     )),
             );
 
@@ -887,7 +932,7 @@ impl Workspace {
             .child(
                 div().flex_1().min_h_0().child(
                     SettingsView::new("preferences")
-                        .pages([general, appearance, graph, git, tools, ai, privacy]),
+                        .pages([general, profile, appearance, graph, git, tools, ai, privacy]),
                 ),
             )
     }

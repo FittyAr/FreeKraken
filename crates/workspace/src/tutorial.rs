@@ -3,8 +3,15 @@
 //! Una tarjeta indica el paso actual y resalta la zona de la interfaz donde
 //! se hace. El paso no avanza con un botón: se deduce del estado real del
 //! repo (lo preparado, los commits de `main`, si la rama `practica` está
-//! fusionada y las ramas creadas), así que avanza en cuanto el usuario hace
-//! la acción, sea con el ratón, el teclado o la terminal.
+//! fusionada, las ramas creadas y lo que hay en el remoto), así que avanza
+//! en cuanto el usuario hace la acción, sea con el ratón, el teclado o la
+//! terminal.
+//!
+//! El repo de práctica tiene un remoto `origin` local (un repo `bare` en una
+//! carpeta hermana): los pasos de push y de pull request se hacen contra él,
+//! sin cuenta ni red. Como un remoto local no tiene pull requests, el último
+//! paso hace a mano lo que haría un pull request aprobado: fusionar la rama
+//! publicada en `main` y subir `main`.
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +37,7 @@ const INITIAL_MAIN_COMMITS: usize = 2;
 const INITIAL_BRANCHES: usize = 2;
 const NOTES: &str = "notas.txt";
 const PRACTICE_BRANCH: &str = "practica";
+const REMOTE_MAIN: &str = "refs/remotes/origin/main";
 
 /// Paso del tutorial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +48,14 @@ pub enum TutorialStep {
     Commit,
     /// Fusionar la rama `practica` en `main`.
     Merge,
+    /// Subir `main` (con el commit y la fusión) al remoto.
+    Push,
     /// Crear una rama propia.
     Branch,
+    /// Hacer un commit en la rama propia y publicarla en el remoto.
+    Publish,
+    /// Integrar la rama publicada en `main` del remoto, como un pull request.
+    PullRequest,
     Done,
 }
 
@@ -56,26 +70,38 @@ pub enum TutorialTarget {
     Branches,
     /// Botón de rama nueva de la barra de herramientas.
     NewBranch,
+    /// Botón de push de la barra de herramientas.
+    Push,
 }
 
 impl TutorialStep {
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 7;
 
-    /// Número del paso (1…4; el final cuenta como el último).
+    /// Todos los pasos, en orden.
+    pub const ALL: [Self; 7] = [
+        Self::Stage,
+        Self::Commit,
+        Self::Merge,
+        Self::Push,
+        Self::Branch,
+        Self::Publish,
+        Self::PullRequest,
+    ];
+
+    /// Número del paso (1…7; el final cuenta como el último).
     pub fn number(self) -> usize {
-        match self {
-            Self::Stage => 1,
-            Self::Commit => 2,
-            Self::Merge => 3,
-            Self::Branch | Self::Done => 4,
-        }
+        Self::ALL
+            .iter()
+            .position(|step| *step == self)
+            .map_or(Self::COUNT, |ix| ix + 1)
     }
 
     pub fn target(self) -> Option<TutorialTarget> {
         match self {
             Self::Stage => Some(TutorialTarget::Changes),
             Self::Commit => Some(TutorialTarget::CommitBox),
-            Self::Merge => Some(TutorialTarget::Branches),
+            Self::Merge | Self::PullRequest => Some(TutorialTarget::Branches),
+            Self::Push | Self::Publish => Some(TutorialTarget::Push),
             Self::Branch => Some(TutorialTarget::NewBranch),
             Self::Done => None,
         }
@@ -86,7 +112,10 @@ impl TutorialStep {
             Self::Stage => "stage",
             Self::Commit => "commit",
             Self::Merge => "merge",
+            Self::Push => "push",
             Self::Branch => "branch",
+            Self::Publish => "publish",
+            Self::PullRequest => "pr",
             Self::Done => "done",
         }
     }
@@ -102,6 +131,10 @@ impl TutorialStep {
 
 /// Lo que se mira del repo de práctica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cada campo es una comprobación independiente del repo"
+)]
 pub struct TutorialProbe {
     /// `notas.txt` tiene cambios preparados.
     pub notes_staged: bool,
@@ -111,6 +144,12 @@ pub struct TutorialProbe {
     pub practice_merged: bool,
     /// Ramas locales.
     pub branches: usize,
+    /// `main` del remoto ya tiene la rama `practica` fusionada.
+    pub main_pushed: bool,
+    /// El remoto tiene una rama propia con al menos un commit nuevo.
+    pub branch_published: bool,
+    /// Esa rama ya está fusionada en `main` del remoto.
+    pub branch_integrated: bool,
 }
 
 impl TutorialProbe {
@@ -136,11 +175,53 @@ impl TutorialProbe {
             .lines()
             .filter(|l| !l.is_empty())
             .count();
+        let is_ancestor = |a: &str, b: &str| {
+            git.run(&["merge-base", "--is-ancestor", a, b], None)
+                .is_ok()
+        };
+        let main_pushed = is_ancestor(PRACTICE_BRANCH, REMOTE_MAIN);
+        let (mut branch_published, mut branch_integrated) = (false, false);
+        if main_pushed {
+            // Base de las ramas propias: el primer commit de `main` del
+            // remoto (por la línea de primeros padres) que ya contiene
+            // `practica`, es decir, la fusión del paso 3. Un commit de una
+            // rama propia que no está en esa base es del usuario.
+            let after = text(&[
+                "rev-list",
+                "--first-parent",
+                "--ancestry-path",
+                &format!("{PRACTICE_BRANCH}..{REMOTE_MAIN}"),
+            ])?;
+            let base = after
+                .lines()
+                .rfind(|l| !l.is_empty())
+                .unwrap_or(PRACTICE_BRANCH)
+                .to_owned();
+            let remote_branches =
+                text(&["for-each-ref", "--format=%(refname)", "refs/remotes/origin"])?;
+            for name in remote_branches.lines().filter(|l| !l.is_empty()) {
+                let short = name.trim_start_matches("refs/remotes/origin/");
+                if matches!(short, "main" | "HEAD" | PRACTICE_BRANCH) {
+                    continue;
+                }
+                let own = text(&["rev-list", "--count", &format!("{base}..{name}")])?
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or_default();
+                if own > 0 {
+                    branch_published = true;
+                    branch_integrated |= is_ancestor(name, REMOTE_MAIN);
+                }
+            }
+        }
         Ok(Self {
             notes_staged: staged.split('\0').any(|p| p == NOTES),
             main_commits,
             practice_merged,
             branches,
+            main_pushed,
+            branch_published,
+            branch_integrated,
         })
     }
 
@@ -153,8 +234,14 @@ impl TutorialProbe {
             TutorialStep::Commit
         } else if !self.practice_merged {
             TutorialStep::Merge
-        } else if self.branches <= INITIAL_BRANCHES {
+        } else if !self.main_pushed {
+            TutorialStep::Push
+        } else if self.branches <= INITIAL_BRANCHES && !self.branch_published {
             TutorialStep::Branch
+        } else if !self.branch_published {
+            TutorialStep::Publish
+        } else if !self.branch_integrated {
+            TutorialStep::PullRequest
         } else {
             TutorialStep::Done
         }
@@ -419,24 +506,77 @@ mod tests {
         assert_eq!(step(), TutorialStep::Merge);
         git.run(&["merge", "-q", "--no-edit", PRACTICE_BRANCH], None)
             .unwrap();
+        assert_eq!(step(), TutorialStep::Push);
+        // El remoto local existe y solo tiene `main` (sin la fusión).
+        assert!(
+            crate::onboarding::tutorial_remote_path(&path)
+                .join("HEAD")
+                .exists()
+        );
+        git.run(&["push", "-q", "origin", "main"], None).unwrap();
         assert_eq!(step(), TutorialStep::Branch);
-        git.run(&["branch", "mi-rama"], None).unwrap();
+        git.run(&["switch", "-q", "-c", "mi-rama"], None).unwrap();
+        assert_eq!(step(), TutorialStep::Publish);
+        // Publicar la rama sin commits propios no basta.
+        git.run(&["push", "-q", "-u", "origin", "mi-rama"], None)
+            .unwrap();
+        assert_eq!(step(), TutorialStep::Publish);
+        std::fs::write(path.join("propio.txt"), "mío\n").unwrap();
+        git.run(&["add", "propio.txt"], None).unwrap();
+        git.run(&["commit", "-q", "-m", "Cambio propio"], None)
+            .unwrap();
+        assert_eq!(step(), TutorialStep::Publish);
+        git.run(&["push", "-q", "origin", "mi-rama"], None).unwrap();
+        assert_eq!(step(), TutorialStep::PullRequest);
+        // Lo que haría un pull request aprobado: fusionar en `main` y subir.
+        git.run(&["switch", "-q", "main"], None).unwrap();
+        git.run(&["merge", "-q", "--no-ff", "--no-edit", "mi-rama"], None)
+            .unwrap();
+        assert_eq!(step(), TutorialStep::PullRequest);
+        git.run(&["push", "-q", "origin", "main"], None).unwrap();
         assert_eq!(step(), TutorialStep::Done);
+    }
+
+    /// Un repo de práctica de una versión anterior (sin remoto) recibe uno
+    /// al abrir el tutorial, sin perder lo hecho.
+    #[test]
+    fn old_practice_repos_get_a_local_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tutorial");
+        let base = GitCli::new(dir.path())
+            .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .with_env("GIT_CONFIG_NOSYSTEM", "1")
+            .with_env("GIT_AUTHOR_NAME", "Ana")
+            .with_env("GIT_AUTHOR_EMAIL", "ana@example.invalid")
+            .with_env("GIT_COMMITTER_NAME", "Ana")
+            .with_env("GIT_COMMITTER_EMAIL", "ana@example.invalid");
+        crate::onboarding::create_tutorial_repo(&path, &base).unwrap();
+        let git = base.at(path.clone());
+        git.run(&["remote", "remove", "origin"], None).unwrap();
+        std::fs::remove_dir_all(crate::onboarding::tutorial_remote_path(&path)).unwrap();
+        git.run(&["add", NOTES], None).unwrap();
+
+        crate::onboarding::create_tutorial_repo(&path, &base).unwrap();
+        let url = git.run(&["remote", "get-url", "origin"], None).unwrap();
+        assert!(url.stdout.trim().ends_with("tutorial-remoto.git"));
+        assert_eq!(
+            TutorialProbe::read(&git).unwrap().step(),
+            TutorialStep::Commit
+        );
+        // Abrirlo otra vez no cambia nada.
+        crate::onboarding::create_tutorial_repo(&path, &base).unwrap();
     }
 
     #[test]
     fn every_step_has_texts_and_a_place_to_look_at() {
-        for step in [
-            TutorialStep::Stage,
-            TutorialStep::Commit,
-            TutorialStep::Merge,
-            TutorialStep::Branch,
-        ] {
+        for step in TutorialStep::ALL {
             assert!(!step.title().starts_with("guide."), "{step:?}");
             assert!(!step.body().starts_with("guide."), "{step:?}");
             assert!(step.target().is_some());
         }
         assert_eq!(TutorialStep::Done.target(), None);
         assert_eq!(TutorialStep::Done.number(), TutorialStep::COUNT);
+        assert_eq!(TutorialStep::PullRequest.number(), TutorialStep::COUNT);
+        assert_eq!(TutorialStep::Stage.number(), 1);
     }
 }

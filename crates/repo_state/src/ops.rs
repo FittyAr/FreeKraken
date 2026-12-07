@@ -187,6 +187,8 @@ pub enum Operation {
     Maintenance,
     /// `git commit-graph write --reachable` (acelera el grafo).
     WriteCommitGraph,
+    /// `git gc`.
+    Gc,
     AddRemote {
         name: String,
         url: String,
@@ -352,6 +354,7 @@ impl Operation {
             Operation::LfsPull => t("ops.lfs_pull"),
             Operation::Maintenance => t("ops.maintenance"),
             Operation::WriteCommitGraph => t("ops.write_commit_graph"),
+            Operation::Gc => t("ops.gc"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
             Operation::UseFork { .. } => t("ops.use_fork"),
             Operation::PruneGoneBranches => t("ops.prune_gone"),
@@ -428,6 +431,7 @@ impl Operation {
             Operation::LfsPull => "lfs_pull",
             Operation::Maintenance => "maintenance",
             Operation::WriteCommitGraph => "write_commit_graph",
+            Operation::Gc => "gc",
             Operation::AddRemote { .. } => "add_remote",
             Operation::UseFork { .. } => "use_fork",
             Operation::PruneGoneBranches => "prune_gone",
@@ -618,6 +622,7 @@ impl Operation {
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
             Operation::Maintenance => git.maintenance(cancel, on_progress),
             Operation::WriteCommitGraph => git.write_commit_graph(cancel, on_progress),
+            Operation::Gc => git.gc(cancel, on_progress),
             Operation::AddRemote { name, url } => git.remote_add(name, url),
             Operation::UseFork { url } => git.use_fork(url),
             Operation::PruneGoneBranches => git.prune_gone_branches(),

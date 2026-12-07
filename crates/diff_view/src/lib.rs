@@ -17,7 +17,10 @@ mod preview;
 mod search;
 
 pub use binary::LfsInfo;
-pub use conflict::{ConflictChoice, ConflictEvent, ConflictView};
+pub use conflict::{
+    BlockSuggestion, ConflictChoice, ConflictEvent, ConflictView, SuggestionConfidence,
+    SuggestionState,
+};
 
 use std::path::PathBuf;
 use std::rc::Rc;

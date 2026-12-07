@@ -2723,6 +2723,7 @@ dependencies = [
  "imara-diff",
  "jiff",
  "pretty_assertions",
+ "semver",
  "tempfile",
  "thiserror 2.0.21",
 ]
