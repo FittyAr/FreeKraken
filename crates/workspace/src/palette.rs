@@ -262,6 +262,8 @@ impl Workspace {
             | "palette.reveal"
             | "palette.maintenance"
             | "palette.gc"
+            | "palette.agents"
+            | "palette.new_task"
             | "palette.close_tab"
             | "palette.filter_refs" => tab.is_some(),
             _ => true,
@@ -362,6 +364,16 @@ impl Workspace {
                     "palette.launchpad",
                     IconName::Inbox,
                     Box::new(crate::actions::ToggleLaunchpad),
+                ),
+                action(
+                    "palette.agents",
+                    IconName::Bot,
+                    Box::new(crate::actions::ToggleAgents),
+                ),
+                action(
+                    "palette.new_task",
+                    IconName::Plus,
+                    Box::new(crate::actions::NewAgentTask),
                 ),
                 action(
                     "palette.accounts",

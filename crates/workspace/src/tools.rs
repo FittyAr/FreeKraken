@@ -28,6 +28,8 @@ pub struct TerminalSlot {
     pub view: Entity<TerminalView>,
     /// Número para nombrarla mientras el shell no ponga un título.
     pub number: usize,
+    /// Nombre del agente de código que corre en ella, si lo hay.
+    pub agent: Option<String>,
     _subscription: gpui::Subscription,
 }
 
@@ -222,14 +224,30 @@ impl Workspace {
 
     /// Abre otra terminal en la carpeta del repo activo y la muestra.
     pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.active else { return };
+        if let Some(ix) = self.active {
+            self.spawn_terminal(ix, None, window, cx);
+        }
+    }
+
+    /// Abre una terminal en la pestaña `ix` y la muestra. Con `agent`
+    /// (nombre y programa con sus argumentos), lanza ese programa en lugar
+    /// del shell.
+    pub(crate) fn spawn_terminal(
+        &mut self,
+        ix: usize,
+        agent: Option<(String, Vec<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.get(ix) else { return };
+        let (agent, command) = agent.unzip();
         let options = TerminalOptions {
             cwd: tab.repo.read(cx).path().to_path_buf(),
             shell: self.settings.terminal.shell.clone(),
             font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
             announce_output: self.settings.terminal.announce_output,
+            command,
         };
         let spawn = self.services.spawn_shells;
         let view = cx.new(|cx| {
@@ -253,6 +271,7 @@ impl Workspace {
         tab.terminals.push(TerminalSlot {
             view,
             number,
+            agent,
             _subscription: subscription,
         });
         tab.active_terminal = tab.terminals.len() - 1;
@@ -306,7 +325,9 @@ impl Workspace {
                     .iter()
                     .map(|slot| {
                         let view = slot.view.read(cx);
-                        let title = if view.title().trim().is_empty() {
+                        let title = if let Some(agent) = &slot.agent {
+                            agent.clone()
+                        } else if view.title().trim().is_empty() {
                             t_with("terminal.tab", &[("n", &slot.number.to_string())])
                         } else {
                             view.title().trim().to_owned()
@@ -446,7 +467,8 @@ impl Workspace {
 
     #[allow(clippy::unused_self, reason = "firma de los manejadores de eventos")]
     pub(crate) fn on_terminal_event(&mut self, event: &TerminalEvent, cx: &mut Context<Self>) {
-        // El título y el fin del shell se ven en las pestañas del panel.
+        // El título y el fin del shell se ven en las pestañas del panel (y
+        // el fin de un agente, en su tarjeta).
         if matches!(
             event,
             TerminalEvent::Exited | TerminalEvent::TitleChanged(_)

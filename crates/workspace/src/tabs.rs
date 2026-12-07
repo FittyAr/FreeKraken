@@ -462,6 +462,7 @@ impl Workspace {
                 self.sync_conflict_view(repo, window, cx);
                 self.reload_workdir_diff(repo, window, cx);
                 self.plugins_on_snapshot(repo, cx);
+                self.agents_on_snapshot(repo, cx);
             }
             // La comparación con el árbol de trabajo se recalculó.
             RepoEvent::DetailChanged => self.reload_workdir_diff(repo, window, cx),
@@ -751,6 +752,7 @@ impl Workspace {
         self.active = Some(ix);
         self.home.open = false;
         self.hosting.launchpad.open = false;
+        self.agents.open = false;
         let repo = self.tabs[ix].repo.clone();
         self.sync_hosting(&repo, false, cx);
         if self.terminal_open {

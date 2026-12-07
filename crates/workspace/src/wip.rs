@@ -588,6 +588,7 @@ impl Workspace {
             .and_then(|t| t.db_id);
         self.after_hosting_operation(repo, outcome.kind, outcome.result.is_ok(), window, cx);
         self.plugins_on_operation(repo, &outcome, cx);
+        self.after_task_operation(&outcome, window, cx);
         if outcome.op.as_ref().is_some_and(Operation::is_network) {
             let auth_failed = outcome
                 .result

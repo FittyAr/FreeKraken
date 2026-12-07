@@ -11,7 +11,7 @@ use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
     CmdOutput, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli,
     GitflowConfig, LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseStep, RefState,
-    ResetMode, Sequence,
+    ResetMode, Sequence, TaskMerge,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -248,6 +248,40 @@ pub enum Operation {
         name: String,
         message: String,
     },
+    /// Worktree nuevo para una tarea: la rama `branch` desde `base` en `path`.
+    CreateTask {
+        path: PathBuf,
+        branch: String,
+        base: String,
+        task: String,
+    },
+    /// Lleva la rama de una tarea a su base.
+    MergeTask {
+        branch: String,
+        base: String,
+        mode: TaskMerge,
+        message: String,
+    },
+    /// Quita el worktree de una tarea y su rama; deshacer los recupera, con
+    /// los cambios que no se habían commiteado.
+    DiscardTask {
+        path: PathBuf,
+        branch: String,
+        base: Option<String>,
+        task: Option<String>,
+    },
+}
+
+/// Worktree de una tarea que deshacer y rehacer quitan o vuelven a crear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskWorktree {
+    pub path: PathBuf,
+    pub branch: String,
+    pub base: Option<String>,
+    pub task: Option<String>,
+    /// La operación lo creó (deshacer lo quita); si no, lo quitó (deshacer
+    /// lo vuelve a crear).
+    pub created: bool,
 }
 
 impl Operation {
@@ -377,6 +411,18 @@ impl Operation {
                 count_label("ops.stash_apply_paths", paths.len())
             }
             Operation::AnnotateTag { name, .. } => one("ops.annotate_tag", name),
+            Operation::CreateTask { task, .. } => one("ops.create_task", task),
+            Operation::MergeTask {
+                branch, base, mode, ..
+            } => {
+                let key = match mode {
+                    TaskMerge::Merge => "ops.merge_task",
+                    TaskMerge::Squash => "ops.squash_task",
+                    TaskMerge::Rebase => "ops.rebase_task",
+                };
+                t_with(key, &[("name", branch), ("base", base)])
+            }
+            Operation::DiscardTask { branch, .. } => one("ops.discard_task", branch),
         }
     }
 
@@ -448,6 +494,9 @@ impl Operation {
             Operation::StashStaged { .. } => "stash_staged",
             Operation::StashApplyPaths { .. } => "stash_apply_paths",
             Operation::AnnotateTag { .. } => "annotate_tag",
+            Operation::CreateTask { .. } => "create_task",
+            Operation::MergeTask { .. } => "merge_task",
+            Operation::DiscardTask { .. } => "discard_task",
         }
     }
 
@@ -480,7 +529,41 @@ impl Operation {
                 | Operation::GitflowFinish { .. }
                 | Operation::FastForwardTracking { .. }
                 | Operation::AnnotateTag { .. }
+                | Operation::CreateTask { .. }
+                | Operation::MergeTask { .. }
+                | Operation::DiscardTask { .. }
         )
+    }
+
+    /// Worktree de tarea que crea o quita, para deshacerlo.
+    pub fn task_worktree(&self) -> Option<TaskWorktree> {
+        match self {
+            Operation::CreateTask {
+                path,
+                branch,
+                base,
+                task,
+            } => Some(TaskWorktree {
+                path: path.clone(),
+                branch: branch.clone(),
+                base: Some(base.clone()),
+                task: Some(task.clone()),
+                created: true,
+            }),
+            Operation::DiscardTask {
+                path,
+                branch,
+                base,
+                task,
+            } => Some(TaskWorktree {
+                path: path.clone(),
+                branch: branch.clone(),
+                base: base.clone(),
+                task: task.clone(),
+                created: false,
+            }),
+            _ => None,
+        }
     }
 
     /// Usa la red (muestra progreso y se puede cancelar).
@@ -665,6 +748,19 @@ impl Operation {
                 done(git.stash_apply_paths(*index, paths))
             }
             Operation::AnnotateTag { name, message } => git.annotate_tag(name, message),
+            Operation::CreateTask {
+                path,
+                branch,
+                base,
+                task,
+            } => git.task_create(path, branch, base, task),
+            Operation::MergeTask {
+                branch,
+                base,
+                mode,
+                message,
+            } => git.task_merge(branch, base, *mode, message),
+            Operation::DiscardTask { path, branch, .. } => git.task_discard(path, branch),
         }
     }
 }
@@ -707,6 +803,8 @@ pub struct JournalEntry {
     /// Mensaje del commit que creó la operación, para devolverlo a la caja
     /// de commit si se deshace.
     pub message: Option<String>,
+    /// Worktree de tarea que la operación creó o quitó.
+    pub worktree: Option<TaskWorktree>,
 }
 
 /// Resultado de la última operación terminada.
@@ -743,6 +841,8 @@ pub(crate) enum Job {
         label: String,
         from: RefState,
         to: RefState,
+        /// Worktree de tarea y si debe existir al terminar.
+        worktree: Option<(TaskWorktree, bool)>,
     },
 }
 
@@ -780,9 +880,29 @@ pub(crate) fn run_job(
             };
             (result, snapshots)
         }
-        Job::Restore { from, to, .. } => (
-            git.restore_refs(from, to).map(|()| CmdOutput::default()),
-            None,
-        ),
+        Job::Restore {
+            from, to, worktree, ..
+        } => (restore(git, from, to, worktree.as_ref()), None),
+    }
+}
+
+/// Devuelve las refs y, si hace falta, quita o recrea el worktree de una
+/// tarea: se quita antes de borrar su rama y se recrea después de recuperarla.
+fn restore(
+    git: &GitCli,
+    from: &RefState,
+    to: &RefState,
+    worktree: Option<&(TaskWorktree, bool)>,
+) -> Result<CmdOutput> {
+    match worktree {
+        None => git.restore_refs(from, to).map(|()| CmdOutput::default()),
+        Some((wt, true)) => {
+            git.restore_refs(from, to)?;
+            git.task_restore(&wt.path, &wt.branch, wt.base.as_deref(), wt.task.as_deref())
+        }
+        Some((wt, false)) => {
+            git.task_park(&wt.path, &wt.branch)?;
+            git.restore_refs(from, to).map(|()| CmdOutput::default())
+        }
     }
 }

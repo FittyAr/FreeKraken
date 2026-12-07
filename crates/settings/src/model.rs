@@ -400,6 +400,21 @@ pub struct Tools {
     /// Terminal externa: id detectado (`kitty`, `wt`…) o línea de comando.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// Agentes de código que se pueden lanzar en la terminal de un worktree.
+    /// El primero es el de por defecto.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentTool>,
+}
+
+/// Agente de código: cualquier programa de línea de comandos.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTool {
+    /// Nombre que se ve en los menús.
+    pub name: String,
+    /// Línea de comando. `{task}` se cambia por la tarea y `{path}` por la
+    /// carpeta del worktree, cada uno como un único argumento.
+    pub command: String,
 }
 
 /// Terminal integrada.

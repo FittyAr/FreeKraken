@@ -2892,6 +2892,7 @@ dependencies = [
  "gpui-kit",
  "notify-debouncer-full",
  "pretty_assertions",
+ "tempfile",
  "tracing",
 ]
 

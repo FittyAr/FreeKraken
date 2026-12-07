@@ -16,6 +16,7 @@ mod ops;
 mod progress;
 mod rejection;
 mod runner;
+mod tasks;
 
 pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
@@ -33,6 +34,7 @@ pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, aut
 pub use progress::{Progress, ProgressParser};
 pub use rejection::{BlockedSecret, PushProtection, push_denied, push_protection};
 pub use runner::{CmdOutput, GitCli};
+pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};
 
 #[cfg(test)]
 mod tests;

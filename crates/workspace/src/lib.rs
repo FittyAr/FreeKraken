@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 
 mod about;
 pub mod actions;
+mod agents;
 mod ai;
 mod ai_review;
 mod autocomplete;
@@ -52,6 +53,7 @@ mod view;
 mod wip;
 
 pub use actions::{CONTEXT, init};
+pub use agents::{AgentStatus, NewTask};
 #[doc(hidden)]
 pub use ai_review::{AiTestAction, CommitPlanReview, PlanItem};
 pub use branch_picker::BranchPurpose;

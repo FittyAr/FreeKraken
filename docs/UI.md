@@ -230,6 +230,14 @@ Diez colores propios, elegidos para el contraste sobre fondo oscuro y claro. El 
 - **Cabecera:** selector de workspace o repos y pestañas `PRs · Issues · WIPs · Todo · Pospuestos · +vista`.
 - **Tabla:** actualizado · estado (CI y review) · título · autor y colaboradores · repo y rama · acciones (abrir, checkout, checkout en worktree, ver en el proveedor, fijar, posponer).
 
+## 12 bis. Worktrees y agentes de código (AGENT-01 a AGENT-03)
+
+- **Apertura:** botón «Agentes» de la barra de herramientas, Ctrl+Alt+A o la paleta. Ocupa el área central, como el Launchpad.
+- **Tarjeta por worktree** del repo activo: tarea (o carpeta), rama → base, carpeta, cambios sin commitear, último commit con su fecha relativa, ↑ por delante y ↓ por detrás de la base, e insignia «Agente en marcha» (borde verde) o «Agente terminado». Se relee con el vigilante de archivos de cada worktree y con la foto nueva del repo.
+- **Acciones:** Abrir (pestaña), un botón por agente configurado (abre la pestaña y lanza el agente en una terminal suya, que lleva su nombre), Revisar (abre el worktree y compara la base común con su árbol de trabajo en la vista de comparación), Fusionar (diálogo con Fusionar, Squash y Rebase) y Descartar (confirmación; quita el worktree y la rama, guarda los cambios sin commitear y Ctrl+Z lo recupera todo).
+- **Nueva tarea** (Ctrl+Alt+N): tarea, rama (por defecto `task/<tarea>`), rama base (la actual), carpeta (por defecto `<repo>-<tarea>` junto al repo) y botones «Crear y abrir» o «Crear con <agente>».
+- **Agentes:** Preferencias → Herramientas → Agentes de código; cada uno con nombre y línea de comando con `{task}` y `{path}`. No hay ninguno por defecto: la app no depende de ningún proveedor.
+
 ## 13. Activity Log (LOG-01)
 
 - Panel desde la barra de estado con pestañas «Aplicación» y «Repositorio».
@@ -264,6 +272,7 @@ En macOS, Ctrl se sustituye por ⌘ y Alt por ⌥. Todos los atajos se pueden re
 | | Ctrl+Shift+H | Historial o blame de un archivo |
 | | Ctrl+Shift+A · Alt+O · Alt+T · Ctrl+` | Abrir en el editor · en el gestor de archivos · en una terminal externa · mostrar u ocultar la terminal integrada |
 | | Ctrl+D | Herramienta de diff o merge externa |
+| | Ctrl+Alt+A · Ctrl+Alt+N | Worktrees y agentes de código · nueva tarea en un worktree |
 | Grafo | J/↓ · K/↑ | Commit siguiente o anterior |
 | | Shift+J · Shift+K | Siguiente o anterior en la misma rama |
 | | H/← · L/→ | Panel anterior o siguiente |
