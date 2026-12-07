@@ -121,6 +121,8 @@ FreeKraken/
 │   ├── git/            trait GitBackend, tipos de dominio, errores tipados (sin GPUI)
 │   ├── git_gix/        implementación de lectura con gix
 │   ├── git_cli/        ejecutor de git: parsers, progreso, askpass, hooks, interactive rebase
+│   ├── jj_cli/         backend Jujutsu por el binario jj: trait JjBackend, plantillas propias y parseo (sin GPUI)
+│   ├── jj_view/        vista jj: grafo de changes, operation log, detalle y mutaciones
 │   ├── askpass/        bin pequeño: credential helper + SSH_ASKPASS que habla con la app por socket
 │   ├── hosting/        trait HostingProvider + github/gitlab/bitbucket/azure/forgejo, parseo de URLs remotas, OAuth
 │   ├── credentials/    wrapper del llavero
@@ -140,7 +142,7 @@ FreeKraken/
 
 **Reglas de dependencias**, verificadas en CI con `cargo deny` y un test de grafo de crates:
 
-- `git`, `git_gix`, `git_cli`, `graph` (layout), `db`, `settings`, `hosting`, `credentials`, `telemetry` y `ai` **no dependen de GPUI**.
+- `git`, `git_gix`, `git_cli`, `jj_cli`, `graph` (layout), `db`, `settings`, `hosting`, `credentials`, `telemetry` y `ai` **no dependen de GPUI**.
 - Solo `app`, `workspace`, `ui`, `*_view` y `repo_state` tocan GPUI. Cuando salga el GPUI standalone oficial, la migración queda acotada a esos crates.
 
 ### 4.2 Estrategia Git híbrida
@@ -201,6 +203,18 @@ Deshacer restaura refs e índice con `update-ref` y `read-tree`, y reaplica el s
 ### 4.6 Errores
 
 `GitError` tipado (`AuthRequired`, `Conflict`, `NonFastForward`, `HookFailed`, `LockFileExists`, `ProtectedBranch`, `NotARepo`, `SafeDirectory`, `LfsMissing`, `PushRejectedSecret`, …), con el stderr original. `workspace` mapea cada variante a un diálogo o notificación con acciones: «Autenticar», «Hacer pull y reintentar», «Resolver conflictos», «Eliminar index.lock», «Marcar como safe.directory», «Ver salida del hook».
+
+### 4.7 Backend Jujutsu
+
+jj es un backend alternativo que no toca el camino Git: no hay un trait común con `GitBackend`, sino un `trait JjBackend` propio (en `jj_cli`) y una vista aparte (`jj_view`) que la pestaña alterna con la vista Git del mismo repo.
+
+- **Solo repos colocados** (`.jj` junto a `.git`, con la raíz de jj igual al árbol de trabajo de Git). Se detectan al abrir el repo mirando el disco, sin ejecutar `jj`, y se ofrece la vista.
+- **Todo por el binario `jj`**, lecturas incluidas: jj-lib es Apache-2.0, pero su formato interno cambia entre versiones y el binario ya resuelve snapshots del working copy, operaciones concurrentes y exportación a Git. Versión mínima 0.36; `$FREEKRAKEN_JJ` permite elegir otro binario.
+- **Lectura con plantillas propias** (`jj log -T`, `jj operation log -T`, `jj bookmark list -T`) que emiten un objeto JSON por línea con `escape_json()`, así el parseo no depende del formato visible ni del idioma; los campos desconocidos se ignoran.
+- **Cada invocación** lleva `--no-pager --color=never` y fija `ui.editor`, `ui.diff-editor` y `ui.merge-editor` a un comando inexistente, para que nada interactivo quede esperando; el push añade `git.confirm-before-push=never` (la app confirma antes). Se hereda el entorno de `git` de la app y `GIT_TERMINAL_PROMPT=0`.
+- **Diffs** con el lector `gix` del repo: los commits de jj son commits de Git en el repo colocado, así que la vista de diff se reutiliza tal cual (contra el primer padre).
+- **Deshacer:** con la vista jj a la vista, Deshacer y Rehacer de la app llaman a `jj undo` y `jj redo`, y el operation log permite restaurar o revertir cualquier operación. El diario de §4.5 no interviene. Tras cada operación de jj se recarga el `Repository`, porque jj exporta sus cambios a las refs de Git.
+- **Una operación a la vez** por vista; mientras corre, los botones de mutación se desactivan.
 
 ---
 
@@ -443,6 +457,10 @@ La 1.0 sale cuando las Fases 1 a 6 estén terminadas y sus criterios de aceptaci
 - **Jujutsu (jj) como backend alternativo:** detectar repos colocados (`.jj` junto a `.git`) y operar con el binario `jj` para las mutaciones (igual que con `git`), mostrando changes, el working copy commit, bookmarks y el operation log. Lectura del grafo por `jj log` con plantilla propia. Detrás de un trait para no tocar el backend Git.
 - **Plugins** con el mismo modelo de distribución que Pairee (ver la propuesta abajo).
 - **Aceptación:** cada punto con tests; un plugin de ejemplo publicado en el registro y verificado al instalarlo; un repo jj colocado se abre, se commitea y se deshace desde la app.
+
+**Hecho (Jujutsu, 2026-12-07):** crates `jj_cli` y `jj_view` (diseño en §4.7). Al abrir un repo colocado se ofrece la vista jj, que reemplaza el centro de la pestaña y se alterna con la vista Git desde la barra o la paleta. Muestra el grafo de changes (change id, descripción, autor, bookmarks locales y remotos, tags, conflictos, changes vacíos, divergentes e inmutables, y el working copy commit), el operation log y el diff de un change. Mutaciones: nuevo change (sobre uno o varios padres), describir, editar, squash en el padre o en un destino (combinando descripciones), split por archivos, rebase de un change o de sus descendientes, abandonar, crear, mover, borrar y seguir bookmarks, fetch y push (de todo o de un bookmark), deshacer y rehacer integrados con los de la app, y restaurar o revertir una operación. Tests de parseo sin `jj`, de la vista con un backend falso, de la detección y la alternancia en el workspace, y con repos jj reales creados en el test (se saltan si no hay `jj` 0.36 o posterior).
+
+**Pendiente (Jujutsu):** ejecutar los tests con `jj` real en CI (aquí no se pudieron ejecutar: las plantillas y argumentos se validaron contra la documentación oficial de jj 0.48); split por bloques o líneas (hoy es por archivos); vista propia de conflictos de jj (el diff de un change en conflicto muestra el árbol interno) y diff de merges contra todos los padres; inicializar jj en un repo Git desde la app; repos jj no colocados; que el cambio de ajustes del diff llegue a la vista jj ya abierta.
 
 #### Plugins (propuesta aprobada el 2026-12-07)
 

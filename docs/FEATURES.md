@@ -344,8 +344,8 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | AGENT-01 | Tarjeta de estado por worktree: rama, cambios, último commit y si el agente de su terminal sigue activo | 6 |
 | AGENT-02 | Crear un worktree para una tarea y abrirlo en una pestaña o en una terminal con el agente configurado en `[tools]` | 6 |
 | AGENT-03 | Revisar el diff del worktree contra su rama base, fusionarlo o descartarlo (con deshacer) | 6 |
-| JJ-01 | Detectar repos jj colocados y mostrar changes, el working copy commit, bookmarks y el operation log | 6 |
-| JJ-02 | Mutaciones con el binario `jj` (nuevo change, describir, squash, rebase, abandonar, deshacer por el operation log) | 6 |
+| JJ-01 | Detectar repos jj colocados, ofrecer la vista jj y volver a la vista Git del mismo repo en cualquier momento; grafo de changes (change id, descripción, autor, bookmarks, conflictos, working copy commit), operation log y diff de un change con la vista de diff; vista propia de conflictos de jj y repos no colocados pendientes | 6 |
+| JJ-02 | Mutaciones con el binario `jj`: nuevo change, describir, editar, squash (en el padre o en un destino), split por archivos, rebase, abandonar, bookmarks (crear, mover, borrar, seguir), fetch y push, deshacer y rehacer integrados con los de la app, restaurar o revertir desde el operation log; split por bloques pendiente | 6 |
 | PLUG-01 | Registro de plugins en la rama huérfana `plugin-registry`: índice y lista de bloqueo firmados con minisign, con serial y fecha | 6 |
 | PLUG-02 | Gestor de plugins: buscar, instalar (verificando firma y `sha256.sum`), actualizar, desactivar y desinstalar; permisos declarados con confirmación | 6 |
 | PLUG-03 | Runtime en sandbox con puntos de extensión: comandos, menús, hooks, mensaje de commit, columnas del grafo, acciones del diff y paneles declarativos | 6 |
