@@ -508,6 +508,21 @@ impl Host for GitLab {
             .collect())
     }
 
+    /// Reintenta los trabajos fallidos del pipeline de la rama del MR.
+    fn rerun_checks(&self, repo: &RepoRef, number: u64) -> Result<()> {
+        let mr = self.http.get(
+            &Self::project(repo, &format!("merge_requests/{number}")),
+            &[],
+        )?;
+        let pipeline = mr.u64_at("/head_pipeline/id").ok_or(HostError::NotFound)?;
+        self.http.send(
+            "POST",
+            &Self::project(repo, &format!("pipelines/{pipeline}/retry")),
+            &Value::Null,
+        )?;
+        Ok(())
+    }
+
     fn server_info(&self) -> Result<ServerInfo> {
         let v = self.http.get("version", &[])?;
         Ok(ServerInfo {

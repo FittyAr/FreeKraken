@@ -253,7 +253,8 @@ fn gitlab_full_flow() {
     let mr = r#"{"iid":7,"title":"Tema","state":"opened","author":{"username":"ana",
         "avatar_url":"https://gitlab.example/ana.png"},"source_branch":"tema",
         "target_branch":"main","sha":"abc","web_url":"u",
-        "references":{"full":"grupo/app!7"},"reviewers":[{"username":"yo"}]}"#;
+        "references":{"full":"grupo/app!7"},"reviewers":[{"username":"yo"}],
+        "head_pipeline":{"id":40,"status":"failed"}}"#;
     s.route(
         "GET",
         &format!("{p}/merge_requests"),
@@ -283,6 +284,7 @@ fn gitlab_full_flow() {
     s.route("POST", &format!("{p}/merge_requests/7/notes"), 201, "{}");
     s.route("POST", &format!("{p}/merge_requests/7/approve"), 201, "{}");
     s.route("PUT", &format!("{p}/merge_requests/7/merge"), 200, "{}");
+    s.route("POST", &format!("{p}/pipelines/40/retry"), 201, "{}");
     let issue = r#"{"iid":5,"title":"Falla","state":"opened","author":{"username":"yo"},
         "web_url":"i","references":{"full":"grupo/app#5"}}"#;
     s.route("GET", &format!("{p}/issues"), 200, &format!("[{issue}]"));
@@ -325,8 +327,8 @@ fn gitlab_full_flow() {
     );
     assert_eq!(flow.verdicts, [("luis".into(), ReviewVerdict::Approve)]);
     assert_eq!(flow.issue_edits, Ok(()));
-    // GitLab no relanza checks desde la app.
-    assert_eq!(flow.rerun, Err(HostError::Unsupported));
+    // Relanzar reintenta el pipeline de la rama del MR.
+    assert_eq!(flow.rerun, Ok(()));
     assert_eq!(flow.people.unwrap(), ["ana"]);
     let mine = flow.mine.unwrap();
     assert_eq!(mine.pulls, [(target.clone(), mine.pulls[0].1.clone())]);
@@ -341,6 +343,7 @@ fn gitlab_full_flow() {
         &[
             ("POST", &format!("{p}/merge_requests/7/approve")),
             ("PUT", &format!("{p}/merge_requests/7/merge")),
+            ("POST", &format!("{p}/pipelines/40/retry")),
         ],
     );
 }
