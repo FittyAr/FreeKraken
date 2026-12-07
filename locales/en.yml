@@ -330,6 +330,14 @@ ops:
   new_tag_message: "Message (optional: creates an annotated tag)"
   push_rejected: "The remote rejected the push"
   push_rejected_body: "The remote has commits your branch does not. You can pull first or force the push; with --force-with-lease it is only overwritten if nobody else pushed since your last fetch."
+  push_protection: "The provider blocked the push because it contains secrets"
+  push_protection_body: "Remove the secret from the commits (rewriting them) and push again. If it is a false positive or a test secret, you can allow it on the provider."
+  push_protection_skip: "This provider lets you skip the check by adding [skip secret push protection] to the commit message."
+  push_protection_help: "How to resolve it"
+  secret_allow: "Allow on the provider"
+  secret_unknown: "Secret"
+  push_denied: "You do not have permission to push to this repository"
+  push_denied_body: "You can fork it to your account: the fork becomes origin, the original stays as upstream, and you can push there and open a pull request."
   force_push: "Force push"
   ignore: "Ignore %{name}"
   stage_one: "Stage %{count} file"
@@ -849,6 +857,7 @@ publish:
   done: "Repository published: %{name}"
 
 fork:
+  action: "Fork"
   done: "Fork created: %{name}"
 
 tools:

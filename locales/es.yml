@@ -330,6 +330,14 @@ ops:
   new_tag_message: "Mensaje (opcional: crea un tag anotado)"
   push_rejected: "El remoto rechazó el push"
   push_rejected_body: "El remoto tiene commits que no están en tu rama. Puedes hacer pull primero o forzar el push; con --force-with-lease solo se sobrescribe si nadie más subió cambios desde tu último fetch."
+  push_protection: "El proveedor bloqueó el push por contener secretos"
+  push_protection_body: "Quita el secreto de los commits (reescribiéndolos) y vuelve a publicar. Si es un falso positivo o un secreto de prueba, puedes permitirlo en el proveedor."
+  push_protection_skip: "Este proveedor permite saltar la comprobación añadiendo [skip secret push protection] al mensaje del commit."
+  push_protection_help: "Cómo resolverlo"
+  secret_allow: "Permitir en el proveedor"
+  secret_unknown: "Secreto"
+  push_denied: "No tienes permiso para publicar en este repositorio"
+  push_denied_body: "Puedes hacer un fork en tu cuenta: pasará a ser origin, el original quedará como upstream y podrás publicar ahí y abrir un pull request."
   force_push: "Forzar el push"
   ignore: "Ignorar %{name}"
   stage_one: "Stagear %{count} archivo"
@@ -849,6 +857,7 @@ publish:
   done: "Repositorio publicado: %{name}"
 
 fork:
+  action: "Hacer fork"
   done: "Fork creado: %{name}"
 
 tools:

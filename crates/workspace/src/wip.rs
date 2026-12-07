@@ -620,6 +620,14 @@ impl Workspace {
                             cx,
                         );
                     }
+                    Some(Operation::Push(_))
+                        if let Some(blocked) = freekraken_git_cli::push_protection(err) =>
+                    {
+                        self.show_push_protection(blocked, window, cx);
+                    }
+                    Some(Operation::Push(_)) if freekraken_git_cli::push_denied(err) => {
+                        self.offer_fork_after_push(err.clone(), window, cx);
+                    }
                     Some(Operation::Push(options))
                         if !options.force_with_lease && push_rejected(err) =>
                     {
@@ -672,6 +680,117 @@ impl Workspace {
                 .on_ok(move |_, _, cx| {
                     let op = Operation::Push(options.clone());
                     let _ = this.update(cx, |this, cx| this.run_operation(op, cx));
+                    true
+                })
+        });
+    }
+
+    #[allow(clippy::unused_self, reason = "parte de la vista")]
+    /// Push bloqueado por la protección de secretos del proveedor: qué
+    /// secretos, dónde y los enlaces para permitirlos.
+    fn show_push_protection(
+        &mut self,
+        blocked: freekraken_git_cli::PushProtection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let secrets = blocked.secrets.iter().enumerate().map(|(ix, secret)| {
+                let allow = secret.allow_url.clone();
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().text_sm().child(if secret.kind.is_empty() {
+                                t("ops.secret_unknown")
+                            } else {
+                                secret.kind.clone()
+                            }))
+                            .when_some(allow, |this, url| {
+                                this.child(
+                                    Button::new(("secret-allow", ix))
+                                        .xsmall()
+                                        .ghost()
+                                        .label(t("ops.secret_allow"))
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            }),
+                    )
+                    .children(
+                        secret
+                            .locations
+                            .iter()
+                            .map(|at| div().text_xs().text_color(muted).child(at.clone())),
+                    )
+            });
+            let help = blocked.help_url.clone();
+            dialog
+                .title(t("ops.push_protection"))
+                .w(px(560.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(div().text_sm().child(t("ops.push_protection_body")))
+                        .when(blocked.skip_by_message, |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(t("ops.push_protection_skip")),
+                            )
+                        })
+                        .children(secrets),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .when_some(help, |this, url| {
+                            this.child(
+                                Button::new("push-protection-help")
+                                    .label(t("ops.push_protection_help"))
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        })
+                        .child(
+                            Button::new("push-protection-close")
+                                .primary()
+                                .label(t("pulls.close"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
+        });
+    }
+
+    #[allow(clippy::unused_self, reason = "parte de la vista")]
+    /// Push sin permiso de escritura: ofrece hacer un fork (pasa a ser
+    /// `origin`) para publicar ahí.
+    fn offer_fork_after_push(
+        &mut self,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(t("ops.push_denied"))
+                .description(format!("{}\n\n{error}", t("ops.push_denied_body")))
+                .show_cancel(true)
+                .cancel_text(t("wip.cancel"))
+                .ok_text(t("fork.action"))
+                .on_ok(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.fork_repository(window, cx));
                     true
                 })
         });

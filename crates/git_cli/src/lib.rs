@@ -12,6 +12,7 @@ mod flow;
 mod journal;
 mod ops;
 mod progress;
+mod rejection;
 mod runner;
 
 pub use advanced::{
@@ -24,6 +25,7 @@ pub use flow::{FinishOptions, FlowKind, GitflowConfig};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
 pub use progress::{Progress, ProgressParser};
+pub use rejection::{BlockedSecret, PushProtection, push_denied, push_protection};
 pub use runner::{CmdOutput, GitCli};
 
 #[cfg(test)]
