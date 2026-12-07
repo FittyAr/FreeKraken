@@ -10,6 +10,7 @@ mod filter;
 mod ops;
 mod repository;
 mod snapshot;
+mod tasks;
 mod watch;
 
 pub use filter::{RefFilter, RefKey};
@@ -17,11 +18,12 @@ pub use freekraken_git::{InProgress, InProgressKind};
 pub use freekraken_git_cli::{
     CommitOptions, ConflictSide, ConflictVersions, FinishOptions, FlowKind, GitflowConfig,
     LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseAction, RebaseStep, ResetMode,
-    Sequence, SignatureStatus,
+    Sequence, SignatureStatus, TaskMerge,
 };
-pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp, sequence_of};
+pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp, TaskWorktree, sequence_of};
 pub use repository::{CompareState, Comparison, DetailState, LoadState, RepoEvent, Repository};
 pub use snapshot::{GraphItem, NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
+pub use tasks::{WorktreeCard, load_card, suggest_task_names};
 pub use watch::{Change, RepoWatcher, classify};
 
 #[cfg(test)]

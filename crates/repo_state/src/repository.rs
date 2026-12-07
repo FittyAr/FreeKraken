@@ -569,8 +569,18 @@ impl Repository {
             ("ops.redo", entry.before.clone(), entry.after.clone())
         };
         let label = t_with(key, &[("name", &entry.label)]);
+        // Deshacer una tarea creada la quita; deshacer una descartada la recrea.
+        let worktree = entry.worktree.clone().map(|wt| {
+            let present = wt.created != undo;
+            (wt, present)
+        });
         self.restoring = Some((entry, undo));
-        self.queue.push_back(Job::Restore { label, from, to });
+        self.queue.push_back(Job::Restore {
+            label,
+            from,
+            to,
+            worktree,
+        });
         self.pump(cx);
     }
 
@@ -661,6 +671,7 @@ impl Repository {
                             }
                             _ => None,
                         },
+                        worktree: op.task_worktree(),
                     });
                     self.redo.clear();
                 }

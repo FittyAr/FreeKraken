@@ -409,6 +409,11 @@ ops:
   gitflow_init: "Inicializar gitflow"
   gitflow_start: "Empezar %{name}"
   gitflow_finish: "Terminar %{name}"
+  create_task: "Crear la tarea %{name}"
+  merge_task: "Fusionar %{name} en %{base}"
+  squash_task: "Fusionar %{name} en %{base} en un commit"
+  rebase_task: "Rebase de %{name} sobre %{base} y avance"
+  discard_task: "Descartar la tarea %{name}"
 wip:
   filter: "Filtrar archivos"
   and_more_one: "y %{count} más"
