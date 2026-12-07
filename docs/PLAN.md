@@ -444,7 +444,7 @@ La 1.0 sale cuando las Fases 1 a 6 estén terminadas y sus criterios de aceptaci
 - **Plugins** con el mismo modelo de distribución que Pairee (ver la propuesta abajo).
 - **Aceptación:** cada punto con tests; un plugin de ejemplo publicado en el registro y verificado al instalarlo; un repo jj colocado se abre, se commitea y se deshace desde la app.
 
-#### Propuesta de plugins (a confirmar)
+#### Plugins (propuesta aprobada el 2026-12-07)
 
 **Distribución (igual que Pairee):**
 - Rama huérfana `plugin-registry` como almacén: `registry/index.toml` y `registry/blocklist.toml`, cada uno con su `.minisig`, y una carpeta por plugin en `registry/plugins/<inicial>/<autor>/<nombre>/` con `manifest.toml` (y su `.minisig`), código, `sha256.sum`, `LICENSE`, icono, capturas, ayuda y traducciones en español e inglés.
@@ -452,7 +452,7 @@ La 1.0 sale cuando las Fases 1 a 6 estén terminadas y sus criterios de aceptaci
 - Solo entra lo revisado por PR. La lista de bloqueo permite retirar un plugin o una versión; la app la consulta al arrancar y desactiva lo bloqueado.
 - Rama `plugin-template` con el esqueleto de un plugin, y comandos de desarrollo (`freekraken plugin new | check | pack`) que validan el manifiesto, los permisos y las traducciones antes del PR.
 
-**Ejecución (propuesta):** Lua 5.4 con `mlua` (MIT), como en Pairee, para reutilizar la experiencia y las herramientas. Alternativa considerada: WebAssembly con `wasmtime` (aislamiento más fuerte y cualquier lenguaje, pero más pesado y con una API de UI más costosa); queda como opción si Lua se queda corto.
+**Ejecución:** Lua 5.4 con `mlua` (MIT), como en Pairee, para reutilizar la experiencia y las herramientas. Alternativa considerada: WebAssembly con `wasmtime` (aislamiento más fuerte y cualquier lenguaje, pero más pesado y con una API de UI más costosa); queda como opción si Lua se queda corto.
 - **Sandbox por defecto:** sin `io`, `os` ni red; la API solo da lo que el manifiesto declara en `permissions` (`repo:read`, `repo:write` vía las operaciones de la app con su deshacer, `net:<host>`, `fs:<ruta del repo>`). La instalación muestra los permisos y pide confirmación. Modo de confianza opcional por plugin y un modo seguro global que lo prohíbe.
 - **Puntos de extensión:** comandos en la paleta y en los menús contextuales (commit, rama, archivo); hooks de ciclo de vida (repo abierto, antes y después de commit, fetch, push, cambio de rama); proveedores del mensaje de commit; columnas del grafo; acciones sobre el diff; paneles declarativos sencillos (listas, formularios, texto) que la app dibuja con sus propios componentes, sin acceso directo a GPUI.
 - **Hilos:** cada plugin corre en su propio hilo con una cola de mensajes hacia la UI y límites de tiempo y memoria; un plugin que falla o se pasa del límite se desactiva con un aviso, sin tirar la app.
@@ -483,4 +483,4 @@ La 1.0 sale cuando las Fases 1 a 6 estén terminadas y sus criterios de aceptaci
 3. **Registro de OAuth apps** (GitHub, GitLab, Bitbucket, Azure): ¿a nombre de quién? Pendiente. Mientras tanto, el flujo de dispositivo funciona si se configura `[hosting] github_client_id` / `gitlab_client_id`, y el token personal sirve siempre.
 4. ~~**Repositorio remoto**~~: resuelto, público en GitHub (`FittyAr/FreeKraken`).
 5. ~~**Alcance de la Fase 1**~~: resuelto, las tres plataformas desde el inicio (las builds se publican para Linux, Windows y macOS).
-6. **Sistema de ejecución de plugins:** Lua (`mlua`) o WebAssembly (`wasmtime`). Propuesta: Lua, como Pairee (ver Fase 6).
+6. ~~**Sistema de ejecución de plugins**~~: resuelto, Lua 5.4 con `mlua`, como Pairee (ver Fase 6).
