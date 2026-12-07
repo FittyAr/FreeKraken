@@ -672,7 +672,14 @@ impl PluginManager {
     }
 
     /// Cambia los límites, el modo seguro o el idioma y reinicia todo.
-    pub fn reconfigure(&mut self, enabled: bool, safe_mode: bool, limits: Limits, locale: &str) {
+    /// Devuelve si algo cambió (y los plugins se cargaron de nuevo).
+    pub fn reconfigure(
+        &mut self,
+        enabled: bool,
+        safe_mode: bool,
+        limits: Limits,
+        locale: &str,
+    ) -> bool {
         let changed = self.config.enabled != enabled
             || self.config.safe_mode != safe_mode
             || self.config.limits != limits
@@ -684,6 +691,7 @@ impl PluginManager {
             locale.clone_into(&mut self.config.locale);
             self.scan();
         }
+        changed
     }
 }
 

@@ -50,6 +50,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - uses: ./.github/actions/jj
       - run: cargo nextest run --workspace --locked --profile ci
       - run: cargo test --workspace --doc --locked
 
@@ -79,6 +80,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-nextest
+      - uses: ./.github/actions/jj
       - run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info
       - uses: actions/upload-artifact@v4
         with:

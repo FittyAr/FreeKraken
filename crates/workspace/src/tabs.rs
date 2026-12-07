@@ -134,6 +134,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Un repo jj no colocado: se ofrece colocarlo.
+        if matches!(err, freekraken_git::GitError::NotARepo(_))
+            && self.offer_colocate(path, window, cx)
+        {
+            return;
+        }
         // Una carpeta que no es un repo: se ofrece crear uno ahí.
         if matches!(err, freekraken_git::GitError::NotARepo(_))
             && path.is_dir()
@@ -230,6 +236,8 @@ impl Workspace {
         let diff_settings = self.settings.diff.clone();
         let reader = repo.read(cx).reader().clone();
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
+        let diff_buttons = self.plugin_diff_buttons();
+        diff.update(cx, |view, cx| view.set_extra_actions(diff_buttons, cx));
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
         let blame = cx.new(|cx| BlameView::new(reader, cx));
         let conflict = cx.new(|cx| ConflictView::new(window, cx));
@@ -521,6 +529,9 @@ impl Workspace {
                         .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
                     tab.history
                         .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
+                    if let Some(jj) = &tab.jj.view {
+                        jj.update(cx, |view, cx| view.set_diff_settings(diff.clone(), cx));
+                    }
                 }
                 self.update_settings(cx, |settings| settings.diff = diff);
             }
@@ -532,6 +543,9 @@ impl Workspace {
             }
             DiffViewEvent::WipFile { path, action, .. } => {
                 self.wip_action(vec![path.clone()], *action, window, cx);
+            }
+            DiffViewEvent::ExtraAction { id, target } => {
+                self.run_diff_button(id, target, window, cx);
             }
             DiffViewEvent::External { path, commit, base } => {
                 let (path, commit, base) = (path.clone(), *commit, *base);
@@ -763,6 +777,7 @@ impl Workspace {
         self.agents.open = false;
         let repo = self.tabs[ix].repo.clone();
         self.sync_hosting(&repo, false, cx);
+        self.refresh_agents_if_shown(cx);
         if self.terminal_open {
             // La terminal de esta pestaña (se crea si aún no tiene).
             self.ensure_terminal(window, cx);

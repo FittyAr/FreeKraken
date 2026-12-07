@@ -113,6 +113,7 @@ opener = { version = "0.9", features = ["reveal"] }
 notify-rust = "4.19"
 interprocess = "2"
 shell-words = "1"
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 url = "2"
 # Quitar tildes al generar nombres de rama.
 unicode-normalization = "0.1"

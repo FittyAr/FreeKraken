@@ -4,6 +4,10 @@
 //! hay, se ofrece la vista jj, que se crea al pedirla por primera vez y
 //! reemplaza el centro de la pestaña hasta volver a la vista Git. Mientras
 //! está activa, Deshacer y Rehacer usan el operation log de jj.
+//!
+//! Un repo Git se puede convertir en repo jj colocado desde la paleta
+//! («Inicializar Jujutsu»), y al abrir un repo jj no colocado (sin `.git`
+//! junto a `.jj`) se ofrece colocarlo, porque las vistas Git lo necesitan.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +24,7 @@ use gpui::{
 
 use crate::Workspace;
 
-actions!(freekraken, [ToggleJjView]);
+actions!(freekraken, [ToggleJjView, InitJj]);
 
 /// Estado jj de una pestaña.
 #[derive(Default)]
@@ -45,6 +49,9 @@ impl JjTab {
 pub(crate) fn register(el: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     el.on_action(cx.listener(|this, _: &ToggleJjView, window, cx| {
         this.toggle_jj_view(window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &InitJj, window, cx| {
+        this.init_jj(window, cx);
     }))
 }
 
@@ -127,6 +134,124 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ejecutor de `jj` en `root` con el entorno de los comandos Git
+    /// (askpass, `HOME` de los tests…).
+    fn jj_cli(&self, root: PathBuf) -> JjCli {
+        self.services
+            .git_env
+            .iter()
+            .fold(JjCli::new(root), |cli, (key, value)| {
+                cli.with_env(key, value)
+            })
+    }
+
+    /// Convierte el repo Git de la pestaña activa en un repo jj colocado
+    /// (`jj git init --colocate`) y muestra la vista jj. Git sigue
+    /// funcionando igual: jj guarda sus datos en `.jj`.
+    pub(crate) fn init_jj(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active.filter(|_| !self.home.open) else {
+            return;
+        };
+        if self.tabs[ix].jj.root.is_some() {
+            if self.tabs[ix].jj.active_view().is_none() {
+                self.toggle_jj_view(window, cx);
+            }
+            return;
+        }
+        let repo = self.tabs[ix].repo.clone();
+        let Some(workdir) = repo.read(cx).reader().info().workdir else {
+            crate::view::notify_error(window, t("jj.init_bare"), cx);
+            return;
+        };
+        let cli = self.jj_cli(workdir.clone());
+        let task = cx.background_spawn(async move {
+            cli.check_version()?;
+            cli.init_colocated()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(_) => {
+                        tracing::info!(target: ACTIVITY_TARGET, "{}", t("jj.init_done"));
+                        let Some(ix) = this.tabs.iter().position(|t| t.repo == repo) else {
+                            return;
+                        };
+                        this.tabs[ix].jj.root = Some(workdir);
+                        if this.active == Some(ix) && this.tabs[ix].jj.active_view().is_none() {
+                            this.toggle_jj_view(window, cx);
+                        }
+                        // jj importa las ramas y crea su working copy commit.
+                        repo.update(cx, Repository::reload);
+                    }
+                    Err(err) => {
+                        let message = t_with("jj.init_failed", &[("error", &err.to_string())]);
+                        tracing::warn!(target: ACTIVITY_TARGET, "{message}");
+                        crate::view::notify_error(window, message, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `path` no es un repo Git pero sí un workspace jj no colocado: se
+    /// ofrece colocarlo (`jj git colocation enable`) y abrirlo. Devuelve
+    /// `false` si no es el caso.
+    pub(crate) fn offer_colocate(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(found) = freekraken_jj_cli::find_workspace(path).filter(|w| !w.colocated) else {
+            return false;
+        };
+        let root = found.root;
+        let name = root.file_name().map_or_else(
+            || root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let then: crate::ref_menu::MenuAction =
+            std::rc::Rc::new(move |this: &mut Workspace, window, cx| {
+                this.colocate_jj(root.clone(), window, cx);
+            });
+        self.confirm(
+            t("jj.colocate_title"),
+            t_with("jj.colocate_body", &[("name", &name)]),
+            t("jj.colocate"),
+            false,
+            then,
+            window,
+            cx,
+        );
+        true
+    }
+
+    fn colocate_jj(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let cli = self.jj_cli(root.clone());
+        let task = cx.background_spawn(async move {
+            cli.check_version()?;
+            cli.colocate()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    tracing::info!(target: ACTIVITY_TARGET, "{}", t("jj.colocate_done"));
+                    this.open_paths(vec![root.clone()], window, cx);
+                }
+                Err(err) => {
+                    let message = t_with("jj.colocate_failed", &[("error", &err.to_string())]);
+                    tracing::warn!(target: ACTIVITY_TARGET, "{message}");
+                    crate::view::notify_error(window, message, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn create_jj_view(
         &self,
         ix: usize,
@@ -134,14 +259,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<JjView> {
-        let cli = self
-            .services
-            .git_env
-            .iter()
-            .fold(JjCli::new(root), |cli, (key, value)| {
-                cli.with_env(key, value)
-            });
-        let backend: Arc<dyn JjBackend> = Arc::new(cli);
+        let backend: Arc<dyn JjBackend> = Arc::new(self.jj_cli(root));
         let reader = self.tabs[ix].repo.read(cx).reader().clone();
         let settings = self.settings.diff.clone();
         cx.new(|cx| JjView::new(backend, reader, settings, window, cx))
@@ -184,6 +302,12 @@ impl Workspace {
                 // jj exporta sus cambios a las refs de Git: la vista Git
                 // también cambia.
                 tab.repo.update(cx, Repository::reload);
+            }
+            JjViewEvent::DiffSettingsChanged(diff) => {
+                // Igual que un cambio desde la barra del diff de la vista Git:
+                // `apply_changes` lo lleva a todas las vistas (también a esta).
+                let diff = diff.clone();
+                self.update_settings(cx, |settings| settings.diff = diff);
             }
         }
     }

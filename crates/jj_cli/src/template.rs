@@ -60,7 +60,7 @@ pub(crate) const BOOKMARKS: &str = concat!(
 pub(crate) const FILES: &str = concat!(
     r#"'{"status":"' ++ status_char"#,
     r#" ++ '","path":' ++ stringify(path).escape_json()"#,
-    r#" ++ ',"source":' ++ stringify(source().path()).escape_json()"#,
+    r#" ++ ',"source":' ++ stringify(source.path()).escape_json()"#,
     r#" ++ '}' ++ "\n""#,
 );
 
@@ -275,6 +275,30 @@ pub fn parse_version(output: &str) -> Option<(u32, u32, u32)> {
     ))
 }
 
+/// Rutas de `jj resolve --list`: una por línea, seguida de varios espacios
+/// y una descripción como `2-sided conflict` o `2-sided conflict including
+/// 1 deletion`.
+pub fn parse_conflict_list(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let path = match line.rfind("-sided conflict") {
+                Some(end) => line[..end].trim_end_matches(|c: char| c.is_ascii_digit()),
+                None => line.split("  ").next().unwrap_or(line),
+            };
+            let path = path.trim_end();
+            // jj escribe las rutas con el separador del sistema.
+            if cfg!(windows) {
+                path.replace('\\', "/")
+            } else {
+                path.to_owned()
+            }
+        })
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +410,20 @@ mod tests {
         assert_eq!(files[1].source.as_deref(), Some("viejo.txt"));
         assert_eq!(files[2].path, "con espacio.md");
         assert_eq!(files[3].status, FileStatus::Deleted);
+    }
+
+    #[test]
+    fn parses_conflict_lists() {
+        let output = concat!(
+            "a.txt    2-sided conflict\n",
+            "dir/con espacio.md    3-sided conflict including 1 deletion\n",
+            "\n",
+        );
+        assert_eq!(
+            parse_conflict_list(output),
+            vec!["a.txt", "dir/con espacio.md"]
+        );
+        assert_eq!(parse_conflict_list("raro    algo\n"), vec!["raro"]);
     }
 
     #[test]

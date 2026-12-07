@@ -172,6 +172,19 @@ pub enum DiffViewEvent {
         commit: Option<Oid>,
         base: Option<Oid>,
     },
+    /// Pidió una acción extra de la barra (las de los plugins) sobre el
+    /// archivo mostrado.
+    ExtraAction {
+        id: SharedString,
+        target: DiffTarget,
+    },
+}
+
+/// Botón extra de la barra del diff (acciones de los plugins).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraAction {
+    pub id: SharedString,
+    pub title: SharedString,
 }
 
 enum Content {
@@ -237,6 +250,8 @@ pub struct DiffView {
     held: Option<Vec<DiffFile>>,
     /// Archivo cuyo diff enorme el usuario pidió ver igualmente.
     forced_large: Option<std::path::PathBuf>,
+    /// Botones extra de la barra, que pone quien contiene la vista.
+    extra_actions: Vec<ExtraAction>,
     /// El diff se vuelve a medir tras pintarse (el ancho de las columnas en
     /// «Dividido»); hay que redibujar cuando lo pide.
     _state_changed: gpui::Subscription,
@@ -293,6 +308,7 @@ impl DiffView {
             load_task: None,
             history_button: true,
             autofocus: true,
+            extra_actions: Vec::new(),
             whitespace_hidden: false,
             search: None,
             image_slider,
@@ -326,6 +342,15 @@ impl DiffView {
 
     pub fn target(&self) -> Option<&DiffTarget> {
         self.target.as_ref()
+    }
+
+    /// Cambia los botones extra de la barra; al pulsarlos se emite
+    /// [`DiffViewEvent::ExtraAction`].
+    pub fn set_extra_actions(&mut self, actions: Vec<ExtraAction>, cx: &mut Context<Self>) {
+        if self.extra_actions != actions {
+            self.extra_actions = actions;
+            cx.notify();
+        }
     }
 
     /// Diff cargado, si es de texto o binario.
@@ -1232,6 +1257,22 @@ impl DiffView {
                         .into_any_element()
                 })
             })
+            .children(self.extra_actions.iter().enumerate().map(|(ix, action)| {
+                let id = action.id.clone();
+                Button::new(("diff-extra", ix))
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Puzzle))
+                    .hint(action.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(target) = this.target.clone() {
+                            cx.emit(DiffViewEvent::ExtraAction {
+                                id: id.clone(),
+                                target,
+                            });
+                        }
+                    }))
+            }))
             .child(
                 Button::new("diff-external")
                     .ghost()

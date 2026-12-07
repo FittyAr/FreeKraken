@@ -20,14 +20,19 @@ mod detect;
 mod error;
 mod model;
 mod runner;
+mod split;
 mod template;
 
-pub use command::{JjCommand, RebaseMode, combine_descriptions};
+pub use command::{JjCommand, RebaseMode, ResolveSide, combine_descriptions};
 pub use detect::{JjWorkspace, find_workspace};
 pub use error::JjError;
 pub use model::{Bookmark, Change, ChangedFile, JjSignature, JjSnapshot, OpEntry};
 pub use runner::{JjCli, MIN_VERSION, find_program};
-pub use template::{parse_bookmarks, parse_changes, parse_files, parse_operations, parse_version};
+pub use split::{PartialSplit, SplitContent};
+pub use template::{
+    parse_bookmarks, parse_changes, parse_conflict_list, parse_files, parse_operations,
+    parse_version,
+};
 
 /// Resultado de las operaciones jj.
 pub type Result<T, E = JjError> = std::result::Result<T, E>;
@@ -48,6 +53,39 @@ pub trait JjBackend: Send + Sync {
 
     /// Archivos que cambia `commit` respecto a sus padres.
     fn changed_files(&self, commit: &str) -> Result<Vec<ChangedFile>>;
+
+    /// Archivos que cambian de `from` a `to` (un merge contra uno de sus
+    /// padres, por ejemplo).
+    fn changed_files_between(&self, from: &str, to: &str) -> Result<Vec<ChangedFile>> {
+        let _ = (from, to);
+        Err(JjError::Unsupported("diff --from --to"))
+    }
+
+    /// Archivos con conflictos sin resolver en `revision`.
+    fn conflicted_files(&self, revision: &str) -> Result<Vec<String>> {
+        let _ = revision;
+        Err(JjError::Unsupported("resolve --list"))
+    }
+
+    /// Texto de `path` en `revision`. Si tiene conflictos, con los
+    /// marcadores de jj (`<<<<<<<`, `%%%%%%%`, `+++++++`, `>>>>>>>`).
+    fn file_text(&self, revision: &str, path: &str) -> Result<String> {
+        let _ = (revision, path);
+        Err(JjError::Unsupported("file show"))
+    }
+
+    /// Diff de `path` en `revision` en formato `git diff`, como lo calcula
+    /// jj (un merge, contra sus padres combinados).
+    fn diff_text(&self, revision: &str, path: &str) -> Result<String> {
+        let _ = (revision, path);
+        Err(JjError::Unsupported("diff --git"))
+    }
+
+    /// Split por bloques o líneas (ver [`PartialSplit`]).
+    fn split_partial(&self, plan: &PartialSplit) -> Result<String> {
+        let _ = plan;
+        Err(JjError::Unsupported("split parcial"))
+    }
 
     /// Ejecuta una mutación y devuelve la salida para el Activity Log.
     fn execute(&self, command: &JjCommand) -> Result<String>;

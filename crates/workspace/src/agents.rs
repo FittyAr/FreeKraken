@@ -6,6 +6,12 @@
 //! tarea y lanzar en él un agente (cualquier programa configurado en
 //! `[tools] agents`); revisar su diff contra la base con la vista de
 //! comparación; y fusionarlo o descartarlo, con deshacer en el diario.
+//!
+//! Las mismas tarjetas, en pequeño, están en la sección «Agentes» del panel
+//! izquierdo. Además de los agentes que lanza la app, se detectan los que
+//! alguien lanzó a mano en un shell de la terminal integrada: cada pocos
+//! segundos, mientras se ven las tarjetas, se buscan sus programas entre los
+//! procesos de cada terminal ([`freekraken_launcher::find_agents`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +51,15 @@ pub(crate) struct AgentsState {
     /// Agente que lanzar al terminar de crear la tarea de cada carpeta
     /// (`None`: solo abrirla en una pestaña).
     pending: HashMap<PathBuf, (String, Option<usize>)>,
+    /// Agentes encontrados en los shells de las terminales, por carpeta
+    /// del worktree (normalizada): nombre del agente.
+    pub detected: HashMap<PathBuf, String>,
+    /// Búsqueda periódica de agentes en las terminales.
+    scan_task: Option<Task<()>>,
 }
+
+/// Cada cuánto se buscan agentes lanzados a mano.
+const SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Si el agente de un worktree sigue en marcha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +67,8 @@ pub enum AgentStatus {
     /// Ninguna terminal de ese worktree lanzó un agente.
     None,
     Running,
+    /// Un agente que alguien lanzó a mano en un shell de la terminal.
+    Detected,
     Exited,
 }
 
@@ -86,16 +102,40 @@ impl Workspace {
             self.hosting.launchpad.open = false;
             self.home.open = false;
             self.refresh_agents(cx);
-        } else {
+        } else if !self.left_agents_wanted(cx) {
             self.agents.watchers.clear();
         }
         cx.notify();
     }
 
+    /// La sección «Agentes» del panel izquierdo está a la vista: panel
+    /// abierto, sección desplegada y el repo activo con worktrees enlazados.
+    pub(crate) fn left_agents_wanted(&self, cx: &App) -> bool {
+        self.is_left_open()
+            && !self.collapsed.contains("section:agents")
+            && self
+                .active_tab()
+                .and_then(|tab| tab.repo.read(cx).snapshot())
+                .is_some_and(|s| s.refs.worktrees.len() > 1)
+    }
+
+    /// Las tarjetas se ven en algún sitio.
+    fn agent_cards_wanted(&self, cx: &App) -> bool {
+        self.agents.open || self.left_agents_wanted(cx)
+    }
+
+    /// Relee las tarjetas si se ven (al cambiar de pestaña o desplegar la
+    /// sección del panel izquierdo).
+    pub(crate) fn refresh_agents_if_shown(&mut self, cx: &mut Context<Self>) {
+        if self.agent_cards_wanted(cx) {
+            self.refresh_agents(cx);
+        }
+    }
+
     /// Un repo tiene foto nueva: si es del repo de la vista, se releen las
     /// tarjetas.
     pub(crate) fn agents_on_snapshot(&mut self, repo: &Entity<Repository>, cx: &mut Context<Self>) {
-        if !self.agents.open {
+        if !self.agent_cards_wanted(cx) {
             return;
         }
         let Some(active) = self.active_tab().map(|tab| tab.repo.clone()) else {
@@ -160,6 +200,7 @@ impl Workspace {
                 this.agents.loading = false;
                 this.agents.refresh_task = None;
                 this.sync_agent_watchers(cx);
+                this.ensure_agent_scan(cx);
                 if std::mem::take(&mut this.agents.again) {
                     this.refresh_agents(cx);
                 }
@@ -172,7 +213,7 @@ impl Workspace {
     /// Vigila los worktrees de las tarjetas que no tienen pestaña (las
     /// pestañas ya vigilan el suyo y avisan con su foto nueva).
     fn sync_agent_watchers(&mut self, cx: &mut Context<Self>) {
-        if !self.services.watch_files || !self.agents.open {
+        if !self.services.watch_files || !self.agent_cards_wanted(cx) {
             self.agents.watchers.clear();
             return;
         }
@@ -220,7 +261,8 @@ impl Workspace {
         }
     }
 
-    /// Si hay un agente lanzado en alguna terminal del worktree en `path`.
+    /// Si hay un agente en alguna terminal del worktree en `path`: lanzado
+    /// por la app o encontrado en un shell.
     pub fn agent_status(&self, path: &Path, cx: &App) -> AgentStatus {
         let target = normalize(path);
         let mut status = AgentStatus::None;
@@ -229,14 +271,117 @@ impl Workspace {
                 continue;
             }
             for slot in tab.terminals.iter().filter(|s| s.agent.is_some()) {
-                if slot.view.read(cx).has_exited() {
+                let view = slot.view.read(cx);
+                if view.has_exited() || view.command_finished() {
                     status = AgentStatus::Exited;
                 } else {
                     return AgentStatus::Running;
                 }
             }
         }
+        if self.agents.detected.contains_key(&target) {
+            return AgentStatus::Detected;
+        }
         status
+    }
+
+    /// Nombre del agente encontrado en un shell del worktree en `path`.
+    pub fn detected_agent(&self, path: &Path) -> Option<&str> {
+        self.agents
+            .detected
+            .get(&normalize(path))
+            .map(String::as_str)
+    }
+
+    /// Arranca la búsqueda periódica de agentes en los shells, si hay
+    /// agentes configurados y tarjetas a la vista. Se para sola cuando deja
+    /// de hacer falta.
+    pub(crate) fn ensure_agent_scan(&mut self, cx: &mut Context<Self>) {
+        if self.agents.scan_task.is_some()
+            || !self.services.spawn_shells
+            || self.settings.tools.agents.is_empty()
+        {
+            return;
+        }
+        self.agents.scan_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let shells = this.update(cx, |this, cx| {
+                    if !this.agent_cards_wanted(cx) || this.settings.tools.agents.is_empty() {
+                        return None;
+                    }
+                    Some(this.agent_shells(cx))
+                });
+                let Ok(Some((shells, lines))) = shells else {
+                    break;
+                };
+                let pids: Vec<u32> = shells.iter().map(|(_, pid)| *pid).collect();
+                let found = cx
+                    .background_spawn(
+                        async move { freekraken_launcher::find_agents(&pids, &lines) },
+                    )
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    let detected: HashMap<PathBuf, String> = shells
+                        .iter()
+                        .filter_map(|(path, pid)| {
+                            let agent = this.settings.tools.agents.get(*found.get(pid)?)?;
+                            let name = if agent.name.trim().is_empty() {
+                                freekraken_launcher::agent_program(&agent.command)
+                                    .unwrap_or_default()
+                            } else {
+                                agent.name.clone()
+                            };
+                            Some((path.clone(), name))
+                        })
+                        .collect();
+                    if detected != this.agents.detected {
+                        this.agents.detected = detected;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(SCAN_EVERY).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.agents.scan_task = None;
+                if !this.agents.detected.is_empty() {
+                    this.agents.detected.clear();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Shells vivos de las terminales (carpeta del worktree y pid) y las
+    /// líneas de los agentes configurados.
+    fn agent_shells(&self, cx: &App) -> (Vec<(PathBuf, u32)>, Vec<String>) {
+        let shells = self
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                let path = normalize(tab.repo.read(cx).path());
+                tab.terminals.iter().filter_map(move |slot| {
+                    let view = slot.view.read(cx);
+                    // Un agente lanzado por la app ya se sabe; tras él, su
+                    // terminal sigue con un shell donde pueden lanzar otro.
+                    let own_agent_running = slot.agent.is_some() && !view.command_finished();
+                    (!view.has_exited() && !own_agent_running)
+                        .then(|| view.process_id())
+                        .flatten()
+                        .map(|pid| (path.clone(), pid))
+                })
+            })
+            .collect();
+        let lines = self
+            .settings
+            .tools
+            .agents
+            .iter()
+            .map(|a| a.command.clone())
+            .collect();
+        (shells, lines)
     }
 
     // ── Crear una tarea ────────────────────────────────────────────────────
@@ -924,11 +1069,7 @@ impl Workspace {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let badge = match status {
-            AgentStatus::Running => Some((t("agents.running"), theme.success)),
-            AgentStatus::Exited => Some((t("agents.exited"), theme.muted_foreground)),
-            AgentStatus::None => None,
-        };
+        let badge = status_badge(status, &theme);
         let branch_line = match (&card.branch, &card.base) {
             (Some(branch), Some(base)) if !card.is_main => {
                 t_with("agents.branch_base", &[("branch", branch), ("base", base)])
@@ -1022,11 +1163,13 @@ impl Workspace {
             .gap_1()
             .rounded(theme.radius_lg)
             .border_1()
-            .border_color(if status == AgentStatus::Running {
-                theme.success
-            } else {
-                theme.border
-            })
+            .border_color(
+                if matches!(status, AgentStatus::Running | AgentStatus::Detected) {
+                    theme.success
+                } else {
+                    theme.border
+                },
+            )
             .bg(theme.secondary)
             .child(
                 h_flex()
@@ -1085,6 +1228,194 @@ impl Workspace {
                     .when(is_task, |this| this.child(review).child(merge))
                     .when(can_discard, |this| this.child(discard)),
             )
+    }
+}
+
+impl Workspace {
+    /// Sección «Agentes» del panel izquierdo: las tarjetas en pequeño (una
+    /// fila por worktree con su estado), con abrir, revisar y fusionar.
+    pub(crate) fn left_agents_section(
+        &self,
+        filter: &str,
+        rows: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self
+            .active_tab()
+            .and_then(|tab| tab.repo.read(cx).snapshot().cloned())
+        else {
+            return;
+        };
+        if snapshot.refs.worktrees.len() < 2 {
+            return;
+        }
+        // Tarjetas de otro repo (aún no se releyeron tras cambiar de pestaña).
+        let active = snapshot.info.workdir.as_deref().map(normalize);
+        let current = active
+            .as_ref()
+            .is_some_and(|path| self.agents.cards.iter().any(|c| &c.path == path));
+        let needle = filter.trim().to_lowercase();
+        let cards: Vec<&WorktreeCard> = if current {
+            self.agents
+                .cards
+                .iter()
+                .filter(|c| {
+                    needle.is_empty()
+                        || c.title().to_lowercase().contains(&needle)
+                        || c.branch
+                            .as_deref()
+                            .is_some_and(|b| b.to_lowercase().contains(&needle))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !needle.is_empty() && cards.is_empty() {
+            return;
+        }
+        let (expanded, header) =
+            self.section_header("agents", "left.agents", snapshot.refs.worktrees.len(), cx);
+        rows.push(header);
+        if !expanded {
+            return;
+        }
+        let theme = cx.theme().clone();
+        if !current {
+            rows.push(
+                div()
+                    .px_6()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t("agents.loading"))
+                    .into_any_element(),
+            );
+            return;
+        }
+        for (ix, card) in cards.into_iter().enumerate() {
+            rows.push(self.left_agent_row(ix, card, &theme, cx));
+        }
+    }
+
+    fn left_agent_row(
+        &self,
+        ix: usize,
+        card: &WorktreeCard,
+        theme: &gpui::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = self.agent_status(&card.path, cx);
+        let badge = status_badge(status, theme);
+        let title = card.title();
+        let mut detail: Vec<String> = Vec::new();
+        if let Some(branch) = &card.branch {
+            detail.push(branch.clone());
+        }
+        if let Some(changes) = card.changes.as_ref().filter(|c| !c.is_clean()) {
+            detail.push(t_count("agents.changes", changes.total() as usize, &[]));
+        }
+        if let Some((ahead, behind)) = card.ahead_behind.filter(|ab| *ab != (0, 0)) {
+            detail.push(format!("↑{ahead} ↓{behind}"));
+        }
+        if let Some(name) = self.detected_agent(&card.path) {
+            detail.push(name.to_owned());
+        }
+        let group = SharedString::from(format!("left-agent-{ix}"));
+        let open = card.path.clone();
+        let review = card.path.clone();
+        let merge = card.path.clone();
+        let is_task = card.is_task();
+        h_flex()
+            .id(("left-agent", ix))
+            .group(group.clone())
+            .min_h(px(24.))
+            .pl(px(20.))
+            .pr_2()
+            .py_0p5()
+            .gap_1p5()
+            .text_sm()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_hover))
+            .child(
+                Icon::new(if card.is_main {
+                    IconName::Folder
+                } else {
+                    IconName::Bot
+                })
+                .xsmall()
+                .text_color(match status {
+                    AgentStatus::Running | AgentStatus::Detected => theme.success,
+                    _ => theme.muted_foreground,
+                }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(title))
+                    .when(!detail.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(detail.join(" · ")),
+                        )
+                    }),
+            )
+            .children(badge.map(|(text, color)| {
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(color)
+                    .child(text)
+            }))
+            .when(is_task, |this| {
+                this.child(
+                    h_flex()
+                        .invisible()
+                        .group_hover(group.clone(), gpui::Styled::visible)
+                        .child(
+                            Button::new(("left-agent-review", ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::GitCompare))
+                                .hint(t("agents.review"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.review_task(&review, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(("left-agent-merge", ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::GitMerge))
+                                .hint(t("agents.merge"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_merge_task(&merge, window, cx);
+                                })),
+                        ),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_worktree(&open, None, window, cx);
+            }))
+            .into_any_element()
+    }
+}
+
+/// Texto y color de la insignia del agente de una tarjeta.
+fn status_badge(
+    status: AgentStatus,
+    theme: &gpui::component::Theme,
+) -> Option<(String, gpui::Hsla)> {
+    match status {
+        AgentStatus::Running => Some((t("agents.running"), theme.success)),
+        AgentStatus::Detected => Some((t("agents.detected"), theme.success)),
+        AgentStatus::Exited => Some((t("agents.exited"), theme.muted_foreground)),
+        AgentStatus::None => None,
     }
 }
 

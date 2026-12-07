@@ -68,8 +68,12 @@ impl Leaf {
 
 impl Workspace {
     pub(crate) fn toggle_collapsed(&mut self, key: String, cx: &mut Context<Self>) {
+        let agents = key == "section:agents";
         if !self.collapsed.remove(&key) {
             self.collapsed.insert(key);
+        }
+        if agents {
+            self.refresh_agents_if_shown(cx);
         }
         cx.notify();
     }
@@ -231,6 +235,7 @@ impl Workspace {
             &mut rows,
             cx,
         );
+        self.left_agents_section(&filter, &mut rows, cx);
         self.simple_section(
             "gitflow",
             "left.gitflow",

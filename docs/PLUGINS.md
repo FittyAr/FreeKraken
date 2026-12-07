@@ -148,7 +148,7 @@ M.commit_message = function(ctx)              -- ctx.message, ctx.staged, ctx.un
 end
 
 M.columns = {
-  tipo = function(commits)                    -- { {oid, summary, author}, … } (los 300 primeros)
+  tipo = function(commits)                    -- { {oid, summary, author}, … } (lotes de hasta 300)
     return { [commits[1].oid] = "feat" }      -- oid → texto de la celda
   end,
 }
@@ -219,8 +219,9 @@ Cada plugin tiene su hilo y una cola de hasta 32 llamadas; si está llena,
 la llamada falla con «el plugin está ocupado». Por defecto cada llamada
 dispone de **2 s** de CPU y la máquina Lua de **64 MiB**; las peticiones
 HTTP y los programas tienen su propio tope de 20 s, que no cuenta en el de
-CPU. Los límites se cambian en `settings.toml` (`[plugins] time_limit_ms`
-y `memory_limit_mb`).
+CPU. Los límites se cambian en Preferencias → Plugins o en `settings.toml`
+(`[plugins] time_limit_ms` y `memory_limit_mb`); al cambiarlos, los plugins
+se cargan de nuevo.
 
 Si una función lanza un error, se pasa de tiempo o de memoria, el plugin se
 **desactiva** (también tras reiniciar) y la app muestra un aviso con el
@@ -248,7 +249,7 @@ se reinicia con el valor nuevo en `freekraken.settings`.
 ## Paneles
 
 Un panel es una lista de bloques que la app dibuja con sus componentes, en
-un diálogo. El plugin no toca la interfaz: recibe eventos y devuelve otro
+un diálogo que se puede acoplar a la derecha de la ventana. El plugin no toca la interfaz: recibe eventos y devuelve otro
 panel.
 
 ```lua
@@ -280,12 +281,20 @@ Límites: 200 bloques, 2000 filas por lista y 64 KiB por texto.
 - **Comandos**: `palette` en la paleta de comandos; `commit` en el menú de
   un commit del grafo; `branch` en el de una rama local o remota; `file` en
   el de un archivo del WIP o del detalle de un commit.
-- **Proveedor del mensaje**: en la paleta, «Mensaje de commit: <título>».
-- **Columnas**: al final de las columnas del grafo; se recalculan con cada
-  cambio del repo.
+- **Proveedor del mensaje**: en la paleta, «Mensaje de commit: <título>», y
+  como botón en la cabecera de la caja de commit.
+- **Columnas**: al final de las columnas del grafo. Se calculan para todos
+  los commits cargados, en lotes de hasta 300 (la función se llama una vez
+  por lote) y en segundo plano; con cada cambio del repo solo se piden los
+  commits nuevos, y todo se recalcula al cambiar los plugins o sus ajustes.
 - **Acciones de diff**: en el menú de un archivo del WIP o del detalle de un
-  commit; reciben el parche de ese archivo.
-- **Paneles**: en la paleta, o con `freekraken.ui.open_panel(id)`.
+  commit y en la barra de la vista de diff; reciben el parche de ese archivo.
+- **Paneles**: en la paleta, o con `freekraken.ui.open_panel(id)`. Se abren
+  en un diálogo y «Acoplar a la derecha» los deja en la columna derecha.
+- **Icono y capturas**: los del manifiesto (`icon`, `screenshots`) se ven en
+  el gestor; las del registro se comprueban con su hash de `[files]`. PNG,
+  JPEG, WebP, GIF o SVG, de hasta 4 MiB cada una; se muestran seis capturas
+  como mucho.
 
 ## Publicar en el registro
 
@@ -310,7 +319,8 @@ Seguridad del registro:
 - La lista de bloqueo se aplica al arrancar (también la última guardada, sin
   conexión) y desactiva los plugins o versiones retirados.
 
-En `settings.toml`, `[plugins] registry` cambia de dónde se lee el
+En Preferencias → Plugins o en `settings.toml` (`[plugins] registry`) se
+cambia de dónde se lee el
 registro: una URL base que apunte a la carpeta `registry/` o una carpeta
 local (útil para probar un checkout de `plugin-registry`). Las firmas se
 comprueban siempre con la clave de las releases incluida en la app, así que

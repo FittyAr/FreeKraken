@@ -373,14 +373,17 @@ impl Workspace {
                 tab.diff
                     .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
                 tab.history
-                    .update(cx, |view, cx| view.set_settings(diff, cx));
+                    .update(cx, |view, cx| view.set_settings(diff.clone(), cx));
+                if let Some(jj) = &tab.jj.view {
+                    jj.update(cx, |view, cx| view.set_diff_settings(diff, cx));
+                }
             }
         }
         let profile_changed = settings.profile != self.settings.profile;
         if settings.plugins != self.settings.plugins
             || settings.general.locale != self.settings.general.locale
         {
-            self.plugins_settings_changed(&settings);
+            self.plugins_settings_changed(&settings, cx);
         }
         self.settings = settings;
         if profile_changed {
@@ -1422,7 +1425,14 @@ impl Render for Workspace {
             div().into_any_element()
         };
         let right: AnyElement = if self.right_open {
-            self.render_right_panel(cx).into_any_element()
+            match self.render_docked_panel(cx) {
+                Some(docked) => v_flex()
+                    .size_full()
+                    .child(docked)
+                    .child(div().flex_1().min_h_0().child(self.render_right_panel(cx)))
+                    .into_any_element(),
+                None => self.render_right_panel(cx).into_any_element(),
+            }
         } else {
             div().into_any_element()
         };
