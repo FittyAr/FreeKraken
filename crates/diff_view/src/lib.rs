@@ -1433,7 +1433,14 @@ impl Render for DiffView {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
-            .on_action(cx.listener(|this, _: &CloseDiff, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &CloseDiff, window, cx| {
+                // Con la búsqueda abierta, Esc la cierra antes que el diff.
+                if this.search.is_some() {
+                    this.close_search(window, cx);
+                } else {
+                    this.close(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &PreviousFile, window, cx| {
                 this.step_file(-1, window, cx);
             }))

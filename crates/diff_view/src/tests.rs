@@ -375,7 +375,20 @@ fn search_finds_and_steps_through_matches(cx: &mut TestAppContext) {
         assert_eq!(v.search_results(), None);
         assert!(v.is_open());
     });
-    // Con el foco de vuelta en el diff, otro Esc sí lo cierra.
+    // Con el foco en el diff y la búsqueda abierta, Esc también la cierra
+    // primero.
+    cx.dispatch_action(SearchDiff);
+    view.update_in(cx, |v, window, cx| {
+        let focus = v.state().read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.search_results(), None);
+        assert!(v.is_open());
+    });
+    // Sin búsqueda, otro Esc sí cierra el diff.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| !v.is_open()));
