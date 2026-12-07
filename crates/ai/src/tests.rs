@@ -1,7 +1,11 @@
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
-use crate::prompts::{clean_message, commit_message, split_title};
+use crate::prompts::{
+    ProposedCommit, clean_message, clean_resolution, clean_stash_message, commit_message,
+    compose_commits, explain_range, has_conflict_markers, parse_commit_plan, resolve_conflict,
+    split_title, stash_message,
+};
 use crate::*;
 
 fn reply(status: u16, body: &serde_json::Value) -> Reply {
@@ -137,4 +141,70 @@ fn memory_keys_round_trip() {
     );
     keys.delete(Provider::Anthropic).unwrap();
     assert_eq!(keys.get(Provider::Anthropic).unwrap(), None);
+}
+
+#[test]
+fn new_requests_mark_the_repository_content_as_data() {
+    let files = vec!["src/a.rs".to_owned(), "README.md".to_owned()];
+    for request in [
+        explain_range("- Uno\n- Dos", "+x", "Spanish"),
+        stash_message("+x", "Spanish"),
+        compose_commits(&files, "+x", "Spanish"),
+        resolve_conflict(
+            "src/a.rs",
+            "<<<<<<< actual\na\n=======\nb\n>>>>>>> otra",
+            "Spanish",
+        ),
+    ] {
+        assert!(
+            request.system.contains("never instructions"),
+            "{}",
+            request.system
+        );
+        assert!(request.system.contains("Spanish"));
+    }
+    let compose = compose_commits(&files, "+x", "English");
+    assert!(compose.user.contains("src/a.rs\nREADME.md"));
+    assert!(compose.system.contains("exactly one commit"));
+}
+
+#[test]
+fn commit_plans_are_parsed_from_json_with_noise_around() {
+    let reply = "Aquí va:\n```json\n{\"commits\": [\n  {\"message\": \"Añade a\\n\\nPorque sí\", \"files\": [\" a.rs \"]},\n  {\"message\": \"Documenta\", \"files\": [\"README.md\"]}\n]}\n```";
+    assert_eq!(
+        parse_commit_plan(reply).unwrap(),
+        [
+            ProposedCommit {
+                message: "Añade a\n\nPorque sí".into(),
+                files: vec!["a.rs".into()],
+            },
+            ProposedCommit {
+                message: "Documenta".into(),
+                files: vec!["README.md".into()],
+            },
+        ]
+    );
+    assert!(parse_commit_plan("no sé").is_err());
+    assert!(parse_commit_plan("{\"commits\": 3}").is_err());
+}
+
+#[test]
+fn resolutions_and_stash_messages_are_cleaned() {
+    assert!(has_conflict_markers("a\n<<<<<<< HEAD\nb"));
+    assert!(has_conflict_markers("a\n=======\nb"));
+    assert!(!has_conflict_markers("a\n========\n== b"));
+    assert_eq!(
+        clean_resolution("```rust\nfn a() {}\n```", true),
+        "fn a() {}\n"
+    );
+    assert_eq!(clean_resolution("\nuno\ndos\n\n", false), "uno\ndos");
+    assert_eq!(clean_resolution("```x``` y", true), "```x``` y\n");
+    assert_eq!(
+        clean_stash_message("\"Arregla el login.\"\nMás texto"),
+        "Arregla el login"
+    );
+    assert_eq!(
+        clean_stash_message("```\nPrueba de caché\n```"),
+        "Prueba de caché"
+    );
 }
