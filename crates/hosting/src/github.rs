@@ -8,10 +8,11 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitHub {
     http: Http,
+    host: String,
 }
 
 /// URL de la API de un host de GitHub.
@@ -79,6 +80,7 @@ pub(crate) fn pull_of(v: &Value) -> PullRequest {
             .iter()
             .map(|r| r.string("/login"))
             .collect(),
+        author_avatar: v.opt_string("/user/avatar_url"),
     }
 }
 
@@ -100,6 +102,7 @@ pub(crate) fn issue_of(v: &Value) -> Issue {
             .collect(),
         web_url: v.string("/html_url"),
         updated: timestamp(v.str_at("/updated_at")),
+        author_avatar: v.opt_string("/user/avatar_url"),
     }
 }
 
@@ -137,6 +140,7 @@ pub(crate) fn review_of(v: &Value) -> Option<Review> {
         },
         body: v.string("/body"),
         submitted: timestamp(v.str_at("/submitted_at")),
+        author_avatar: v.opt_string("/user/avatar_url"),
     })
 }
 
@@ -145,7 +149,32 @@ pub(crate) fn comment_of(v: &Value) -> Comment {
         author: v.string("/user/login"),
         body: v.string("/body"),
         created: timestamp(v.str_at("/created_at")),
+        author_avatar: v.opt_string("/user/avatar_url"),
     }
+}
+
+/// Usuario de la API de GitHub o de Gitea.
+pub(crate) fn user_of(v: &Value) -> User {
+    User {
+        login: v.string("/login"),
+        name: v
+            .opt_string("/name")
+            .or_else(|| v.opt_string("/full_name"))
+            .filter(|n| !n.is_empty()),
+        avatar_url: v.opt_string("/avatar_url"),
+    }
+}
+
+/// Repo de una URL de la API (`…/repos/dueño/nombre`).
+pub(crate) fn repo_from_api_url(kind: ProviderKind, host: &str, url: &str) -> Option<RepoRef> {
+    let (_, path) = url.split_once("/repos/")?;
+    let (owner, name) = path.trim_end_matches('/').split_once('/')?;
+    Some(RepoRef {
+        kind,
+        host: host.to_owned(),
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+    })
 }
 
 fn check_of(v: &Value) -> CheckRun {
@@ -168,6 +197,7 @@ impl GitHub {
     pub(crate) fn new(account: &Account, token: &str) -> Self {
         Self {
             http: Http::new(api_base(account), Auth::Bearer(token.to_owned())),
+            host: account.host.clone(),
         }
     }
 
@@ -182,12 +212,55 @@ impl Host for GitHub {
     }
 
     fn current_user(&self) -> Result<User> {
-        let v = self.http.get("user", &[])?;
-        Ok(User {
-            login: v.string("/login"),
-            name: v.opt_string("/name"),
-            avatar_url: v.opt_string("/avatar_url"),
-        })
+        Ok(user_of(&self.http.get("user", &[])?))
+    }
+
+    fn collaborators(&self, repo: &RepoRef) -> Result<Vec<User>> {
+        // Los asignables: los colaboradores sin necesitar permiso de push.
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, "assignees"),
+                &[("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .map(user_of)
+            .collect())
+    }
+
+    fn my_items(&self) -> Result<AccountItems> {
+        let search = |q: &str| -> Result<Vec<Value>> {
+            let v = self
+                .http
+                .get("search/issues", &[("q", q), ("per_page", "50")])?;
+            Ok(v.list("/items").into_iter().cloned().collect())
+        };
+        let repo = |v: &Value| {
+            repo_from_api_url(
+                ProviderKind::GitHub,
+                &self.host,
+                v.str_at("/repository_url")?,
+            )
+        };
+        let mut items = AccountItems::default();
+        for q in [
+            "is:open is:pr archived:false author:@me",
+            "is:open is:pr archived:false review-requested:@me",
+        ] {
+            for v in search(q)? {
+                if let Some(repo) = repo(&v) {
+                    items.pulls.push((repo, pull_of(&v)));
+                }
+            }
+        }
+        for v in search("is:open is:issue archived:false assignee:@me")? {
+            if let Some(repo) = repo(&v) {
+                items.issues.push((repo, issue_of(&v)));
+            }
+        }
+        items.dedup();
+        Ok(items)
     }
 
     fn repos(&self) -> Result<Vec<RemoteRepo>> {

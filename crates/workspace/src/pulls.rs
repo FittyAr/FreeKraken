@@ -950,6 +950,7 @@ impl Workspace {
                                             ),
                                             body: r.body.clone(),
                                             created: r.submitted,
+                                            author_avatar: r.author_avatar.clone(),
                                         },
                                         cx,
                                     )

@@ -8,10 +8,11 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Bitbucket {
     http: Http,
+    host: String,
     username: String,
 }
 
@@ -61,6 +62,7 @@ fn pull_of(v: &Value) -> PullRequest {
             .iter()
             .map(|r| r.string("/display_name"))
             .collect(),
+        author_avatar: v.opt_string("/author/links/avatar/href"),
     }
 }
 
@@ -77,6 +79,7 @@ fn issue_of(v: &Value) -> Issue {
         labels: v.opt_string("/kind").into_iter().collect(),
         web_url: v.string("/links/html/href"),
         updated: timestamp(v.str_at("/updated_on")),
+        author_avatar: v.opt_string("/reporter/links/avatar/href"),
     }
 }
 
@@ -93,6 +96,7 @@ impl Bitbucket {
         };
         Self {
             http: Http::new(base, auth),
+            host: account.host.clone(),
             username: account.username.clone(),
         }
     }
@@ -114,6 +118,33 @@ impl Host for Bitbucket {
             name: v.opt_string("/display_name"),
             avatar_url: v.opt_string("/links/avatar/href"),
         })
+    }
+
+    /// Los PRs abiertos de la cuenta. Las issues de Bitbucket no tienen una
+    /// búsqueda por asignado fuera de cada repo.
+    fn my_items(&self) -> Result<AccountItems> {
+        let mut items = AccountItems::default();
+        let pulls = self.http.get_all(
+            &format!("pullrequests/{}", self.username),
+            &[("state", "OPEN")],
+            Paging::BodyNext,
+        )?;
+        for v in &pulls {
+            let Some((owner, name)) = v
+                .str_at("/destination/repository/full_name")
+                .and_then(|f| f.split_once('/'))
+            else {
+                continue;
+            };
+            let repo = RepoRef {
+                kind: ProviderKind::Bitbucket,
+                host: self.host.clone(),
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+            };
+            items.pulls.push((repo, pull_of(v)));
+        }
+        Ok(items)
     }
 
     fn repos(&self) -> Result<Vec<RemoteRepo>> {
@@ -165,6 +196,7 @@ impl Host for Bitbucket {
                 author: c.string("/user/display_name"),
                 body: c.string("/content/raw"),
                 created: timestamp(c.str_at("/created_on")),
+                author_avatar: c.opt_string("/user/links/avatar/href"),
             })
             .collect();
         let checks = self
@@ -283,6 +315,7 @@ impl Host for Bitbucket {
                 author: c.string("/user/display_name"),
                 body: c.string("/content/raw"),
                 created: timestamp(c.str_at("/created_on")),
+                author_avatar: c.opt_string("/user/links/avatar/href"),
             })
             .collect())
     }
@@ -328,6 +361,7 @@ impl Host for Bitbucket {
                     verdict,
                     body: String::new(),
                     submitted: timestamp(p.str_at("/participated_on")),
+                    author_avatar: p.opt_string("/user/links/avatar/href"),
                 })
             })
             .collect())

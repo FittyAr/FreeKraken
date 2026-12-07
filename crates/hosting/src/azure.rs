@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use crate::AccountItems;
 use crate::http::{Auth, Http, Json as _, Paging, encode_segment};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, ListState, MergeMethod,
@@ -14,6 +15,8 @@ const API: (&str, &str) = ("api-version", "7.1");
 
 pub(crate) struct Azure {
     http: Http,
+    host: String,
+    org: String,
 }
 
 fn branch(reference: &str) -> String {
@@ -44,6 +47,8 @@ impl Azure {
             .unwrap_or_else(|| format!("https://dev.azure.com/{}", account.username));
         Self {
             http: Http::new(base, Auth::Basic(String::new(), token.to_owned())),
+            host: account.host.clone(),
+            org: account.username.clone(),
         }
     }
 
@@ -91,6 +96,7 @@ impl Azure {
                 .iter()
                 .map(|r| r.string("/displayName"))
                 .collect(),
+            author_avatar: v.opt_string("/createdBy/imageUrl"),
         }
     }
 
@@ -112,6 +118,38 @@ impl Host for Azure {
             name: v.opt_string("/authenticatedUser/providerDisplayName"),
             avatar_url: None,
         })
+    }
+
+    /// PRs activos de la organización creados por la cuenta o con su
+    /// revisión. Los work items no están cubiertos.
+    fn my_items(&self) -> Result<AccountItems> {
+        let me = self.http.get("_apis/connectionData", &[])?;
+        let id = me.string("/authenticatedUser/id");
+        let mut items = AccountItems::default();
+        for criterion in ["searchCriteria.creatorId", "searchCriteria.reviewerId"] {
+            let found = self.http.get_all(
+                "_apis/git/pullrequests",
+                &[
+                    API,
+                    (criterion, id.as_str()),
+                    ("searchCriteria.status", "active"),
+                ],
+                Paging::Value,
+            )?;
+            for v in &found {
+                let repo = RepoRef {
+                    kind: ProviderKind::AzureDevOps,
+                    host: self.host.clone(),
+                    owner: format!("{}/{}", self.org, v.string("/repository/project/name")),
+                    name: v.string("/repository/name"),
+                };
+                let web = Self::web_base(&repo);
+                let pr = Self::pull_of(&repo, v, &web);
+                items.pulls.push((repo, pr));
+            }
+        }
+        items.dedup();
+        Ok(items)
     }
 
     fn repos(&self) -> Result<Vec<RemoteRepo>> {
@@ -155,6 +193,7 @@ impl Host for Azure {
                 author: c.string("/author/displayName"),
                 body: c.string("/content"),
                 created: timestamp(c.str_at("/publishedDate")),
+                author_avatar: c.opt_string("/author/imageUrl"),
             })
             .collect();
         let checks = self
