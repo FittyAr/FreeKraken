@@ -345,9 +345,10 @@ fn gitea_bitbucket_and_azure() {
         prs[0].web_url,
         "https://dev.azure.com/miorg/Proyecto/_git/app/pullrequest/8"
     );
+    // Sin la API de work items (404), no hay issues que mostrar.
     assert_eq!(
         az.issues(&target, ListState::Open),
-        Err(HostError::Unsupported)
+        Err(HostError::NotFound)
     );
 }
 
@@ -676,6 +677,10 @@ fn sent_to(server: &MockServer, method: &str, path: &str) -> serde_json::Value {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "rutas simuladas y llamadas esperadas"
+)]
 fn assignees_are_read_and_sent() {
     use crate::{IssueUpdate, NewIssue};
     use serde_json::json;
@@ -935,5 +940,255 @@ fn pull_requests_can_be_edited_closed_and_reopened() {
     assert_eq!(
         sent_to(&s, "PATCH", "/P/_apis/git/repositories/app/pullrequests/8"),
         json!({ "title": "Nuevo", "status": "abandoned" })
+    );
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "rutas simuladas y llamadas esperadas"
+)]
+fn azure_work_items_are_issues() {
+    use crate::{IssueState, IssueUpdate, NewIssue};
+    use serde_json::json;
+
+    let s = MockServer::start();
+    let item = |id: u64, state: &str| {
+        format!(
+            r#"{{"id":{id},"fields":{{"System.Title":"Falla {id}","System.Description":"<p>Pasos</p>",
+                "System.State":"{state}","System.TeamProject":"Mi Proyecto",
+                "System.CreatedBy":{{"displayName":"Ana","imageUrl":"https://az.example/ana"}},
+                "System.AssignedTo":{{"displayName":"Luis","uniqueName":"luis@x.com"}},
+                "System.Tags":"ui; urgente","System.ChangedDate":"2026-01-02T03:04:05.123Z"}}}}"#
+        )
+    };
+    s.route(
+        "POST",
+        "/Mi%20Proyecto/_apis/wit/wiql",
+        200,
+        r#"{"workItems":[{"id":3},{"id":9}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/wit/workitems",
+        200,
+        &format!(r#"{{"value":[{},null]}}"#, item(3, "Active")),
+    );
+    s.route(
+        "GET",
+        "/Mi%20Proyecto/_apis/wit/workitemtypes",
+        200,
+        r#"{"value":[{"name":"Task"},{"name":"Bug"}]}"#,
+    );
+    s.route(
+        "POST",
+        "/Mi%20Proyecto/_apis/wit/workitems/$Bug",
+        200,
+        &item(10, "New"),
+    );
+    s.route(
+        "GET",
+        "/Mi%20Proyecto/_apis/wit/workItems/3/comments",
+        200,
+        r#"{"comments":[{"text":"segundo","createdBy":{"displayName":"Luis"},"createdDate":"2026-01-03T00:00:00Z"},
+            {"text":"primero","createdBy":{"displayName":"Ana"},"createdDate":"2026-01-02T00:00:00Z"},
+            {"text":"x","isDeleted":true,"createdDate":"2026-01-01T00:00:00Z"}]}"#,
+    );
+    s.route(
+        "POST",
+        "/Mi%20Proyecto/_apis/wit/workItems/3/comments",
+        200,
+        "{}",
+    );
+    s.route(
+        "GET",
+        "/_apis/wit/workitems/3",
+        200,
+        r#"{"id":3,"fields":{"System.WorkItemType":"User Story"}}"#,
+    );
+    s.route(
+        "GET",
+        "/Mi%20Proyecto/_apis/wit/workitemtypes/User%20Story/states",
+        200,
+        r#"{"value":[{"name":"New","category":"Proposed"},{"name":"Active","category":"InProgress"},
+            {"name":"Closed","category":"Completed"}]}"#,
+    );
+    s.route("PATCH", "/_apis/wit/workitems/3", 200, &item(3, "Closed"));
+
+    let mut org = account(ProviderKind::AzureDevOps, &s);
+    org.username = "miorg".into();
+    let az = connect(&org, "pat");
+    let target = repo(ProviderKind::AzureDevOps, "miorg/Mi Proyecto", "app");
+
+    let issues = az.issues(&target, ListState::Open).unwrap();
+    assert_eq!(issues.len(), 1, "el borrado (null) no cuenta");
+    let issue = &issues[0];
+    assert_eq!(issue.number, 3);
+    assert_eq!(issue.title, "Falla 3");
+    assert_eq!(issue.author, "Ana");
+    assert_eq!(issue.labels, ["ui", "urgente"]);
+    assert_eq!(issue.assignees, ["luis@x.com"]);
+    assert_eq!(issue.state, IssueState::Open);
+    assert_eq!(
+        issue.web_url,
+        format!("{}/Mi%20Proyecto/_workitems/edit/3", s.base)
+    );
+    let requests = s.requests();
+    let wiql = requests.iter().find(|r| r.method == "POST").unwrap();
+    assert!(wiql.target.contains("%24top=200") || wiql.target.contains("$top=200"));
+    let query: serde_json::Value = serde_json::from_str(&wiql.body).unwrap();
+    let query = query["query"].as_str().unwrap();
+    assert!(query.contains("[System.TeamProject] = @project"), "{query}");
+    assert!(query.contains("NOT IN ('Closed'"), "{query}");
+    assert!(
+        query.ends_with("ORDER BY [System.ChangedDate] DESC"),
+        "{query}"
+    );
+    let batch = requests
+        .iter()
+        .find(|r| r.target.starts_with("/_apis/wit/workitems?"))
+        .unwrap();
+    assert!(
+        batch.target.contains("ids=3%2C9") || batch.target.contains("ids=3,9"),
+        "{}",
+        batch.target
+    );
+
+    // Crear usa el primer tipo disponible y JSON Patch.
+    let created = az
+        .create_issue(
+            &target,
+            &NewIssue {
+                title: "Nueva".into(),
+                body: "Texto".into(),
+                labels: vec!["ui".into()],
+                assignees: vec!["luis@x.com".into()],
+            },
+        )
+        .unwrap();
+    assert_eq!(created.number, 10);
+    let create = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.contains("/workitems/$Bug"))
+        .unwrap();
+    assert_eq!(
+        create.header("content-type"),
+        Some("application/json-patch+json")
+    );
+    let ops: serde_json::Value = serde_json::from_str(&create.body).unwrap();
+    assert_eq!(
+        ops,
+        json!([
+            { "op": "add", "path": "/fields/System.Title", "value": "Nueva" },
+            { "op": "add", "path": "/fields/System.Description", "value": "Texto" },
+            { "op": "add", "path": "/fields/System.Tags", "value": "ui" },
+            { "op": "add", "path": "/fields/System.AssignedTo", "value": "luis@x.com" },
+        ])
+    );
+
+    // Comentarios, del más antiguo al más nuevo.
+    let comments = az.issue_comments(&target, 3).unwrap();
+    let bodies: Vec<&str> = comments.iter().map(|c| c.body.as_str()).collect();
+    assert_eq!(bodies, ["primero", "segundo"]);
+    az.comment(&target, Thread::Issue(3), "Lo miro").unwrap();
+    let post = s
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST" && r.target.contains("/comments"))
+        .unwrap();
+    assert!(post.target.contains("api-version=7.1-preview.4"));
+    assert_eq!(post.body, r#"{"text":"Lo miro"}"#);
+
+    // Cerrar busca el estado de la categoría «Completed» del tipo.
+    let closed = az
+        .update_issue(
+            &target,
+            3,
+            &IssueUpdate {
+                open: Some(false),
+                ..IssueUpdate::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(closed.state, IssueState::Closed);
+    let patch = s
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&patch.body).unwrap(),
+        json!([{ "op": "add", "path": "/fields/System.State", "value": "Closed" }])
+    );
+}
+
+#[test]
+fn azure_collaborators_and_assigned_work_items() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/_apis/projects/P/teams",
+        200,
+        r#"{"value":[{"id":"t1","name":"A"},{"id":"t2","name":"B"},{"id":"t3","name":"C"}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/projects/P/teams/t1/members",
+        200,
+        r#"{"value":[{"identity":{"displayName":"Ana","uniqueName":"ana@x.com","imageUrl":"i"}}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/projects/P/teams/t2/members",
+        200,
+        r#"{"value":[{"identity":{"displayName":"Ana","uniqueName":"ana@x.com"}},
+            {"identity":{"displayName":"Luis","uniqueName":"luis@x.com"}}]}"#,
+    );
+    // El equipo t3 falla (sin ruta): se salta.
+    s.route(
+        "GET",
+        "/_apis/connectionData",
+        200,
+        r#"{"authenticatedUser":{"id":"me"}}"#,
+    );
+    s.route("GET", "/_apis/git/pullrequests", 200, r#"{"value":[]}"#);
+    s.route(
+        "POST",
+        "/_apis/wit/wiql",
+        200,
+        r#"{"workItems":[{"id":4}]}"#,
+    );
+    s.route(
+        "GET",
+        "/_apis/wit/workitems",
+        200,
+        r#"{"value":[{"id":4,"fields":{"System.Title":"Mía","System.State":"New",
+            "System.TeamProject":"P"}}]}"#,
+    );
+    let mut org = account(ProviderKind::AzureDevOps, &s);
+    org.username = "miorg".into();
+    let az = connect(&org, "pat");
+    let target = repo(ProviderKind::AzureDevOps, "miorg/P", "app");
+
+    let people = az.collaborators(&target).unwrap();
+    let logins: Vec<&str> = people.iter().map(|u| u.login.as_str()).collect();
+    assert_eq!(logins, ["ana@x.com", "luis@x.com"]);
+    assert_eq!(people[0].avatar_url.as_deref(), Some("i"));
+
+    let mine = az.my_items().unwrap();
+    assert_eq!(mine.issues.len(), 1);
+    let (project, issue) = &mine.issues[0];
+    assert_eq!(project, &repo(ProviderKind::AzureDevOps, "miorg/P", "P"));
+    assert_eq!(issue.title, "Mía");
+    let wiql = s
+        .requests()
+        .into_iter()
+        .find(|r| r.target.starts_with("/_apis/wit/wiql"))
+        .unwrap();
+    assert!(
+        wiql.body.contains("[System.AssignedTo] = @Me"),
+        "{}",
+        wiql.body
     );
 }

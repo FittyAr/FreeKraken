@@ -586,11 +586,14 @@ fn azure_full_flow() {
         .unwrap();
     host.merge_pull_request(&target, 7, MergeMethod::Squash)
         .unwrap();
-    // Los work items no están cubiertos.
-    assert_eq!(
-        host.issues(&target, ListState::Open),
-        Err(HostError::Unsupported)
+    // Las issues son los work items del proyecto.
+    s.route(
+        "POST",
+        "/Proyecto/_apis/wit/wiql",
+        200,
+        r#"{"workItems":[]}"#,
     );
+    assert_eq!(host.issues(&target, ListState::Open), Ok(Vec::new()));
     let mine = host.my_items().unwrap();
     // Creador y revisor devuelven el mismo PR: aparece una vez.
     assert_eq!(mine.pulls.len(), 1);

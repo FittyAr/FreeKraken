@@ -206,6 +206,18 @@ impl Http {
 
     /// POST, PUT o PATCH con cuerpo JSON (o sin cuerpo con `Value::Null`).
     pub(crate) fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
+        self.send_as(method, path, body, "application/json")
+    }
+
+    /// Como [`Http::send`], con otro tipo de contenido para el cuerpo
+    /// (`application/json-patch+json` en los work items de Azure DevOps).
+    pub(crate) fn send_as(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        content_type: &str,
+    ) -> Result<Value> {
         let url = self.url(path);
         let req = match method {
             "PUT" => self.agent.put(url),
@@ -216,7 +228,7 @@ impl Http {
         let result = if body.is_null() {
             req.send_empty()
         } else {
-            req.content_type("application/json").send(body.to_string())
+            req.content_type(content_type).send(body.to_string())
         };
         Self::finish(result).map(|(value, _)| value)
     }
