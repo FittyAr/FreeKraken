@@ -377,6 +377,87 @@ fn compare_two_commits_like_git_diff() {
 }
 
 #[test]
+fn compare_commit_with_working_tree_like_git_diff() {
+    let repo = TestRepo::new();
+    let base = repo.commit("a.txt", "uno\n", "Base");
+    repo.commit("borrado.txt", "adiós\n", "Añade borrado");
+    repo.commit("igual.txt", "igual\n", "Añade igual");
+    repo.commit("b.txt", "be\n", "Añade b");
+    // Cambios en disco, en el índice y otros que se anulan entre sí.
+    repo.write("a.txt", "uno\ndos\n");
+    std::fs::remove_file(repo.path().join("borrado.txt")).unwrap();
+    repo.write("preparado.txt", "nuevo\n");
+    repo.git(&["add", "preparado.txt"]);
+    repo.write("b.txt", "be cambiado\n");
+    repo.git(&["add", "b.txt"]);
+    repo.write("b.txt", "be\n");
+    repo.write("sin_seguir.txt", "no cuenta\n");
+
+    let gix = open(&repo);
+    let files = gix.compare(oid(&base), Oid::ZERO).unwrap();
+    let summary: Vec<_> = files
+        .iter()
+        .map(|f| {
+            (
+                f.path.display().to_string(),
+                f.status,
+                f.additions,
+                f.deletions,
+            )
+        })
+        .collect();
+    let expected = repo.git(&["diff", "--name-status", &base]);
+    assert_eq!(
+        expected.trim(),
+        "M\ta.txt\nA\tb.txt\nA\tigual.txt\nA\tpreparado.txt"
+    );
+    assert_eq!(
+        summary,
+        [
+            ("a.txt".to_owned(), FileStatus::Modified, 1, 0),
+            ("b.txt".to_owned(), FileStatus::Added, 1, 0),
+            ("igual.txt".to_owned(), FileStatus::Added, 1, 0),
+            ("preparado.txt".to_owned(), FileStatus::Added, 1, 0),
+        ]
+    );
+
+    // Desde HEAD: el borrado en disco cuenta y el cambio anulado en b no.
+    let head = repo.head();
+    let from_head = gix.compare(oid(&head), Oid::ZERO).unwrap();
+    let names: Vec<_> = from_head
+        .iter()
+        .map(|f| (f.path.display().to_string(), f.status))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("a.txt".to_owned(), FileStatus::Modified),
+            ("borrado.txt".to_owned(), FileStatus::Deleted),
+            ("preparado.txt".to_owned(), FileStatus::Added),
+        ]
+    );
+
+    let diff = gix
+        .compare_file_diff(oid(&base), Oid::ZERO, Path::new("a.txt"), 3)
+        .unwrap();
+    assert_eq!(diff.status, FileStatus::Modified);
+    assert!(
+        diff.to_patch().contains(" uno\n+dos\n"),
+        "{}",
+        diff.to_patch()
+    );
+    assert_eq!(diff.new_blob, None);
+    let staged = gix
+        .compare_file_diff(oid(&base), Oid::ZERO, Path::new("preparado.txt"), 3)
+        .unwrap();
+    assert!(staged.new_blob.is_some());
+    assert!(matches!(
+        gix.compare_file_diff(oid(&base), Oid::ZERO, Path::new("sin_seguir.txt"), 3),
+        Err(GitError::ObjectNotFound(_))
+    ));
+}
+
+#[test]
 fn huge_files_are_flagged_instead_of_diffed() {
     let repo = TestRepo::new();
     let line = "x".repeat(1023) + "\n";

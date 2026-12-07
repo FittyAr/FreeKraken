@@ -83,6 +83,14 @@ pub struct DiffTarget {
     pub wip: Option<WipSide>,
 }
 
+impl DiffTarget {
+    /// Compara `base` con el árbol de trabajo: el lado nuevo es el disco
+    /// (`commit` es [`Oid::ZERO`], como en `git diff --raw`).
+    pub fn is_workdir(&self) -> bool {
+        self.wip.is_none() && self.commit.is_zero()
+    }
+}
+
 /// Acción sobre un archivo entero del WIP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WipAction {
@@ -384,6 +392,26 @@ impl DiffView {
         Some((ix, target.files.len()))
     }
 
+    /// El lado nuevo es un commit (no el WIP ni el árbol de trabajo): tiene
+    /// sentido pedir su historial o su blame.
+    fn commit_side(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|t| t.wip.is_none() && !t.is_workdir())
+    }
+
+    /// «base → destino» al comparar dos commits o un commit con el disco.
+    fn compared_label(&self) -> Option<String> {
+        let target = self.target.as_ref().filter(|t| t.wip.is_none())?;
+        let base = target.base?;
+        let to = if target.is_workdir() {
+            t("diff.workdir")
+        } else {
+            target.commit.short(7)
+        };
+        Some(format!("{} → {to}", base.short(7)))
+    }
+
     /// Lado del WIP que se muestra, si es un diff de cambios sin commitear.
     pub fn wip_side(&self) -> Option<WipSide> {
         self.target.as_ref().and_then(|t| t.wip)
@@ -628,24 +656,18 @@ impl DiffView {
                         }),
                 )
             })
-            .when_some(
-                self.target
-                    .as_ref()
-                    .filter(|t| t.wip.is_none())
-                    .and_then(|t| Some((t.base?, t.commit))),
-                |this, (base, commit)| {
-                    this.child(
-                        div()
-                            .flex_shrink_0()
-                            .px_1()
-                            .rounded(theme.radius)
-                            .bg(theme.muted)
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(format!("{} → {}", base.short(7), commit.short(7))),
-                    )
-                },
-            )
+            .when_some(self.compared_label(), |this, label| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(label),
+                )
+            })
             .when_some(diff.and_then(|d| d.old_path.as_ref()), |this, old| {
                 this.child(
                     div()
@@ -723,7 +745,7 @@ impl DiffView {
                     .disabled(at_last)
                     .on_click(cx.listener(|this, _, window, cx| this.step_file(1, window, cx))),
             )
-            .when(self.history_button && self.wip_side().is_none(), |this| {
+            .when(self.history_button && self.commit_side(), |this| {
                 this.child(
                     Button::new("diff-history")
                         .ghost()
@@ -740,7 +762,7 @@ impl DiffView {
                         })),
                 )
             })
-            .when(self.wip_side().is_none(), |this| {
+            .when(self.commit_side(), |this| {
                 this.child(
                     Button::new("diff-blame")
                         .ghost()

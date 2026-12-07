@@ -20,6 +20,12 @@ impl Oid {
         len: 20,
     };
 
+    /// Si es el oid nulo. En una comparación, el lado nulo es el árbol de
+    /// trabajo (la misma convención que `git diff --raw`).
+    pub fn is_zero(&self) -> bool {
+        self.bytes.iter().all(|b| *b == 0)
+    }
+
     /// Crea un `Oid` desde 20 o 32 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != 20 && bytes.len() != 32 {

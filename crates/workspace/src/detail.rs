@@ -28,6 +28,14 @@ use gpui::{
 use crate::Workspace;
 
 impl Workspace {
+    /// Compara `base` con el árbol de trabajo en la pestaña activa (GRAPH-17).
+    pub fn compare_with_workdir(&mut self, base: Oid, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            tab.repo
+                .update(cx, |repo, cx| repo.compare_with_workdir(base, cx));
+        }
+    }
+
     pub(crate) fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = v_flex()
             .id("right-panel")
@@ -192,6 +200,12 @@ impl Workspace {
                 .unwrap_or_default()
         };
         let side = |key: &str, oid: Oid, cx: &App| {
+            if oid.is_zero() {
+                return v_flex()
+                    .gap_0p5()
+                    .child(label(&t(key), cx))
+                    .child(div().child(t("right.compare_workdir")));
+            }
             v_flex().gap_0p5().child(label(&t(key), cx)).child(
                 h_flex()
                     .gap_2()
@@ -218,7 +232,11 @@ impl Workspace {
                             .flex_1()
                             .text_base()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(t("right.compare_title")),
+                            .child(t(if comparison.to_workdir() {
+                                "right.compare_workdir_title"
+                            } else {
+                                "right.compare_title"
+                            })),
                     )
                     .child(
                         Button::new("close-compare")

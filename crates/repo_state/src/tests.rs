@@ -300,3 +300,54 @@ fn head_contains_its_ancestors_only(cx: &mut TestAppContext) {
         assert_eq!(snapshot.head_contains(tema.parse().unwrap()), Some(false));
     });
 }
+
+#[gpui::test]
+fn compares_a_commit_with_the_working_tree(cx: &mut TestAppContext) {
+    use crate::{CompareState, NodeId};
+    use freekraken_git::Oid;
+
+    let repo = TestRepo::new();
+    let base: Oid = repo.commit("a.txt", "uno\n", "Base").parse().unwrap();
+    repo.commit("b.txt", "be\n", "Añade b");
+    repo.write("a.txt", "uno\ndos\n");
+    let entity = open(cx, &repo);
+    let files = |cx: &mut TestAppContext| {
+        entity.read_with(cx, |r, _| match r.comparison() {
+            CompareState::Ready(c) => {
+                assert!(c.to_workdir());
+                assert_eq!(c.base, base);
+                c.files
+                    .iter()
+                    .map(|f| f.path.display().to_string())
+                    .collect::<Vec<_>>()
+            }
+            other => panic!("sin comparación: {other:?}"),
+        })
+    };
+
+    // Desde el menú del commit: lo selecciona y el WIP es la pareja.
+    entity.update(cx, |r, cx| r.compare_with_workdir(base, cx));
+    cx.run_until_parked();
+    assert_eq!(files(cx), ["a.txt", "b.txt"]);
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selected(), Some(NodeId::Commit(base)));
+        assert_eq!(r.compare_partner(), Some(Oid::ZERO));
+    });
+
+    // Un cambio en disco se refleja sin volver a pedir la comparación.
+    repo.write("c.txt", "ce\n");
+    repo.git(&["add", "c.txt"]);
+    entity.update(cx, Repository::refresh_status);
+    cx.run_until_parked();
+    assert_eq!(files(cx), ["a.txt", "b.txt", "c.txt"]);
+
+    // Con el WIP seleccionado, Ctrl+clic en un commit compara con el disco.
+    entity.update(cx, |r, cx| r.select(NodeId::Wip, cx));
+    entity.update(cx, |r, cx| r.compare_with(base, cx));
+    cx.run_until_parked();
+    assert_eq!(files(cx), ["a.txt", "b.txt", "c.txt"]);
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selected(), Some(NodeId::Wip));
+        assert_eq!(r.compare_partner(), Some(base));
+    });
+}

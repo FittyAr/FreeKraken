@@ -5,6 +5,7 @@
 
 mod history;
 mod hunks;
+mod workdir;
 mod worktree;
 
 use std::path::{Path, PathBuf};
@@ -279,6 +280,9 @@ impl RepoReader for GixRepo {
 
     fn compare(&self, base: Oid, target: Oid) -> Result<Vec<FileChange>> {
         let repo = self.local();
+        if target.is_zero() {
+            return workdir::compare(&repo, base);
+        }
         let changes = compare_changes(&repo, base, target)?;
         summarize_changes(&repo, &changes)
     }
@@ -291,6 +295,9 @@ impl RepoReader for GixRepo {
         context: u32,
     ) -> Result<FileDiff> {
         let repo = self.local();
+        if target.is_zero() {
+            return workdir::file_diff(&repo, base, path, context);
+        }
         let changes = compare_changes(&repo, base, target)?;
         file_diff(&repo, &changes, path, context)
     }

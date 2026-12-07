@@ -390,7 +390,9 @@ impl GitCli {
             (None, Some(commit)) => {
                 args.push(format!("{commit}^!").into());
             }
-            _ => {}
+            // `base` frente al árbol de trabajo.
+            (Some(base), None) => args.push(base.to_string().into()),
+            (None, None) => {}
         }
         args.push("--".into());
         args.push(path.as_os_str().to_owned());

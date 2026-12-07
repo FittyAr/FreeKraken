@@ -17,7 +17,7 @@ use std::sync::Arc;
 use freekraken_git::{RefKind, RefLabel};
 use freekraken_graph::Row;
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{GraphItem, LoadState, RepoEvent, RepoSnapshot, Repository};
+use freekraken_repo_state::{GraphItem, LoadState, NodeId, RepoEvent, RepoSnapshot, Repository};
 use freekraken_settings::GraphSettings;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::{IconName, lane_color};
@@ -334,9 +334,21 @@ impl GraphView {
                 GraphItem::Commit(c) => Some(c.oid),
                 _ => None,
             });
-        match oid {
-            Some(oid) => self.repo.update(cx, |repo, cx| repo.compare_with(oid, cx)),
-            None => self.select_index(ix, cx),
+        let wip = matches!(
+            self.repo.read(cx).snapshot().and_then(|s| s.items.get(ix)),
+            Some(GraphItem::Wip(_))
+        );
+        let selected = match self.repo.read(cx).selected() {
+            Some(NodeId::Commit(oid)) => Some(oid),
+            _ => None,
+        };
+        match (oid, wip, selected) {
+            (Some(oid), _, _) => self.repo.update(cx, |repo, cx| repo.compare_with(oid, cx)),
+            // WIP + commit: el commit frente al árbol de trabajo.
+            (None, true, Some(base)) => self
+                .repo
+                .update(cx, |repo, cx| repo.compare_with_workdir(base, cx)),
+            _ => self.select_index(ix, cx),
         }
     }
 
@@ -811,7 +823,11 @@ impl Render for GraphView {
                             .flatten();
                         let data = RowData {
                             selected: is_selected,
-                            compared: partner.is_some() && item.oid() == partner,
+                            compared: match partner {
+                                // El árbol de trabajo es la fila del WIP.
+                                Some(p) if p.is_zero() => matches!(item, GraphItem::Wip(_)),
+                                p => p.is_some() && item.oid() == p,
+                            },
                             ix,
                             row: list_snapshot.rows[ix].clone(),
                             item,

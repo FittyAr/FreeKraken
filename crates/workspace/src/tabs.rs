@@ -354,7 +354,10 @@ impl Workspace {
                 self.sync_hosting(repo, false, cx);
                 self.sync_wip_diff(repo, window, cx);
                 self.sync_conflict_view(repo, window, cx);
+                self.reload_workdir_diff(repo, window, cx);
             }
+            // La comparación con el árbol de trabajo se recalculó.
+            RepoEvent::DetailChanged => self.reload_workdir_diff(repo, window, cx),
             RepoEvent::OperationFinished => self.on_operation_finished(repo, window, cx),
             _ => {}
         }
@@ -530,6 +533,23 @@ impl Workspace {
         let diff = tab.diff.clone();
         diff.update(cx, |diff, cx| diff.open(target, window, cx));
         cx.notify();
+    }
+
+    /// El diff abierto compara un commit con el árbol de trabajo: se vuelve
+    /// a calcular porque el disco pudo cambiar.
+    fn reload_workdir_diff(
+        &mut self,
+        repo: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|t| t.repo == *repo) else {
+            return;
+        };
+        let diff = tab.diff.clone();
+        if diff.read(cx).target().is_some_and(DiffTarget::is_workdir) {
+            diff.update(cx, |diff, cx| diff.reload(window, cx));
+        }
     }
 
     /// Vista de diff de la pestaña activa (para tests y para la barra de estado).

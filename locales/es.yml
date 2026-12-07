@@ -52,12 +52,14 @@ left:
   filter: "Filtrar (Ctrl+Alt+F)"
   pulls: "Pull requests"
 right:
-  compare_hint: "Ctrl+clic en otro commit para compararlos"
-  compare_hint_mac: "⌘+clic en otro commit para compararlos"
+  compare_hint: "Ctrl+clic en otro commit o en los cambios en curso para compararlos"
+  compare_hint_mac: "⌘+clic en otro commit o en los cambios en curso para compararlos"
   compare_title: "Comparación de commits"
   compare_close: "Cerrar la comparación"
   compare_base: "Desde"
   compare_target: "Hasta"
+  compare_workdir: "Árbol de trabajo"
+  compare_workdir_title: "Commit frente al árbol de trabajo"
   title: "Commit"
   empty: "Selecciona un commit o los cambios en curso"
   loading: "Cargando commit…"
@@ -179,6 +181,7 @@ diff:
   history: "Historial del archivo"
   blame: "Blame: quién cambió cada línea"
   renamed_from: "renombrado desde %{path}"
+  workdir: "árbol de trabajo"
 
 history:
   back: "Volver (Esc)"
@@ -401,6 +404,7 @@ menu:
   delete_anyway: "Borrar igualmente"
   copy_name: "Copiar nombre"
   copy_sha: "Copiar SHA"
+  compare_workdir: "Comparar con el árbol de trabajo"
   stash_apply: "Aplicar"
   stash_pop: "Aplicar y borrar"
   stash_drop: "Borrar"

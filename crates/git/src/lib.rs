@@ -143,9 +143,12 @@ pub trait RepoReader: Send + Sync {
     fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff>;
 
     /// Archivos que cambian de `base` a `target` (dos commits cualesquiera).
+    /// Con `target` igual a [`Oid::ZERO`] compara `base` con el árbol de
+    /// trabajo, como `git diff <base>`: los archivos sin seguir no cuentan.
     fn compare(&self, base: Oid, target: Oid) -> Result<Vec<FileChange>>;
 
-    /// Diff de un archivo entre dos commits cualesquiera.
+    /// Diff de un archivo entre dos commits cualesquiera (o entre `base` y
+    /// el árbol de trabajo si `target` es [`Oid::ZERO`]).
     fn compare_file_diff(
         &self,
         base: Oid,

@@ -598,12 +598,21 @@ impl Workspace {
         let root = self
             .active_tab()
             .map(|tab| tab.repo.read(cx).path().to_path_buf());
+        // Frente al árbol de trabajo (`commit` nulo) se restaura la versión
+        // del commit base y la herramienta externa compara con el disco.
+        let workdir = commit.is_zero();
+        let restore_from = if workdir {
+            base.unwrap_or(commit)
+        } else {
+            commit
+        };
+        let tool_commit = (!workdir).then_some(commit);
         let restore = {
             let path = path.to_path_buf();
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                     let op = Operation::RestoreFile {
-                        commit,
+                        commit: restore_from,
                         path: path.clone(),
                     };
                     this.run_confirmed(op, t("menu.restore_title"), window, cx);
@@ -614,7 +623,7 @@ impl Workspace {
             let path = path.to_path_buf();
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-                    this.launch_difftool(&path, Some(commit), base, window, cx);
+                    this.launch_difftool(&path, tool_commit, base, window, cx);
                 },
             ) as MenuAction
         };
