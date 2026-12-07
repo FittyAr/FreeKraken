@@ -284,6 +284,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
+        self.watch_tutorial_tab(cx);
         self.services.usage.record(&UsageEvent::RepoOpened);
         if activate || self.active.is_none() {
             self.activate_tab(self.tabs.len() - 1, window, cx);
@@ -667,10 +668,9 @@ impl Workspace {
         }
     }
 
-    /// Guarda las pestañas abiertas en segundo plano.
-    pub(crate) fn save_session(&self, cx: &mut Context<Self>) {
-        let tabs: Vec<TabToSave> = self
-            .tabs
+    /// Pestañas a guardar en la sesión.
+    fn session_tabs(&self) -> Vec<TabToSave> {
+        self.tabs
             .iter()
             .enumerate()
             .filter_map(|(ix, tab)| {
@@ -680,7 +680,19 @@ impl Workspace {
                     active: self.active == Some(ix),
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    /// Guarda las pestañas ya, sin esperar (antes de cambiar de perfil).
+    pub(crate) fn save_session_now(&self) {
+        if let Err(err) = session::save(&self.services.db, PROFILE, &self.session_tabs()) {
+            tracing::warn!(%err, "no se pudo guardar la sesión");
+        }
+    }
+
+    /// Guarda las pestañas abiertas en segundo plano.
+    pub(crate) fn save_session(&self, cx: &mut Context<Self>) {
+        let tabs = self.session_tabs();
         let db = self.services.db.clone();
         cx.background_spawn(async move {
             if let Err(err) = session::save(&db, PROFILE, &tabs) {

@@ -36,6 +36,9 @@ pub struct Services {
     pub ai_keys: Arc<dyn freekraken_ai::KeyStore>,
     /// Cómo se actualiza esta compilación (lo muestra «Acerca de»).
     pub updates: UpdateSupport,
+    /// Perfiles entre los que se puede cambiar sin reiniciar (`None`: no se
+    /// puede, como en los tests).
+    pub profiles: Option<crate::profiles::Profiles>,
 }
 
 /// Busca e instala la última versión publicada. Recibe el repositorio
@@ -99,6 +102,7 @@ impl Services {
             tokens: Arc::new(freekraken_hosting::MemoryStore::default()),
             ai_keys: Arc::new(freekraken_ai::MemoryKeys::default()),
             updates: UpdateSupport::Unavailable,
+            profiles: None,
         })
     }
 }

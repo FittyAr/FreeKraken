@@ -381,7 +381,7 @@ impl Workspace {
     }
 
     #[allow(clippy::too_many_lines, reason = "diálogo declarativo")]
-    fn show_askpass(
+    pub(crate) fn show_askpass(
         &mut self,
         request: freekraken_askpass::Request,
         window: &mut Window,

@@ -1,9 +1,15 @@
 //! Asistente de IA con clave propia: mensaje de commit, explicación de un
-//! commit y descripción de PR.
+//! commit o de un rango, descripción de PR, mensaje de stash, componer
+//! commits y ayuda con conflictos.
+//!
+//! Lo que cambia el repo (componer commits, resolver un conflicto) se
+//! muestra antes para que el usuario lo revise y lo acepte.
 //!
 //! Nada se envía hasta que el usuario lanza una acción y acepta el aviso de
 //! privacidad. Solo viaja lo que la acción necesita (diff y mensajes), nunca
 //! rutas del disco ni datos de la cuenta.
+
+use std::path::PathBuf;
 
 use freekraken_ai::{AiError, Config, Provider, Request, prompts};
 use freekraken_git::Oid;
@@ -22,6 +28,7 @@ use gpui::{
 
 use crate::Workspace;
 use crate::pulls::PullForm;
+use freekraken_repo_state::Operation;
 use freekraken_telemetry::ACTIVITY_TARGET;
 
 /// Acción de IA pendiente (se repite tras aceptar el aviso o guardar la
@@ -39,6 +46,41 @@ pub(crate) enum AiAction {
         target: String,
         remote: String,
     },
+    /// Explicación de los commits entre dos (los de la comparación).
+    ExplainRange { from: Oid, to: Oid },
+    /// Guardar los cambios en un stash con un mensaje generado.
+    StashMessage,
+    /// Propuesta para repartir lo preparado en varios commits.
+    ComposeCommits,
+    /// Propuesta de resolución de un archivo en conflicto (relativo a la
+    /// raíz).
+    ResolveConflict(PathBuf),
+}
+
+/// Petición lista y lo que hace falta para usar la respuesta.
+struct Prepared {
+    request: Request,
+    /// Archivos preparados (componer commits).
+    staged: Vec<PathBuf>,
+    /// El archivo en conflicto terminaba en salto de línea.
+    trailing_newline: bool,
+}
+
+impl Prepared {
+    fn new(request: Request) -> Self {
+        Self {
+            request,
+            staged: Vec::new(),
+            trailing_newline: false,
+        }
+    }
+}
+
+/// Respuesta del modelo y su contexto.
+pub(crate) struct Answer {
+    pub text: String,
+    pub staged: Vec<PathBuf>,
+    pub trailing_newline: bool,
 }
 
 /// Por qué no se pudo completar una acción.
@@ -98,8 +140,109 @@ pub(crate) fn staged_diff(git: &GitCli) -> Result<String, String> {
     )
 }
 
+/// Diff de todos los cambios sin commitear (preparados o no) y la lista de
+/// archivos nuevos, que `git diff` no muestra.
+fn working_diff(git: &GitCli) -> Result<String, String> {
+    let mut diff = git_text(
+        git,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "HEAD",
+            "--no-color",
+            "--no-ext-diff",
+        ],
+    )?;
+    let untracked = git_text(
+        git,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    if !untracked.trim().is_empty() {
+        diff.push_str("\nUntracked files:\n");
+        diff.push_str(&untracked);
+    }
+    Ok(diff)
+}
+
 /// Arma la petición de `action` leyendo lo necesario del repo.
-fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Request, String> {
+fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Prepared, String> {
+    let ready = |request| Ok(Prepared::new(request));
+    match action {
+        AiAction::ExplainRange { from, to } => {
+            let range = format!("{from}..{to}");
+            let log = git_text(
+                git,
+                &[
+                    "log",
+                    "--reverse",
+                    "--no-color",
+                    "--format=- %s%n%b",
+                    &range,
+                ],
+            )?;
+            if log.trim().is_empty() {
+                return Err(t("ai.no_commits_range"));
+            }
+            let diff = git_text(
+                git,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    &from.to_string(),
+                    &to.to_string(),
+                ],
+            )?;
+            ready(prompts::explain_range(&log, &diff, language))
+        }
+        AiAction::StashMessage => {
+            let diff = working_diff(git)?;
+            if diff.trim().is_empty() {
+                return Err(t("ops.nothing_to_stash"));
+            }
+            ready(prompts::stash_message(&diff, language))
+        }
+        AiAction::ComposeCommits => {
+            let staged = git.staged_paths().map_err(|err| err.to_string())?;
+            if staged.is_empty() {
+                return Err(t("ai.nothing_staged"));
+            }
+            let diff = staged_diff(git)?;
+            let files: Vec<String> = staged.iter().map(|p| p.display().to_string()).collect();
+            Ok(Prepared {
+                request: prompts::compose_commits(&files, &diff, language),
+                staged,
+                trailing_newline: false,
+            })
+        }
+        AiAction::ResolveConflict(path) => {
+            let [ours, base, theirs] = crate::sequence::conflict_labels();
+            let text = git
+                .conflict_text(path, [&ours, &base, &theirs])
+                .map_err(|err| err.to_string())?;
+            Ok(Prepared {
+                request: prompts::resolve_conflict(&path.display().to_string(), &text, language),
+                staged: Vec::new(),
+                trailing_newline: text.ends_with('\n'),
+            })
+        }
+        AiAction::CommitMessage | AiAction::ExplainCommit(_) | AiAction::PullDescription { .. } => {
+            build_basic_request(action, git, language).map(Prepared::new)
+        }
+    }
+}
+
+/// Peticiones de las acciones de siempre.
+fn build_basic_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Request, String> {
     match action {
         AiAction::CommitMessage => {
             let diff = staged_diff(git)?;
@@ -163,6 +306,7 @@ fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Requ
             )?;
             Ok(prompts::pull_description(branch, &log, &diff, language))
         }
+        _ => Err(t("ai.nothing_staged")),
     }
 }
 
@@ -201,8 +345,14 @@ impl Workspace {
             if provider.requires_key() && key.as_deref().is_none_or(|k| k.trim().is_empty()) {
                 return Err(AiFailure::NeedsKey);
             }
-            let request = build_request(&job, &git, language).map_err(AiFailure::Git)?;
-            freekraken_ai::complete(&config, key.as_deref(), &request).map_err(AiFailure::Ai)
+            let prepared = build_request(&job, &git, language).map_err(AiFailure::Git)?;
+            let text = freekraken_ai::complete(&config, key.as_deref(), &prepared.request)
+                .map_err(AiFailure::Ai)?;
+            Ok(Answer {
+                text,
+                staged: prepared.staged,
+                trailing_newline: prepared.trailing_newline,
+            })
         });
         self.ai_busy = true;
         tracing::info!(target: ACTIVITY_TARGET, "{}", t("ai.working"));
@@ -211,7 +361,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.ai_busy = false;
                 match result {
-                    Ok(text) => this.deliver_ai(action, &repo, &text, window, cx),
+                    Ok(answer) => this.deliver_ai(action, &repo, &answer, window, cx),
                     Err(AiFailure::NeedsKey) => this.open_ai_key(Some(action), window, cx),
                     Err(AiFailure::Git(err)) => crate::view::notify_error(window, err, cx),
                     Err(AiFailure::Ai(err)) => {
@@ -226,14 +376,15 @@ impl Workspace {
     }
 
     /// Coloca el resultado donde corresponde.
-    fn deliver_ai(
+    pub(crate) fn deliver_ai(
         &mut self,
         action: AiAction,
         repo: &Entity<Repository>,
-        text: &str,
+        answer: &Answer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let text = answer.text.as_str();
         match action {
             AiAction::CommitMessage => {
                 let message = prompts::clean_message(text);
@@ -244,7 +395,49 @@ impl Workspace {
                 tracing::info!(target: ACTIVITY_TARGET, "{}", t("ai.commit_ready"));
             }
             AiAction::ExplainCommit(oid) => {
-                Self::show_explanation(&oid, text.to_owned(), window, cx);
+                let title = t_with("ai.explain_title", &[("sha", &oid.short(8))]);
+                Self::show_explanation(title, text.to_owned(), window, cx);
+            }
+            AiAction::ExplainRange { from, to } => {
+                let title = t_with(
+                    "ai.explain_range_title",
+                    &[("from", &from.short(7)), ("to", &to.short(7))],
+                );
+                Self::show_explanation(title, text.to_owned(), window, cx);
+            }
+            AiAction::StashMessage => {
+                let message = prompts::clean_stash_message(text);
+                if message.is_empty() {
+                    crate::view::notify_error(window, t("ai.empty_answer"), cx);
+                    return;
+                }
+                tracing::info!(
+                    target: ACTIVITY_TARGET,
+                    "{}",
+                    t_with("ai.stash_ready", &[("message", &message)])
+                );
+                repo.update(cx, |repo, cx| {
+                    repo.run(
+                        Operation::StashPush {
+                            message: Some(message),
+                            include_untracked: true,
+                            paths: Vec::new(),
+                        },
+                        cx,
+                    );
+                });
+            }
+            AiAction::ComposeCommits => match prompts::parse_commit_plan(text) {
+                Ok(plan) => self.review_commit_plan(repo, plan, &answer.staged, window, cx),
+                Err(_) => crate::view::notify_error(window, t("ai.bad_plan"), cx),
+            },
+            AiAction::ResolveConflict(path) => {
+                let resolved = prompts::clean_resolution(text, answer.trailing_newline);
+                if prompts::has_conflict_markers(&resolved) {
+                    crate::view::notify_error(window, t("ai.still_conflicted"), cx);
+                    return;
+                }
+                self.review_resolution(repo, &path, resolved, window, cx);
             }
             AiAction::PullDescription { form, .. } => {
                 let (title, body) = prompts::split_title(text);
@@ -253,11 +446,10 @@ impl Workspace {
         }
     }
 
-    fn show_explanation(oid: &Oid, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_explanation(title: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
-        let title = t_with("ai.explain_title", &[("sha", &oid.short(8))]);
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(title.clone())
@@ -458,14 +650,48 @@ mod tests {
         );
         git.run(&["add", "a.txt"], None).unwrap();
         let request = build_request(&AiAction::CommitMessage, &git, "Spanish").unwrap();
-        assert!(request.user.contains("+uno"));
-        assert!(request.system.contains("Spanish"));
+        assert!(request.request.user.contains("+uno"));
+        assert!(request.request.system.contains("Spanish"));
 
         git.run(&["commit", "-q", "-m", "Primero\n\nCuerpo"], None)
             .unwrap();
         let oid = git.head().unwrap();
         let request = build_request(&AiAction::ExplainCommit(oid), &git, "English").unwrap();
-        assert!(request.user.contains("Primero"));
-        assert!(request.user.contains("+uno"));
+        assert!(request.request.user.contains("Primero"));
+        assert!(request.request.user.contains("+uno"));
+
+        // Rango: los mensajes y el diff entre los dos extremos.
+        std::fs::write(path.join("a.txt"), "uno\ndos\n").unwrap();
+        git.run(&["commit", "-q", "-am", "Segundo"], None).unwrap();
+        let to = git.head().unwrap();
+        let range = AiAction::ExplainRange { from: oid, to };
+        let request = build_request(&range, &git, "English").unwrap();
+        assert!(request.request.user.contains("Segundo"));
+        assert!(!request.request.user.contains("Primero"));
+        assert!(request.request.user.contains("+dos"));
+        let empty = AiAction::ExplainRange { from: to, to };
+        assert_eq!(
+            build_request(&empty, &git, "English").err(),
+            Some(t("ai.no_commits_range"))
+        );
+
+        // Stash: los cambios de trabajo, incluidos los archivos nuevos.
+        assert_eq!(
+            build_request(&AiAction::StashMessage, &git, "English").err(),
+            Some(t("ops.nothing_to_stash"))
+        );
+        std::fs::write(path.join("nuevo.txt"), "tres\n").unwrap();
+        let request = build_request(&AiAction::StashMessage, &git, "English").unwrap();
+        assert!(request.request.user.contains("nuevo.txt"));
+
+        // Componer: la lista de archivos preparados viaja con la petición.
+        std::fs::write(path.join("a.txt"), "uno\ndos\ncuatro\n").unwrap();
+        git.run(&["add", "a.txt", "nuevo.txt"], None).unwrap();
+        let request = build_request(&AiAction::ComposeCommits, &git, "English").unwrap();
+        assert_eq!(
+            request.staged,
+            vec![PathBuf::from("a.txt"), PathBuf::from("nuevo.txt")]
+        );
+        assert!(request.request.user.contains("+cuatro"));
     }
 }

@@ -206,11 +206,12 @@ impl Workspace {
             })
     }
 
-    /// Crea (si hace falta) y abre el repo de práctica.
+    /// Crea (si hace falta) y abre el repo de práctica con el tutorial
+    /// guiado.
     pub fn open_tutorial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path: PathBuf = self.services.paths.data_dir.join("tutorial");
         match create_tutorial_repo(&path, &self.base_git_cli()) {
-            Ok(()) => self.open_paths(vec![path], window, cx),
+            Ok(()) => self.start_tutorial(path, window, cx),
             Err(err) => crate::view::notify_error(window, err, cx),
         }
     }

@@ -44,6 +44,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     GitMerge,
     GitPullRequestArrow,
     Globe,
+    GraduationCap,
     GripVertical,
     House,
     Inbox,

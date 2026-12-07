@@ -19,7 +19,7 @@ use freekraken_telemetry::{
     ACTIVITY_TARGET, Auditor, Collector, ConsentFlag, TelemetryConfig, TelemetryGuard, UsageEvent,
     UsageRecorder,
 };
-use freekraken_workspace::{Services, Workspace};
+use freekraken_workspace::{ProfileHost, Profiles, Services, Workspace};
 use gpui::component::TitleBar;
 use gpui::{
     AppContext as _, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
@@ -85,22 +85,42 @@ fn set_auto_update(paths: &AppPaths, on: bool) -> anyhow::Result<()> {
 
 /// Nombre de perfil: letras, números, `-` y `_`.
 fn parse_profile(name: &str) -> Result<String, String> {
-    let valid = !name.is_empty()
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
-    if valid {
-        Ok(name.to_owned())
-    } else {
-        Err("usa letras, números, `-` o `_`".to_owned())
-    }
+    freekraken_settings::validate_profile_name(name)
 }
 
 struct Bootstrap {
     services: Services,
     settings: Settings,
     telemetry: TelemetryGuard,
+}
+
+/// Registro de actividad que escribe en la base del perfil en uso: al
+/// cambiar de perfil se redirige sin reiniciar los logs.
+#[derive(Clone)]
+struct ActivityRouter(Arc<std::sync::Mutex<Arc<Database>>>);
+
+impl ActivityRouter {
+    fn new(db: Arc<Database>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(db)))
+    }
+
+    fn point_to(&self, db: Arc<Database>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = db;
+    }
+}
+
+impl freekraken_telemetry::ActivitySink for ActivityRouter {
+    fn record(&self, entry: freekraken_db::activity::NewActivity) {
+        let db = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        freekraken_telemetry::ActivitySink::record(&db, entry);
+    }
 }
 
 /// Ventana principal: barra de título propia y, en Linux, fondo transparente
@@ -139,7 +159,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let paths = app_paths(&cli)?;
+    let root = root_paths(&cli)?;
+    let paths = freekraken_settings::profile_paths(&root, cli.profile.as_deref());
     if let Some(switch) = cli.auto_update {
         return set_auto_update(&paths, switch == Switch::On);
     }
@@ -161,7 +182,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    let boot = bootstrap(paths)?;
+    let boot = bootstrap(paths, root, cli.profile.clone())?;
     let services = boot.services.clone();
     let settings = boot.settings.clone();
     updates::check_in_background(&settings.updates, services.paths.cache_dir.clone());
@@ -182,16 +203,19 @@ fn main() -> anyhow::Result<()> {
         let requests = requests.clone();
         let opened = gpui::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                let mut workspace = Workspace::new(services, settings, window, cx);
-                if restore {
-                    workspace.restore_session(window, cx);
-                } else {
-                    workspace.handle_requests(requests, window, cx);
-                }
-                workspace
+                let init = move |workspace: &mut Workspace,
+                                 window: &mut gpui::Window,
+                                 cx: &mut gpui::Context<Workspace>| {
+                    if restore {
+                        workspace.restore_session(window, cx);
+                    } else {
+                        workspace.handle_requests(requests, window, cx);
+                    }
+                };
+                ProfileHost::new(services, settings, init, window, cx)
             })
         });
-        let (handle, workspace) = match opened {
+        let (handle, host) = match opened {
             Ok(opened) => opened,
             Err(err) => {
                 tracing::error!(%err, "no se pudo abrir la ventana principal");
@@ -203,8 +227,10 @@ fn main() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while let Some(requests) = incoming.next().await {
-                let workspace = workspace.clone();
+                let host = host.clone();
                 let _ = cx.update_window(handle, move |_, window, cx| {
+                    // Van al workspace del perfil en uso.
+                    let workspace = host.read(cx).workspace().clone();
                     workspace.update(cx, |ws, cx| ws.handle_requests(requests, window, cx));
                 });
             }
@@ -262,16 +288,13 @@ fn apply_startup_theme(services: &Services, settings: &Settings, cx: &mut gpui::
     });
 }
 
-/// Directorios de la app según `--data-dir` y `--profile`.
-fn app_paths(cli: &Cli) -> anyhow::Result<AppPaths> {
-    let paths = match &cli.data_dir {
-        Some(dir) => AppPaths::under(&resolve_data_dir(dir)?),
-        None => AppPaths::from_system().context("no se encontró el directorio de usuario")?,
-    };
-    Ok(match &cli.profile {
-        Some(profile) => AppPaths::under(&paths.data_dir.join("profiles").join(profile)),
-        None => paths,
-    })
+/// Directorios del perfil predeterminado según `--data-dir` (los perfiles
+/// cuelgan de ellos).
+fn root_paths(cli: &Cli) -> anyhow::Result<AppPaths> {
+    match &cli.data_dir {
+        Some(dir) => Ok(AppPaths::under(&resolve_data_dir(dir)?)),
+        None => AppPaths::from_system().context("no se encontró el directorio de usuario"),
+    }
 }
 
 /// Ruta canónica de `--data-dir`: la instancia única se identifica por
@@ -301,20 +324,69 @@ fn collector(configured: Option<&str>) -> Option<Collector> {
         .and_then(Collector::from_dsn)
 }
 
-fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
+/// Preferencias de un perfil (con su error si el archivo no es válido) y
+/// su base de datos.
+fn open_profile_data(
+    paths: &AppPaths,
+) -> anyhow::Result<(
+    Settings,
+    Option<freekraken_settings::SettingsError>,
+    Arc<Database>,
+)> {
     paths
         .ensure()
         .context("no se pudieron crear los directorios de la aplicación")?;
-
     let (settings, settings_error) = match freekraken_settings::load(&paths.settings_file()) {
         Ok(settings) => (settings, None),
         Err(err) => (Settings::default(), Some(err)),
     };
-
     let db = Arc::new(
         Database::open(&paths.database_file()).context("no se pudo abrir la base de datos")?,
     );
+    Ok((settings, settings_error, db))
+}
 
+/// Cargador de perfiles para cambiar sin reiniciar: abre los datos del
+/// perfil pedido y reutiliza lo que es de la ventana (askpass, consentimiento
+/// de errores, actualizador). El registro de actividad pasa a su base.
+fn profile_loader(
+    root: AppPaths,
+    template: Services,
+    router: ActivityRouter,
+    collector: Option<Collector>,
+) -> freekraken_workspace::ProfileLoader {
+    Arc::new(move |profile: Option<&str>| {
+        let paths = freekraken_settings::profile_paths(&root, profile);
+        let (settings, settings_error, db) = open_profile_data(&paths)?;
+        if let Some(err) = settings_error {
+            tracing::warn!(%err, "settings.toml inválido; se usan los valores por defecto");
+        }
+        purge_old_logs(&db, &settings);
+        router.point_to(db.clone());
+        let usage = UsageRecorder::new(db.clone(), settings.privacy.telemetry.enabled);
+        if let Some(collector) = &collector {
+            freekraken_telemetry::start_uploads(&usage, collector, RELEASE);
+        }
+        let services = Services {
+            auditor: Auditor::new(db.clone()),
+            usage,
+            paths,
+            db,
+            askpass: None,
+            ..template.clone()
+        };
+        Ok((services, settings))
+    })
+}
+
+fn bootstrap(
+    paths: AppPaths,
+    root: AppPaths,
+    profile: Option<String>,
+) -> anyhow::Result<Bootstrap> {
+    let (settings, settings_error, db) = open_profile_data(&paths)?;
+
+    let router = ActivityRouter::new(db.clone());
     let privacy = &settings.privacy;
     let collector = collector(privacy.collector_dsn.as_deref());
     let crash_reports = ConsentFlag::new(privacy.crash_reports.enabled);
@@ -326,7 +398,7 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         release: RELEASE,
         collector: collector.clone(),
         crash_reports: crash_reports.clone(),
-        activity_sink: Some(Box::new(db.clone())),
+        activity_sink: Some(Box::new(router.clone())),
     })?;
 
     if let Some(err) = settings_error {
@@ -370,6 +442,16 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
         ai_keys: std::sync::Arc::new(freekraken_ai::KeyringKeys),
         updates: updates::support(cache_dir),
+        profiles: None,
+    };
+    let load = profile_loader(root.clone(), services.clone(), router, collector);
+    let services = Services {
+        profiles: Some(Profiles {
+            root,
+            current: profile,
+            load,
+        }),
+        ..services
     };
     Ok(Bootstrap {
         services,

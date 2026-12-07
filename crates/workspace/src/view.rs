@@ -83,6 +83,10 @@ pub struct Workspace {
     pub(crate) terminal_open: bool,
     /// Hay una petición de IA en curso.
     pub(crate) ai_busy: bool,
+    /// Propuestas de la IA abiertas para revisar.
+    pub(crate) ai_reviews: crate::ai_review::AiReviews,
+    /// Tutorial guiado en curso.
+    pub(crate) tutorial: Option<crate::tutorial::Tutorial>,
     /// Acción en lote en curso sobre un grupo de repos y la última hecha.
     pub(crate) bulk: Option<crate::bulk::BulkJob>,
     pub(crate) last_bulk: Option<crate::bulk::BulkSummary>,
@@ -165,6 +169,8 @@ impl Workspace {
             hosting: crate::hosting::HostingState::default(),
             terminal_open: false,
             ai_busy: false,
+            ai_reviews: crate::ai_review::AiReviews::default(),
+            tutorial: None,
             preferences: None,
             bulk: None,
             last_bulk: None,
@@ -682,13 +688,17 @@ impl Workspace {
                 has_repo,
                 Box::new(Push),
             ))
-            .child(tool(
-                "branch",
-                IconName::GitBranch,
-                "toolbar.branch",
-                None,
-                has_repo,
-                Box::new(NewBranch),
+            .child(crate::tutorial::highlight(
+                div().child(tool(
+                    "branch",
+                    IconName::GitBranch,
+                    "toolbar.branch",
+                    None,
+                    has_repo,
+                    Box::new(NewBranch),
+                )),
+                self.tutorial_highlights(crate::tutorial::TutorialTarget::NewBranch, cx),
+                cx,
             ))
             .child(tool(
                 "stash",
@@ -1381,6 +1391,7 @@ impl Render for Workspace {
                     this.run_maintenance(cx);
                 }),
             )
+            .map(|el| crate::extra_actions::register(el, cx))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))
@@ -1396,6 +1407,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(panels))
             .children(activity)
             .child(self.render_status_bar(cx))
+            .children(self.render_tutorial(cx))
             .children(self.render_palette(cx));
         // El marco de la ventana lo pone `Root` (gpui::open_window): otro
         // `window_border()` aquí dibujaría un segundo marco dentro.
