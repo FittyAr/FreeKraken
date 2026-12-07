@@ -26,9 +26,10 @@ const MAX_TEAMS: usize = 10;
 const FIELDS: &str = "System.Id,System.Title,System.Description,System.State,\
 System.CreatedBy,System.Tags,System.ChangedDate,System.TeamProject,System.AssignedTo,\
 System.WorkItemType";
-/// Estados que cuentan como cerrados en las plantillas de proceso de serie
-/// (Basic, Agile, Scrum y CMMI). Un proceso propio puede tener otros: sus
-/// work items se verán abiertos.
+/// Estados que cuentan como cerrados en las plantillas de proceso que trae
+/// Azure DevOps (Basic, Agile, Scrum y CMMI). «Resolved» cuenta como
+/// cerrado aunque su categoría sea otra. Un proceso propio puede tener
+/// otros: sus work items se verán abiertos.
 const CLOSED_STATES: [&str; 5] = ["Closed", "Done", "Removed", "Resolved", "Completed"];
 /// Tipos de work item que hacen de issue, por preferencia.
 const ISSUE_TYPES: [&str; 3] = ["Issue", "Bug", "Task"];
