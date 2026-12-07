@@ -292,6 +292,8 @@ palette:
   kind_branch: "local branch"
   kind_remote: "remote branch"
   kind_tag: "tag"
+  checkout_branch: "Checkout %{branch}"
+  switch_to_profile: "Switch to profile %{profile}"
   clone: "Clone a repository…"
   init: "Create a repository…"
   continue: "Continue the operation in progress"

@@ -108,6 +108,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("r"), Refresh, ctx),
         KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
         KeyBinding::new(primary!("shift-p"), ToggleCommandPalette, ctx),
+        KeyBinding::new("f1", ToggleCommandPalette, ctx),
         KeyBinding::new(primary!("p"), QuickOpen, ctx),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new(

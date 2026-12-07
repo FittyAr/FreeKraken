@@ -658,6 +658,22 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
         Some(NodeId::Commit(tip))
     );
 
+    // F1 también abre la paleta, que trae comandos con parámetro:
+    // «Checkout <rama>» por cada rama local que no es la actual.
+    h.cx.simulate_keystrokes("f1");
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| w.is_palette_open()));
+    let checkout = freekraken_i18n::t_with("palette.checkout_branch", &[("branch", "feature/x")]);
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_palette_query(&checkout, window, cx);
+    });
+    h.cx.run_until_parked();
+    let labels = ws.read_with(h.cx, |w, _| w.palette_labels());
+    assert_eq!(labels[0], checkout);
+    ws.update_in(h.cx, |w, window, cx| w.confirm_palette(0, window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["branch", "--show-current"]), "feature/x");
+
     // Esc cierra sin ejecutar nada.
     h.cx.simulate_keystrokes(&primary("shift-p"));
     h.cx.run_until_parked();

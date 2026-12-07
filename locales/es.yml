@@ -292,6 +292,8 @@ palette:
   kind_branch: "rama local"
   kind_remote: "rama remota"
   kind_tag: "etiqueta"
+  checkout_branch: "Checkout %{branch}"
+  switch_to_profile: "Cambiar a perfil %{profile}"
   clone: "Clonar un repositorio…"
   init: "Crear un repositorio…"
   continue: "Continuar la operación en curso"

@@ -375,8 +375,28 @@ fn profiles_switch_without_restarting(cx: &mut TestAppContext) {
         assert!((w.settings().appearance.zoom - 1.2).abs() < 1e-6);
     });
 
-    // Al volver, la sesión del predeterminado se restaura.
-    other.update(cx, |w, cx| w.switch_profile(None, cx));
+    // Al volver (desde la paleta: «Cambiar a perfil Predeterminado»), la
+    // sesión del predeterminado se restaura.
+    let command = freekraken_i18n::t_with(
+        "palette.switch_to_profile",
+        &[("profile", &freekraken_i18n::t("profiles.default"))],
+    );
+    other.update_in(cx, |w, window, cx| {
+        w.toggle_palette(freekraken_workspace::PaletteMode::Commands, window, cx);
+    });
+    cx.run_until_parked();
+    other.update_in(cx, |w, window, cx| {
+        w.set_palette_query(&command, window, cx);
+    });
+    cx.run_until_parked();
+    let labels = other.read_with(cx, |w, _| w.palette_labels());
+    assert_eq!(labels[0], command);
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l.ends_with("trabajo") && l != &command)
+    );
+    other.update_in(cx, |w, window, cx| w.confirm_palette(0, window, cx));
     cx.run_until_parked();
     let back = workspace(cx);
     back.read_with(cx, |w, cx| {

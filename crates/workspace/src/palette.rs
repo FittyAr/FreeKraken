@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use freekraken_fuzzy::Fuzzy;
 use freekraken_git::Oid;
-use freekraken_i18n::t;
+use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::NodeId;
 use freekraken_ui::IconName;
 use gpui::component::command::{Command, CommandItem, CommandState};
@@ -50,6 +50,10 @@ enum Target {
     Tab(usize),
     Repo(PathBuf),
     Commit(Oid),
+    /// Cambiar a la rama local.
+    Checkout(String),
+    /// Cambiar de perfil (`None`: el predeterminado).
+    Profile(Option<String>),
 }
 
 struct Entry {
@@ -144,6 +148,8 @@ impl Workspace {
             Target::Home => self.show_home(window, cx),
             Target::Tab(ix) => self.activate_tab(ix, window, cx),
             Target::Repo(path) => self.open_paths(vec![path], window, cx),
+            Target::Checkout(name) => self.checkout_branch(&name, cx),
+            Target::Profile(profile) => self.switch_profile(profile, cx),
             Target::Commit(oid) => {
                 self.home.open = false;
                 if let Some(tab) = self.active_tab() {
@@ -513,6 +519,7 @@ impl Workspace {
                 action("palette.zoom_reset", IconName::Rows2, Box::new(ZoomReset)),
             ]);
             entries.retain(|entry| entry.key.is_none_or(|key| self.palette_offers(key, cx)));
+            entries.extend(self.parameterized_entries(cx));
         }
         let titles = self.tab_titles(cx);
         for (ix, title) in titles.into_iter().enumerate() {
@@ -568,6 +575,42 @@ impl Workspace {
                     detail: Some(t("palette.kind_tag")),
                     icon: IconName::Tag,
                     target: Target::Commit(tag.target),
+                });
+            }
+        }
+        entries
+    }
+
+    /// Comandos con parámetro: «Checkout <rama>» por cada rama local que no
+    /// es la actual y «Cambiar a perfil <nombre>» por cada perfil que no está
+    /// en uso.
+    fn parameterized_entries(&self, cx: &gpui::App) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        if let Some(snapshot) = self
+            .active_tab()
+            .and_then(|t| t.repo.read(cx).snapshot().cloned())
+            && snapshot.in_progress.is_none()
+        {
+            for branch in snapshot.refs.branches.iter().filter(|b| !b.is_head) {
+                entries.push(Entry {
+                    key: None,
+                    label: t_with("palette.checkout_branch", &[("branch", &branch.name)]),
+                    detail: None,
+                    icon: IconName::GitBranch,
+                    target: Target::Checkout(branch.name.clone()),
+                });
+            }
+        }
+        if let Some(profiles) = &self.services.profiles {
+            let names = std::iter::once(None).chain(profiles.names().into_iter().map(Some));
+            for profile in names.filter(|name| *name != profiles.current) {
+                let label = profile.clone().unwrap_or_else(|| t("profiles.default"));
+                entries.push(Entry {
+                    key: None,
+                    label: t_with("palette.switch_to_profile", &[("profile", &label)]),
+                    detail: None,
+                    icon: IconName::User,
+                    target: Target::Profile(profile),
                 });
             }
         }
