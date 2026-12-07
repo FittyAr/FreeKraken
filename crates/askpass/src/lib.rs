@@ -13,8 +13,12 @@
 //! credencial aprobada. Si no, la app puede guardar las respuestas en el
 //! llavero del sistema con [`SavedCredentials`].
 
+mod certificate;
 mod saved;
 
+pub use certificate::{
+    CertificateError, ServerCertificate, describe, fetch_certificate, fingerprint,
+};
 pub use saved::{
     KeyringError, KeyringSecrets, MemorySecrets, SavedCredentials, SavedKind, SecretStore,
 };

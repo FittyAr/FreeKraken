@@ -39,6 +39,18 @@ impl GitCli {
         self
     }
 
+    /// Configuración extra que lleva cada comando (`-c clave=valor`).
+    pub fn config_overrides(&self) -> &[(String, String)] {
+        &self.config
+    }
+
+    /// Quita una configuración extra puesta con [`Self::with_config`].
+    #[must_use]
+    pub fn without_config(mut self, key: &str) -> Self {
+        self.config.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        self
+    }
+
     /// Credential helper que git usaría para `url`, si hay alguno. Tiene en
     /// cuenta las secciones por URL (`credential.<url>.helper`); un valor
     /// vacío anula los anteriores, así que cuenta como ninguno.
@@ -101,15 +113,34 @@ impl GitCli {
     }
 
     /// Activa o desactiva para siempre la verificación del certificado de
-    /// `server` (`https://host/`).
+    /// `server` (`https://host/`). Al activarla se quita también la clave
+    /// fijada.
     pub fn set_server_verification(&self, server: &str, verify: bool) -> Result<()> {
         let key = verify_key(server);
         if verify {
+            self.unset(ConfigScope::Global, &pin_key(server))?;
             self.unset(ConfigScope::Global, &key)
         } else {
             self.run(&["config", "--global", &key, "false"], None)
                 .map(|_| ())
         }
+    }
+
+    /// Acepta para siempre el certificado concreto de `server`: no se
+    /// verifica su cadena, pero git corta la conexión si la clave pública
+    /// deja de ser `pin` (`sha256//…`).
+    pub fn pin_server_certificate(&self, server: &str, pin: &str) -> Result<()> {
+        self.run(&["config", "--global", &pin_key(server), pin], None)?;
+        self.set_server_verification(server, false)
+    }
+
+    /// Clave fijada para `server` en la configuración global, si la hay.
+    pub fn pinned_certificate(&self, server: &str) -> Option<String> {
+        let (code, out) = self
+            .run_code(&["config", "--global", "--get", &pin_key(server)])
+            .ok()?;
+        let value = out.stdout.trim();
+        (code == Some(0) && !value.is_empty()).then(|| value.to_owned())
     }
 
     /// `git config --unset`; que la clave no exista no es un error.
@@ -129,6 +160,26 @@ impl GitCli {
 /// Clave que desactiva la verificación de `server`.
 pub fn verify_key(server: &str) -> String {
     format!("http.{server}.sslVerify")
+}
+
+/// Clave con la clave pública fijada de `server`.
+pub fn pin_key(server: &str) -> String {
+    format!("http.{server}.pinnedPubkey")
+}
+
+/// Configuración (`-c`) que acepta el certificado concreto de `server`
+/// durante la sesión: sin verificar la cadena, con la clave fijada.
+pub fn pinned_session_config(server: &str, pin: &str) -> [(String, String); 2] {
+    [
+        (verify_key(server), "false".to_owned()),
+        (pin_key(server), pin.to_owned()),
+    ]
+}
+
+/// El error de git es porque el servidor presentó otra clave pública que
+/// la fijada (el certificado cambió o alguien intercepta la conexión).
+pub fn pinned_key_mismatch(error: &str) -> bool {
+    error.to_lowercase().contains("pinned public key")
 }
 
 fn is_false(value: &str) -> bool {
@@ -154,6 +205,7 @@ pub fn certificate_failure(error: &str) -> Option<String> {
         "does not match target host name",
         "sec_e_untrusted_root",
         "certificate chain was issued by an authority that is not trusted",
+        "pinned public key",
     ]
     .iter()
     .any(|needle| lower.contains(needle));
@@ -178,6 +230,32 @@ pub fn server_of(url: &str) -> Option<String> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_changed_pinned_certificate_is_recognized() {
+        let err = "fatal: unable to access 'https://git.test:8443/x.git/': SSL: public key does not match pinned public key";
+        assert!(pinned_key_mismatch(err));
+        assert_eq!(
+            certificate_failure(err).as_deref(),
+            Some("https://git.test:8443/")
+        );
+        assert!(!pinned_key_mismatch(
+            "SSL certificate problem: self-signed certificate"
+        ));
+        assert_eq!(
+            pinned_session_config("https://git.test/", "sha256//abc"),
+            [
+                (
+                    "http.https://git.test/.sslVerify".to_owned(),
+                    "false".to_owned()
+                ),
+                (
+                    "http.https://git.test/.pinnedPubkey".to_owned(),
+                    "sha256//abc".to_owned()
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn certificate_errors_name_their_server() {
