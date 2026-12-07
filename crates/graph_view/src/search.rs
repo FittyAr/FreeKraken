@@ -1,45 +1,60 @@
-//! Búsqueda y filtro de autor del grafo (GRAPH-15, GRAPH-16).
+//! Búsqueda con operadores y filtro de autor del grafo (GRAPH-15, GRAPH-16,
+//! GRAPH-21). El análisis de la búsqueda está en [`freekraken_git::CommitQuery`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use freekraken_git::{CommitQuery, Oid};
 use freekraken_repo_state::GraphItem;
 
-/// Texto normalizado para comparar sin distinguir mayúsculas.
-pub fn normalize(query: &str) -> String {
-    query.trim().to_lowercase()
-}
-
-/// ¿La fila coincide con la búsqueda? Busca en el mensaje, el autor (nombre
-/// y email) y el SHA (por prefijo). `query` ya viene normalizada.
-pub fn matches(item: &GraphItem, query: &str) -> bool {
+/// ¿La fila cumple la parte de la búsqueda que no necesita el repo?
+/// `me` es el correo del usuario para `@me`.
+pub fn matches(item: &GraphItem, query: &CommitQuery, me: Option<&str>) -> bool {
     if query.is_empty() {
         return true;
     }
     match item {
         GraphItem::Wip(_) => false,
-        GraphItem::Commit(c) => {
-            c.summary.to_lowercase().contains(query)
-                || c.author.name.to_lowercase().contains(query)
-                || c.author.email.to_lowercase().contains(query)
-                || c.oid.to_string().starts_with(query)
-        }
-        GraphItem::Stash(s) => {
-            s.message.to_lowercase().contains(query) || s.oid.to_string().starts_with(query)
-        }
+        GraphItem::Commit(c) => query.matches_shallow(c, me),
+        GraphItem::Stash(s) => query.matches_text(&s.message, &s.oid.to_string()),
     }
 }
 
-/// Filas que coinciden, en orden.
-pub fn find_matches(items: &[GraphItem], query: &str) -> Vec<usize> {
-    let query = normalize(query);
+/// Filas que cumplen la parte superficial de la búsqueda, en orden.
+pub fn find_matches(items: &[GraphItem], query: &CommitQuery, me: Option<&str>) -> Vec<usize> {
     if query.is_empty() {
         return Vec::new();
     }
     items
         .iter()
         .enumerate()
-        .filter(|(_, item)| matches(item, &query))
+        .filter(|(_, item)| matches(item, query, me))
         .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// De las filas `candidates`, las que siguen tras la búsqueda profunda
+/// (`found`: los commits que cumplen `message:` y `file:`).
+pub fn keep_found(items: &[GraphItem], candidates: &[usize], found: &[Oid]) -> Vec<usize> {
+    let found: HashSet<Oid> = found.iter().copied().collect();
+    candidates
+        .iter()
+        .copied()
+        .filter(|&ix| {
+            items
+                .get(ix)
+                .and_then(GraphItem::oid)
+                .is_some_and(|oid| found.contains(&oid))
+        })
+        .collect()
+}
+
+/// Commits de las filas `rows` (para la búsqueda profunda).
+pub fn commit_oids(items: &[GraphItem], rows: &[usize]) -> Vec<Oid> {
+    rows.iter()
+        .filter_map(|&ix| match items.get(ix) {
+            Some(GraphItem::Commit(c)) => Some(c.oid),
+            _ => None,
+        })
         .collect()
 }
 
@@ -112,14 +127,38 @@ mod tests {
         ]
     }
 
+    fn find(query: &str) -> Vec<usize> {
+        let query = CommitQuery::parse(query, &jiff::tz::TimeZone::UTC);
+        find_matches(&items(), &query, Some("luis@example.com"))
+    }
+
     #[test]
     fn searches_message_author_and_sha() {
-        assert_eq!(find_matches(&items(), "login"), vec![1, 3]);
-        assert_eq!(find_matches(&items(), "  LUIS "), vec![2]);
-        assert_eq!(find_matches(&items(), "cdcd"), vec![2]);
-        assert_eq!(find_matches(&items(), "ana@example"), vec![1, 3]);
-        assert!(find_matches(&items(), "").is_empty());
-        assert!(find_matches(&items(), "nada").is_empty());
+        assert_eq!(find("login"), vec![1, 3]);
+        assert_eq!(find("  LUIS "), vec![2]);
+        assert_eq!(find("cdcd"), vec![2]);
+        assert_eq!(find("ana@example"), vec![1, 3]);
+        assert!(find("").is_empty());
+        assert!(find("nada").is_empty());
+    }
+
+    #[test]
+    fn operators_combine_with_text() {
+        assert_eq!(find("author:ana"), vec![1, 3]);
+        assert_eq!(find("author:ana login"), vec![1, 3]);
+        assert_eq!(find("author:ana arregla"), vec![1]);
+        assert_eq!(find("@me"), vec![2]);
+        assert_eq!(find("@me author:ana"), vec![1, 2, 3]);
+        assert!(find("is:merge").is_empty());
+    }
+
+    #[test]
+    fn deep_results_filter_candidates() {
+        let items = items();
+        let candidates = vec![0, 1, 2, 3];
+        assert_eq!(commit_oids(&items, &candidates).len(), 3);
+        let found = [Oid::from_bytes(&[0xef; 20]).unwrap()];
+        assert_eq!(keep_found(&items, &candidates, &found), vec![3]);
     }
 
     #[test]

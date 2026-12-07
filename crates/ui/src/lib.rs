@@ -6,6 +6,7 @@
 
 mod a11y;
 mod assets;
+mod minimap;
 mod palette;
 mod theme;
 
@@ -13,6 +14,9 @@ pub use a11y::ButtonHint;
 pub use assets::{AppIcons, FreeKrakenAssets};
 pub use gpui_kit;
 pub use gpui_kit::assets::IconName;
+pub use minimap::{
+    MINIMAP_WIDTH, MinimapColors, MinimapMark, mark_spans, minimap, row_at, viewport_span,
+};
 pub use palette::{LANE_COUNT, lane_color};
 pub use theme::{
     HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT, LIGHT_THEME, apply_appearance, apply_named_theme,
