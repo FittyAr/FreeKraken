@@ -120,7 +120,7 @@ fn co_authors_are_written_as_trailers_and_come_back_on_amend(cx: &mut TestAppCon
         vec![luis.clone(), zoe.clone()]
     );
 
-    ws.update_in(h.cx, |w, window, cx| w.commit(window, cx));
+    ws.update_in(h.cx, Workspace::commit);
     h.cx.run_until_parked();
     assert_eq!(
         repo.git(&["log", "-1", "--format=%B"]),
@@ -133,7 +133,7 @@ fn co_authors_are_written_as_trailers_and_come_back_on_amend(cx: &mut TestAppCon
     ws.update_in(h.cx, |w, window, cx| w.set_amend(true, window, cx));
     h.cx.run_until_parked();
     assert_eq!(
-        ws.read_with(h.cx, |w, cx| w.commit_message(cx)),
+        ws.read_with(h.cx, Workspace::commit_message),
         Some("Con ayuda\n\nDetalle.".to_owned())
     );
     assert_eq!(
@@ -203,9 +203,9 @@ fn credentials_are_saved_in_the_keyring_after_a_good_operation(cx: &mut TestAppC
     );
 
     // Las preferencias lo cuentan y lo olvidan.
-    ws.update(h.cx, |w, cx| w.toggle_preferences(cx));
+    ws.update(h.cx, Workspace::toggle_preferences);
     h.cx.run_until_parked();
-    let forgotten = ws.update(h.cx, |w, cx| w.forget_saved_credentials(cx));
+    let forgotten = ws.update(h.cx, Workspace::forget_saved_credentials);
     assert_eq!(forgotten, Ok(1));
     assert_eq!(h.services.git_credentials.get(prompt), None);
 }
@@ -240,7 +240,7 @@ fn an_unverified_certificate_can_be_accepted_for_the_session(cx: &mut TestAppCon
     let server_url = server.url().trim_end_matches("repo.git").to_owned();
     assert_eq!(
         ws.read_with(h.cx, |w, _| w.session_trusted_servers()),
-        [server_url.clone()]
+        std::slice::from_ref(&server_url)
     );
     active.read_with(h.cx, |r, _| {
         let outcome = r.last_outcome().unwrap();
@@ -282,14 +282,12 @@ fn custom_ca_and_permanent_trust_go_to_the_git_config(cx: &mut TestAppContext) {
     let ws = h.workspace.clone();
 
     ws.update(h.cx, |w, cx| {
-        w.set_custom_ca(ConfigScope::Repo, Some(ca.clone()), cx)
-            .unwrap();
-        w.set_custom_ca(ConfigScope::Global, Some(ca.clone()), cx)
-            .unwrap();
+        w.set_custom_ca(ConfigScope::Repo, Some(&ca), cx).unwrap();
+        w.set_custom_ca(ConfigScope::Global, Some(&ca), cx).unwrap();
         assert!(
             w.set_custom_ca(
                 ConfigScope::Repo,
-                Some(global_dir.path().join("no.pem")),
+                Some(&global_dir.path().join("no.pem")),
                 cx
             )
             .is_err()
@@ -309,7 +307,7 @@ fn custom_ca_and_permanent_trust_go_to_the_git_config(cx: &mut TestAppContext) {
     );
 
     // La pantalla de preferencias se dibuja con todo eso.
-    ws.update(h.cx, |w, cx| w.toggle_preferences(cx));
+    ws.update(h.cx, Workspace::toggle_preferences);
     h.cx.run_until_parked();
 
     ws.update(h.cx, |w, cx| {

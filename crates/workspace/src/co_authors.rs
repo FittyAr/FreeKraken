@@ -92,6 +92,10 @@ impl CoAuthors {
 impl Workspace {
     /// Lee en segundo plano las personas del historial y del `.mailmap` y
     /// las pone en el selector de co-autores de la pestaña de `repo`.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista por coherencia con el resto"
+    )]
     pub(crate) fn load_co_author_candidates(
         &self,
         repo: &Entity<Repository>,
@@ -175,15 +179,13 @@ impl Workspace {
     /// Co-autores de la caja de commit activa.
     pub fn co_authors(&self) -> Vec<Person> {
         self.active_tab()
-            .map(|tab| tab.commit.co_authors.people.clone())
-            .unwrap_or_default()
+            .map_or_default(|tab| tab.commit.co_authors.people.clone())
     }
 
     /// Personas propuestas en el selector de co-autores (para tests).
     pub fn co_author_candidates(&self) -> Vec<Person> {
         self.active_tab()
-            .map(|tab| tab.commit.co_authors.candidates.clone())
-            .unwrap_or_default()
+            .map_or_default(|tab| tab.commit.co_authors.candidates.clone())
     }
 
     /// Diálogo para escribir un co-autor que no está en el historial.

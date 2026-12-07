@@ -49,10 +49,10 @@ impl GitHttpServer {
     fn start_inner(user: &str, password: &str, tls: bool) -> Option<Self> {
         let backend = http_backend()?;
         let root = tempfile::tempdir().ok()?;
-        let bare = root.path().join("repo.git");
+        let bare_repo = root.path().join("repo.git");
         let status = Command::new("git")
             .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(&bare)
+            .arg(&bare_repo)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", null_device())
             .status()
@@ -61,7 +61,7 @@ impl GitHttpServer {
             return None;
         }
         let status = Command::new("git")
-            .current_dir(&bare)
+            .current_dir(&bare_repo)
             .args(["config", "http.receivepack", "true"])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", null_device())

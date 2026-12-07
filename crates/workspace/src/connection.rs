@@ -6,7 +6,7 @@
 //! `http.<servidor>.sslVerify`), así que vale también para `git` en la
 //! terminal; la confianza de la sesión se pasa a cada comando con `-c`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use freekraken_git_cli::{ConfigScope, GitCli, verify_key};
@@ -31,8 +31,10 @@ use crate::Workspace;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConnectionInfo {
     pub global_ca: Option<String>,
-    /// CA del repo activo; `None` en la fila exterior si no hay repo.
-    pub repo_ca: Option<Option<String>>,
+    /// Hay un repo activo (su CA se puede configurar).
+    pub repo_open: bool,
+    /// CA del repo activo.
+    pub repo_ca: Option<String>,
     /// Servidores sin verificación permanente.
     pub unverified: Vec<String>,
     pub saved_credentials: usize,
@@ -56,7 +58,8 @@ impl Workspace {
             .map(|tab| tab.repo.read(cx).git().ssl_ca_info(ConfigScope::Repo));
         self.credentials.connection = ConnectionInfo {
             global_ca: base.ssl_ca_info(ConfigScope::Global),
-            repo_ca,
+            repo_open: repo_ca.is_some(),
+            repo_ca: repo_ca.flatten(),
             unverified: base.unverified_servers(),
             saved_credentials: self.services.git_credentials.count(),
         };
@@ -67,7 +70,7 @@ impl Workspace {
     pub fn set_custom_ca(
         &mut self,
         scope: ConfigScope,
-        path: Option<PathBuf>,
+        path: Option<&Path>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let git = match scope {
@@ -78,7 +81,7 @@ impl Workspace {
                 .ok_or_else(|| t("connection.no_repo"))?,
         };
         let result = git
-            .set_ssl_ca_info(scope, path.as_deref())
+            .set_ssl_ca_info(scope, path)
             .map_err(|err| err.to_string());
         self.refresh_connection_info(cx);
         cx.notify();
@@ -175,6 +178,10 @@ impl Workspace {
 
     /// Tras un fallo por un certificado no verificado: explica el riesgo y
     /// ofrece aceptarlo durante la sesión o para siempre, y repetir `op`.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista por coherencia con el resto"
+    )]
     pub(crate) fn offer_certificate_trust(
         &mut self,
         repo: Entity<Repository>,
@@ -256,7 +263,7 @@ impl Workspace {
     ) {
         let current = match scope {
             ConfigScope::Global => self.credentials.connection.global_ca.clone(),
-            ConfigScope::Repo => self.credentials.connection.repo_ca.clone().flatten(),
+            ConfigScope::Repo => self.credentials.connection.repo_ca.clone(),
         };
         self.prompt_text(
             t("connection.ca_title"),
@@ -265,7 +272,7 @@ impl Workspace {
             Rc::new(move |this, value, window, cx| {
                 let value = value.trim();
                 let path = (!value.is_empty()).then(|| PathBuf::from(value));
-                if let Err(err) = this.set_custom_ca(scope, path, cx) {
+                if let Err(err) = this.set_custom_ca(scope, path.as_deref(), cx) {
                     crate::view::notify_error(window, err, cx);
                 }
             }),
@@ -275,6 +282,10 @@ impl Workspace {
     }
 
     /// Grupo «Conexiones seguras» de las preferencias de Git.
+    #[allow(
+        clippy::unused_self,
+        reason = "método de la vista por coherencia con el resto"
+    )]
     pub(crate) fn connection_settings(&self, cx: &mut Context<Self>) -> SettingGroup {
         let ws = cx.entity();
         SettingGroup::new()
@@ -303,15 +314,13 @@ impl Workspace {
 
 /// Servidor del mensaje de error, para el título (`git.casa.test:8443`).
 fn error_host(error: &str) -> String {
-    freekraken_git_cli::certificate_failure(error)
-        .map(|server| {
-            server
-                .split_once("://")
-                .map_or(server.as_str(), |(_, rest)| rest)
-                .trim_end_matches('/')
-                .to_owned()
-        })
-        .unwrap_or_default()
+    freekraken_git_cli::certificate_failure(error).map_or_default(|server| {
+        server
+            .split_once("://")
+            .map_or(server.as_str(), |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_owned()
+    })
 }
 
 /// Campo con la CA de un ámbito y los botones para cambiarla o quitarla.
@@ -321,7 +330,7 @@ fn ca_field(ws: &Entity<Workspace>, scope: ConfigScope) -> SettingField<SharedSt
         let info = &ws.read(cx).credentials.connection;
         let (current, available) = match scope {
             ConfigScope::Global => (info.global_ca.clone(), true),
-            ConfigScope::Repo => (info.repo_ca.clone().flatten(), info.repo_ca.is_some()),
+            ConfigScope::Repo => (info.repo_ca.clone(), info.repo_open),
         };
         let id = match scope {
             ConfigScope::Global => "global",

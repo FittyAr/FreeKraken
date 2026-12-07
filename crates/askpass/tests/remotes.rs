@@ -252,7 +252,7 @@ fn https_with_a_self_signed_certificate() {
 
     // Aceptarlo en la sesión: `-c http.<servidor>.sslVerify=false`.
     let session = base.clone().with_config(verify_key(host), "false");
-    clone_into(&url, &work.path().join("sesion"), &session).unwrap();
+    clone_into(&url, &work.path().join("temporal"), &session).unwrap();
 
     // Aceptarlo para siempre, en la configuración global.
     base.set_server_verification(host, false).unwrap();
@@ -271,7 +271,7 @@ fn https_with_a_self_signed_certificate() {
 
 #[test]
 fn ssh_with_passphrase_and_unknown_host() {
-    let Some(ssh) = SshServer::start(Some("frase secreta")) else {
+    let Some(ssh) = SshServer::start(Some("s3creta-ssh")) else {
         eprintln!("sin OpenSSH (sshd, ssh-keygen): test saltado");
         return;
     };
@@ -282,7 +282,7 @@ fn ssh_with_passphrase_and_unknown_host() {
         // El host aún no está en known_hosts.
         PromptKind::Confirm => Some("yes".to_owned()),
         _ if matches!(SavedKind::of(prompt), Some(SavedKind::Passphrase { .. })) => {
-            Some("frase secreta".to_owned())
+            Some("s3creta-ssh".to_owned())
         }
         _ => None,
     });
@@ -311,7 +311,7 @@ fn ssh_with_passphrase_and_unknown_host() {
 
 #[test]
 fn ssh_with_a_wrong_passphrase_fails() {
-    let Some(ssh) = SshServer::start(Some("frase secreta")) else {
+    let Some(ssh) = SshServer::start(Some("s3creta-ssh")) else {
         eprintln!("sin OpenSSH (sshd, ssh-keygen): test saltado");
         return;
     };
@@ -329,4 +329,83 @@ fn ssh_with_a_wrong_passphrase_fails() {
         .unwrap_err()
         .to_string();
     assert!(err.to_lowercase().contains("publickey"), "{err}");
+}
+
+/// Contra un proveedor real (GitHub, GitLab…), solo si se dan las variables
+/// de entorno y se pide con `--run-ignored`:
+///
+/// - `FREEKRAKEN_E2E_HTTPS_URL`, `FREEKRAKEN_E2E_USER` y
+///   `FREEKRAKEN_E2E_TOKEN`: repo de prueba por HTTPS y un token con
+///   permiso de escritura (el usuario de GitLab puede ser `oauth2`).
+/// - `FREEKRAKEN_E2E_SSH_URL`: el mismo repo por SSH, con la clave del
+///   usuario (su `~/.ssh` y su ssh-agent).
+///
+/// Sube una rama `freekraken-e2e-…` con un commit parcial, la comprueba
+/// desde otro clon y la borra al final.
+#[test]
+#[ignore = "necesita un repo de prueba y credenciales reales"]
+fn real_provider_from_environment() {
+    let https = std::env::var("FREEKRAKEN_E2E_HTTPS_URL").ok();
+    let ssh = std::env::var("FREEKRAKEN_E2E_SSH_URL").ok();
+    if https.is_none() && ssh.is_none() {
+        eprintln!("sin FREEKRAKEN_E2E_HTTPS_URL ni FREEKRAKEN_E2E_SSH_URL: nada que probar");
+        return;
+    }
+    let user = std::env::var("FREEKRAKEN_E2E_USER").unwrap_or_default();
+    let token = std::env::var("FREEKRAKEN_E2E_TOKEN").unwrap_or_default();
+    let (askpass, _) = start_askpass(move |prompt, _| match SavedKind::of(prompt)? {
+        SavedKind::Username { .. } => Some(user.clone()),
+        SavedKind::Password { .. } => Some(token.clone()),
+        SavedKind::Passphrase { .. } => None,
+    });
+    for url in https.into_iter().chain(ssh) {
+        let work = tempfile::tempdir().unwrap();
+        let global = work.path().join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        // Sin cambiar HOME: por SSH se usan las claves del usuario.
+        let base = askpass.env().into_iter().fold(
+            GitCli::new(work.path())
+                .without_trash()
+                .with_env("GIT_CONFIG_NOSYSTEM", "1")
+                .with_env("GIT_CONFIG_GLOBAL", &global)
+                .with_env("GIT_AUTHOR_NAME", "FreeKraken E2E")
+                .with_env("GIT_AUTHOR_EMAIL", "e2e@freekraken.invalid")
+                .with_env("GIT_COMMITTER_NAME", "FreeKraken E2E")
+                .with_env("GIT_COMMITTER_EMAIL", "e2e@freekraken.invalid"),
+            |git, (key, value)| git.with_env(key, value),
+        );
+        let branch = format!(
+            "freekraken-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        );
+        let first = work.path().join("primero");
+        clone_into(&url, &first, &base).unwrap();
+        let git = base.at(first.clone());
+        git.create_branch(&branch, "HEAD", true).unwrap();
+        std::fs::write(first.join("freekraken-e2e.txt"), &branch).unwrap();
+        std::fs::write(first.join("borrador.txt"), "sin commitear\n").unwrap();
+        git.stage(&[PathBuf::from("freekraken-e2e.txt")]).unwrap();
+        git.commit(&CommitOptions {
+            message: format!("Prueba de FreeKraken ({branch})"),
+            ..CommitOptions::default()
+        })
+        .unwrap();
+        push(&git, &branch).unwrap();
+
+        let second = work.path().join("segundo");
+        clone_into(&url, &second, &base).unwrap();
+        let other = base.at(second.clone());
+        other.checkout(&branch, false, LocalChanges::Keep).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(second.join("freekraken-e2e.txt")).unwrap(),
+            branch
+        );
+        assert!(!second.join("borrador.txt").exists());
+        git.delete_remote_branch("origin", &branch, &AtomicBool::new(false), &mut no_progress)
+            .unwrap();
+    }
 }
