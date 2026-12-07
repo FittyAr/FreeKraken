@@ -274,6 +274,21 @@ impl Repository {
             (selected, other)
         };
         self.compare_partner = Some(other);
+        self.start_compare(base, target, cx);
+    }
+
+    /// Compara dos commits cualesquiera, estén o no en el grafo (la
+    /// previsualización de un PR: la base común con la rama destino contra
+    /// la punta del PR).
+    pub fn compare_range(&mut self, base: Oid, target: Oid, cx: &mut Context<Self>) {
+        if self.compare.pair() == Some((base, target)) {
+            return;
+        }
+        self.compare_partner = Some(base);
+        self.start_compare(base, target, cx);
+    }
+
+    fn start_compare(&mut self, base: Oid, target: Oid, cx: &mut Context<Self>) {
         self.compare = CompareState::Loading { base, target };
         let reader = self.reader.clone();
         let task = cx.background_spawn(async move { reader.compare(base, target) });

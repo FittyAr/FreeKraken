@@ -195,6 +195,8 @@ pub(crate) struct HostingState {
     pub pending_pr: Option<(EntityId, freekraken_hosting::NewPullRequest)>,
     /// Operación que sigue a otra cuando esta acaba bien.
     pub next_op: Option<NextOp>,
+    /// Vista previa de un PR esperando al fetch de su punta.
+    pub preview: Option<crate::pulls::PullPreview>,
     pub launchpad: crate::launchpad::LaunchpadState,
     /// Elementos de cada cuenta, por id de cuenta.
     pub accounts_items: HashMap<i32, AccountHosting>,
@@ -511,8 +513,13 @@ impl Workspace {
             this.open_pull(number, window, cx);
         }))
         .context_menu(move |menu, _, _| {
-            let (checkout, worktree, url, copy) =
-                (view.clone(), view.clone(), url.clone(), url.clone());
+            let (checkout, worktree, preview, url, copy) = (
+                view.clone(),
+                view.clone(),
+                view.clone(),
+                url.clone(),
+                url.clone(),
+            );
             menu.item(
                 PopupMenuItem::new(t("pulls.checkout")).on_click(move |_, _, cx| {
                     checkout.update(cx, |this, cx| this.checkout_pull(number, false, cx));
@@ -521,6 +528,11 @@ impl Workspace {
             .item(
                 PopupMenuItem::new(t("pulls.checkout_worktree")).on_click(move |_, _, cx| {
                     worktree.update(cx, |this, cx| this.checkout_pull(number, true, cx));
+                }),
+            )
+            .item(
+                PopupMenuItem::new(t("pulls.preview")).on_click(move |_, _, cx| {
+                    preview.update(cx, |this, cx| this.preview_pull(number, cx));
                 }),
             )
             .separator()
