@@ -15,18 +15,26 @@
 //! formularios a partir de lo que declara cada manifiesto.
 
 pub mod call;
+pub mod install;
+pub mod manager;
 pub mod manifest;
 pub mod panel;
 pub mod permission;
+pub mod registry;
 pub mod runtime;
 pub mod settings;
+pub mod state;
 pub mod texts;
+mod worker;
 
 pub use call::{Call, CallContext, ColumnCommit, Level, PluginEvent, Reply, RepoOp, Target};
+pub use manager::{Contribution, PluginInfo, PluginManager, PluginStatus, RuntimeConfig};
 pub use manifest::{CommandContext, Hook, Manifest};
 pub use panel::{Block, Field, FieldKind, ListItem, Panel, PanelEvent, TextStyle};
 pub use permission::{Permission, Policy};
+pub use registry::{Blocklist, Index, IndexEntry, RegistryClient};
 pub use runtime::Limits;
+pub use worker::ReplyReceiver;
 
 /// Errores del sistema de plugins.
 #[derive(Debug, thiserror::Error)]
