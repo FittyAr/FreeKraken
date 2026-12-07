@@ -1460,6 +1460,23 @@ fn the_toolbar_predicts_conflicts_with_the_target_branch(cx: &mut TestAppContext
             target: "vieja".into()
         }
     );
+
+    // La rama elegida se recuerda al volver a abrir el repo.
+    ws.update(h.cx, |w, cx| {
+        w.set_prediction_target(Some("tema".into()), cx);
+    });
+    ws.update_in(h.cx, |w, window, cx| w.close_tab(0, window, cx));
+    h.cx.run_until_parked();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::Conflicts {
+            target: "tema".into(),
+            files: vec!["a.txt".into()]
+        }
+    );
 }
 
 fn tab_names(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {

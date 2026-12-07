@@ -44,6 +44,7 @@ actions!(
         AbortOperation,
         SkipCommit,
         ApplyPatchFile,
+        ApplyPatchToWorkingTree,
         UpdateSubmodules,
         LfsPull,
         ManageAccounts,
@@ -72,6 +73,8 @@ actions!(
         AiStashChanges,
         ComposeCommits,
         AiResolveConflict,
+        MergeBranch,
+        RebaseBranch,
     ]
 );
 
@@ -139,6 +142,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("shift-l"), Pull, ctx),
         KeyBinding::new(primary!("shift-k"), Push, ctx),
         KeyBinding::new(primary!("b"), NewBranch, ctx),
+        KeyBinding::new(primary!("shift-m"), MergeBranch, ctx),
+        KeyBinding::new(primary!("shift-e"), RebaseBranch, ctx),
         KeyBinding::new(primary!(","), OpenPreferences, ctx),
     ]);
     freekraken_graph_view::init(cx);

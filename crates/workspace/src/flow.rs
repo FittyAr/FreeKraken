@@ -31,6 +31,10 @@ pub(crate) struct RepoExtras {
     /// Rama objetivo elegida a mano (si no, la rama por defecto del remoto).
     pub target: Option<String>,
     pub prediction: Prediction,
+    /// Rama de gitflow cuyo final se detuvo por conflictos.
+    pub gitflow_pending: Option<String>,
+    /// Si el repo es un clon superficial.
+    pub shallow: bool,
     /// HEAD y punta del objetivo de la última predicción.
     key: Option<(Oid, Oid)>,
 }
@@ -96,6 +100,29 @@ pub(crate) fn prediction_target(
     Some((name, tip))
 }
 
+/// Gitflow, sparse checkout, gitflow a medias y clon superficial (bloqueante).
+fn read_extras(
+    git: &freekraken_git_cli::GitCli,
+) -> (
+    Option<GitflowConfig>,
+    Option<Vec<String>>,
+    Option<String>,
+    bool,
+) {
+    let gitflow = git.gitflow_config().ok().flatten();
+    let pending = gitflow.as_ref().and_then(|config| {
+        let pending = git.gitflow_pending()?;
+        Some(format!("{}{}", pending.kind.prefix(config), pending.name))
+    });
+    let shallow = git.is_shallow().unwrap_or(false);
+    (
+        gitflow,
+        git.sparse_checkout().ok().flatten(),
+        pending,
+        shallow,
+    )
+}
+
 /// Ramas que se ofrecen como objetivo: primero la por defecto, después las
 /// locales y las remotas (sin la actual).
 fn target_candidates(snapshot: &RepoSnapshot) -> Vec<String> {
@@ -138,10 +165,26 @@ impl Workspace {
             .and_then(|e| e.gitflow.clone())
     }
 
+    /// Rama de gitflow que se terminará al continuar la operación a medias
+    /// del repo activo.
+    pub(crate) fn gitflow_pending_branch(&self) -> Option<String> {
+        self.active_tab()
+            .and_then(|tab| self.extras_of(&tab.repo))
+            .and_then(|e| e.gitflow_pending.clone())
+    }
+
     /// Directorios del sparse checkout del repo de la pestaña `ix`.
     pub fn sparse_dirs(&self, ix: usize, _: &App) -> Option<Vec<String>> {
         let tab = self.tabs.get(ix)?;
         self.extras_of(&tab.repo).and_then(|e| e.sparse.clone())
+    }
+
+    /// Si el repo de la pestaña `ix` es un clon superficial.
+    pub fn is_shallow(&self, ix: usize) -> bool {
+        self.tabs
+            .get(ix)
+            .and_then(|tab| self.extras_of(&tab.repo))
+            .is_some_and(|e| e.shallow)
     }
 
     /// Elige la rama objetivo de la predicción del repo activo.
@@ -149,36 +192,74 @@ impl Workspace {
         let Some(repo) = self.active_tab().map(|tab| tab.repo.clone()) else {
             return;
         };
+        let saved = self
+            .tabs
+            .iter()
+            .find(|tab| tab.repo == repo)
+            .and_then(|tab| tab.db_id);
+        if let Some(db_id) = saved
+            && let Err(err) = freekraken_db::repo_settings::set(
+                &self.services.db,
+                db_id,
+                freekraken_db::repo_settings::PREDICTION_TARGET,
+                target.as_deref(),
+            )
+        {
+            tracing::warn!(%err, "no se pudo guardar la rama objetivo");
+        }
         let extras = self.extras.entry(repo.entity_id()).or_default();
         extras.target = target;
         extras.key = None;
         self.refresh_extras(&repo, cx);
     }
 
+    /// La rama objetivo que se eligió para `repo` en otra sesión.
+    fn saved_prediction_target(&self, repo: &Entity<Repository>) -> Option<String> {
+        let db_id = self.tabs.iter().find(|tab| tab.repo == *repo)?.db_id?;
+        freekraken_db::repo_settings::get(
+            &self.services.db,
+            db_id,
+            freekraken_db::repo_settings::PREDICTION_TARGET,
+        )
+        .ok()
+        .flatten()
+    }
+
     /// Vuelve a leer gitflow y el sparse checkout y, si cambiaron HEAD o la
     /// rama objetivo, recalcula la predicción (en segundo plano).
     pub(crate) fn refresh_extras(&mut self, repo: &Entity<Repository>, cx: &mut Context<Self>) {
         let id = repo.entity_id();
+        if !self.extras.contains_key(&id) {
+            let target = self.saved_prediction_target(repo);
+            self.extras.insert(
+                id,
+                RepoExtras {
+                    target,
+                    ..RepoExtras::default()
+                },
+            );
+        }
         let Some(snapshot) = repo.read(cx).snapshot().cloned() else {
             return;
         };
         let git = repo.read(cx).git().clone();
         let read = {
             let git = git.clone();
-            cx.background_spawn(async move {
-                (
-                    git.gitflow_config().ok().flatten(),
-                    git.sparse_checkout().ok().flatten(),
-                )
-            })
+            cx.background_spawn(async move { read_extras(&git) })
         };
         cx.spawn(async move |this, cx| {
-            let (gitflow, sparse) = read.await;
+            let (gitflow, sparse, pending, shallow) = read.await;
             let _ = this.update(cx, |this, cx| {
                 let extras = this.extras.entry(id).or_default();
-                if extras.gitflow != gitflow || extras.sparse != sparse {
+                if extras.gitflow != gitflow
+                    || extras.sparse != sparse
+                    || extras.gitflow_pending != pending
+                    || extras.shallow != shallow
+                {
                     extras.gitflow = gitflow;
                     extras.sparse = sparse;
+                    extras.gitflow_pending = pending;
+                    extras.shallow = shallow;
                     cx.notify();
                 }
             });
@@ -393,12 +474,13 @@ impl Workspace {
     }
 
     /// Termina una rama de gitflow: confirma y, en una release o un
-    /// hotfix, pide el mensaje del tag.
+    /// hotfix, pide el mensaje del tag. Con `keep`, la rama no se borra.
     pub(crate) fn prompt_gitflow_finish(
         &mut self,
         kind: FlowKind,
         name: String,
         rebase: bool,
+        keep: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -421,6 +503,7 @@ impl Workspace {
                 Rc::new(move |this, message, _, cx| {
                     let options = FinishOptions {
                         tag_message: Some(message),
+                        delete_branch: !keep,
                         ..FinishOptions::default()
                     };
                     this.run_operation(
@@ -441,16 +524,17 @@ impl Workspace {
                 name,
                 options: FinishOptions {
                     rebase,
+                    delete_branch: !keep,
                     ..FinishOptions::default()
                 },
             };
             self.confirm(
                 op.label(),
                 t_with(
-                    if rebase {
-                        "gitflow.finish_feature_rebase"
-                    } else {
-                        "gitflow.finish_feature"
+                    match (rebase, keep) {
+                        (true, _) => "gitflow.finish_feature_rebase",
+                        (false, true) => "gitflow.finish_feature_keep",
+                        (false, false) => "gitflow.finish_feature",
                     },
                     &[("branch", &branch), ("develop", &config.develop)],
                 ),

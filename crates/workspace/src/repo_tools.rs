@@ -1,5 +1,5 @@
 //! Clonar e iniciar repos, parches, worktrees, submódulos, herramientas
-//! externas y arrastrar una rama sobre otra.
+//! externas.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use freekraken_git::Oid;
 use freekraken_git_cli::{CloneOptions, GitCli, Progress};
 use freekraken_i18n::{t, t_count, t_with};
-use freekraken_repo_state::{MergeMode, Operation};
+use freekraken_repo_state::Operation;
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
@@ -27,7 +27,6 @@ use gpui::{
 
 use crate::Workspace;
 use crate::ref_menu::MenuAction;
-use freekraken_graph_view::{DraggedRef, DropTarget};
 
 /// Clonado en curso.
 pub(crate) struct CloneJob {
@@ -38,12 +37,23 @@ pub(crate) struct CloneJob {
 }
 
 /// Formulario de clonado.
+#[allow(clippy::struct_excessive_bools, reason = "casillas del formulario")]
 pub(crate) struct CloneForm {
     url: Entity<InputState>,
     parent: Entity<InputState>,
+    /// Rama que se trae (vacío: la por defecto).
+    branch: Entity<InputState>,
     shallow: bool,
+    /// Profundidad y fecha del clon superficial.
+    depth: Entity<InputState>,
+    since: Entity<InputState>,
     blobless: bool,
     submodules: bool,
+    sparse: bool,
+    /// Carpetas del sparse checkout.
+    sparse_dirs: Entity<InputState>,
+    /// Opciones de `git clone` escritas a mano.
+    extra: Entity<InputState>,
     /// Repos de las cuentas conectadas, para elegir en lugar de pegar la URL.
     pub(crate) repos: crate::hosting::Remote<Vec<freekraken_hosting::RemoteRepo>>,
 }
@@ -54,6 +64,54 @@ pub(crate) fn repo_name_from_url(url: &str) -> Option<String> {
     let last = trimmed.rsplit(['/', ':', '\\']).next()?;
     let name = last.strip_suffix(".git").unwrap_or(last);
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Lo escrito en el formulario de clonado.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "casillas del formulario")]
+pub(crate) struct CloneInput {
+    pub url: String,
+    pub parent: String,
+    pub branch: String,
+    pub shallow: bool,
+    pub depth: String,
+    pub since: String,
+    pub blobless: bool,
+    pub submodules: bool,
+    pub sparse: bool,
+    pub sparse_dirs: String,
+    pub extra: String,
+}
+
+/// Opciones de `git clone` para lo escrito, o `None` si falta la URL, la
+/// profundidad no es un número o las opciones propias no se entienden
+/// (comillas sin cerrar).
+pub(crate) fn clone_options(input: &CloneInput) -> Option<CloneOptions> {
+    let url = input.url.trim().to_owned();
+    let name = repo_name_from_url(&url)?;
+    let parent = PathBuf::from(input.parent.trim());
+    let depth = match (input.shallow, input.depth.trim(), input.since.trim()) {
+        (false, _, _) => None,
+        // Con fecha y sin profundidad, solo la fecha.
+        (true, "", since) if !since.is_empty() => None,
+        (true, "", _) => Some(1),
+        (true, depth, _) => Some(depth.parse().ok().filter(|d| *d > 0)?),
+    };
+    let since = input.since.trim();
+    let branch = input.branch.trim();
+    Some(CloneOptions {
+        url,
+        dest: parent.join(name),
+        branch: (!branch.is_empty()).then(|| branch.to_owned()),
+        depth,
+        blobless: input.blobless,
+        recurse_submodules: input.submodules,
+        shallow_since: (input.shallow && !since.is_empty()).then(|| since.to_owned()),
+        sparse: input
+            .sparse
+            .then(|| crate::flow::sparse_dirs(&input.sparse_dirs)),
+        extra_args: shell_words::split(input.extra.trim()).ok()?,
+    })
 }
 
 fn home_dir() -> PathBuf {
@@ -67,27 +125,44 @@ impl CloneForm {
         parent.update(cx, |input, cx| {
             input.set_value(home_dir().display().to_string(), window, cx);
         });
+        let mut field = |key: &str, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(key)))
+        };
+        let branch = field("clone.branch", cx);
+        let depth = field("clone.depth", cx);
+        let since = field("clone.since", cx);
+        let sparse_dirs = field("clone.sparse_dirs", cx);
+        let extra = field("clone.extra", cx);
         Self {
             url,
             parent,
+            branch,
             shallow: false,
+            depth,
+            since,
             blobless: false,
             submodules: true,
+            sparse: false,
+            sparse_dirs,
+            extra,
             repos: crate::hosting::Remote::Idle,
         }
     }
 
     fn options(&self, cx: &gpui::App) -> Option<CloneOptions> {
-        let url = self.url.read(cx).value().trim().to_owned();
-        let name = repo_name_from_url(&url)?;
-        let parent = PathBuf::from(self.parent.read(cx).value().trim());
-        Some(CloneOptions {
-            url,
-            dest: parent.join(name),
-            branch: None,
-            depth: self.shallow.then_some(1),
+        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        clone_options(&CloneInput {
+            url: text(&self.url),
+            parent: text(&self.parent),
+            branch: text(&self.branch),
+            shallow: self.shallow,
+            depth: text(&self.depth),
+            since: text(&self.since),
             blobless: self.blobless,
-            recurse_submodules: self.submodules,
+            submodules: self.submodules,
+            sparse: self.sparse,
+            sparse_dirs: text(&self.sparse_dirs),
+            extra: text(&self.extra),
         })
     }
 }
@@ -171,6 +246,7 @@ impl Render for CloneForm {
                         .child(dest),
                 )
             })
+            .child(Input::new(&self.branch))
             .child(
                 Checkbox::new("clone-shallow")
                     .label(t("clone.shallow"))
@@ -180,6 +256,15 @@ impl Render for CloneForm {
                         cx.notify();
                     })),
             )
+            .when(self.shallow, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .pl_6()
+                        .child(div().w(px(140.)).child(Input::new(&self.depth)))
+                        .child(div().flex_1().child(Input::new(&self.since))),
+                )
+            })
             .child(
                 Checkbox::new("clone-blobless")
                     .label(t("clone.blobless"))
@@ -198,6 +283,19 @@ impl Render for CloneForm {
                         cx.notify();
                     })),
             )
+            .child(
+                Checkbox::new("clone-sparse")
+                    .label(t("clone.sparse"))
+                    .checked(self.sparse)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.sparse = *checked;
+                        cx.notify();
+                    })),
+            )
+            .when(self.sparse, |this| {
+                this.child(div().pl_6().child(Input::new(&self.sparse_dirs)))
+            })
+            .child(Input::new(&self.extra))
     }
 }
 
@@ -544,8 +642,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Elige un archivo de parche y lo aplica como commits (`git am`).
-    pub fn apply_patch_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Pide un archivo de parche y lo aplica: con `am`, como commits; sin
+    /// él, solo sobre el árbol de trabajo y el índice.
+    pub fn apply_patch_prompt(&mut self, am: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab().is_none() {
             return;
         }
@@ -561,7 +660,7 @@ impl Workspace {
             };
             if let Some(file) = paths.into_iter().next() {
                 let _ = this.update(cx, |this, cx| {
-                    this.run_operation(Operation::ApplyPatchFile { file, am: true }, cx);
+                    this.run_operation(Operation::ApplyPatchFile { file, am }, cx);
                 });
             }
         })
@@ -703,216 +802,6 @@ impl Workspace {
             cx,
         );
     }
-
-    /// Una rama soltada sobre otra (en el panel izquierdo o en el grafo) o
-    /// sobre un commit del grafo: ofrece fusionar o hacer rebase.
-    pub(crate) fn on_ref_dropped(
-        &mut self,
-        source: &DraggedRef,
-        target: &DropTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let current = self.current_branch(cx);
-        let choices = drop_choices(source, target, current.as_deref());
-        if choices.is_empty() || window.root::<gpui::base::Root>().flatten().is_none() {
-            return;
-        }
-        let this = cx.entity().downgrade();
-        let body = match target {
-            DropTarget::Branch { current: true, .. } => t("menu.drop_body"),
-            DropTarget::Branch { .. } => t("menu.drop_body_other"),
-            DropTarget::Commit(_) => t("menu.drop_body_commit"),
-        };
-        window.open_dialog(cx, move |dialog, _, _| {
-            let buttons = choices.iter().enumerate().map(|(ix, choice)| {
-                let (this, choice) = (this.clone(), choice.clone());
-                Button::new(("drop-choice", ix))
-                    .when(ix == 0, gpui::component::button::ButtonVariants::primary)
-                    .label(choice.label())
-                    .on_click(move |_, window, cx| {
-                        let choice = choice.clone();
-                        let _ = this.update(cx, |this, cx| match choice {
-                            DropChoice::Merge { source, .. } => {
-                                this.merge_into_current(source, MergeMode::Default, window, cx);
-                            }
-                            DropChoice::Rebase { onto, branch, .. } => {
-                                this.run_operation(Operation::Rebase { onto, branch }, cx);
-                            }
-                        });
-                        window.close_dialog(cx);
-                    })
-            });
-            dialog
-                .title(t("menu.drop_title"))
-                .w(px(520.))
-                .child(div().text_sm().child(body.clone()))
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("drop-cancel")
-                                .label(t("wip.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .children(buttons),
-                )
-        });
-    }
-}
-
-/// Lo que se ofrece al soltar una rama.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DropChoice {
-    /// Fusionar `source` en la rama actual (`into`).
-    Merge { source: String, into: String },
-    /// Rebase de `branch` (o de la actual, `shown`) sobre `onto`.
-    Rebase {
-        onto: String,
-        branch: Option<String>,
-        shown: String,
-        onto_shown: String,
-    },
-}
-
-impl DropChoice {
-    fn label(&self) -> String {
-        match self {
-            DropChoice::Merge { source, into } => {
-                t_with("menu.merge_into", &[("name", source), ("current", into)])
-            }
-            DropChoice::Rebase {
-                shown, onto_shown, ..
-            } => t_with(
-                "menu.rebase_onto",
-                &[("name", onto_shown), ("current", shown)],
-            ),
-        }
-    }
-}
-
-/// Qué se puede hacer al soltar `source` sobre `target` con la rama
-/// `current` activa. Sobre una rama: fusionar la arrastrada en ella (si es la
-/// actual) o hacer rebase de ella sobre la arrastrada. Sobre un commit:
-/// mover la rama arrastrada (si es local) encima del commit o, si es la
-/// actual, fusionar el commit en ella.
-pub(crate) fn drop_choices(
-    source: &DraggedRef,
-    target: &DropTarget,
-    current: Option<&str>,
-) -> Vec<DropChoice> {
-    let mut choices = Vec::new();
-    match target {
-        DropTarget::Branch { name, .. } if *name == source.name => {}
-        DropTarget::Branch {
-            name,
-            current: is_current,
-        } => {
-            if *is_current {
-                choices.push(DropChoice::Merge {
-                    source: source.name.clone(),
-                    into: name.clone(),
-                });
-            }
-            choices.push(DropChoice::Rebase {
-                onto: source.name.clone(),
-                branch: (!is_current).then(|| name.clone()),
-                shown: name.clone(),
-                onto_shown: source.name.clone(),
-            });
-        }
-        DropTarget::Commit(oid) => {
-            let is_current = current == Some(source.name.as_str());
-            if is_current {
-                choices.push(DropChoice::Merge {
-                    source: oid.to_string(),
-                    into: source.name.clone(),
-                });
-            }
-            if source.local {
-                choices.push(DropChoice::Rebase {
-                    onto: oid.to_string(),
-                    branch: (!is_current).then(|| source.name.clone()),
-                    shown: source.name.clone(),
-                    onto_shown: oid.short(7),
-                });
-            }
-        }
-    }
-    choices
-}
-
-#[cfg(test)]
-mod drop_tests {
-    use super::*;
-
-    fn branch(name: &str, local: bool) -> DraggedRef {
-        DraggedRef {
-            name: name.into(),
-            local,
-        }
-    }
-
-    #[test]
-    fn dropping_on_a_branch_merges_into_the_current_or_rebases_it() {
-        let on_current = DropTarget::Branch {
-            name: "main".into(),
-            current: true,
-        };
-        let choices = drop_choices(&branch("origin/tema", false), &on_current, Some("main"));
-        assert_eq!(
-            choices,
-            [
-                DropChoice::Merge {
-                    source: "origin/tema".into(),
-                    into: "main".into()
-                },
-                DropChoice::Rebase {
-                    onto: "origin/tema".into(),
-                    branch: None,
-                    shown: "main".into(),
-                    onto_shown: "origin/tema".into()
-                }
-            ]
-        );
-        let on_other = DropTarget::Branch {
-            name: "tema".into(),
-            current: false,
-        };
-        let choices = drop_choices(&branch("main", true), &on_other, Some("main"));
-        assert_eq!(
-            choices,
-            [DropChoice::Rebase {
-                onto: "main".into(),
-                branch: Some("tema".into()),
-                shown: "tema".into(),
-                onto_shown: "main".into()
-            }]
-        );
-        assert!(drop_choices(&branch("tema", true), &on_other, None).is_empty());
-    }
-
-    #[test]
-    fn dropping_on_a_commit_moves_the_branch_there() {
-        let oid: Oid = "2222222222222222222222222222222222222222".parse().unwrap();
-        let target = DropTarget::Commit(oid);
-        let choices = drop_choices(&branch("main", true), &target, Some("main"));
-        assert_eq!(choices.len(), 2);
-        assert!(matches!(&choices[0], DropChoice::Merge { into, .. } if into == "main"));
-        assert!(matches!(
-            &choices[1],
-            DropChoice::Rebase { branch: None, .. }
-        ));
-        let choices = drop_choices(&branch("tema", true), &target, Some("main"));
-        assert!(matches!(
-            choices.as_slice(),
-            [DropChoice::Rebase { branch: Some(b), .. }] if b == "tema"
-        ));
-        // Una rama remota no se mueve: soltarla en un commit no ofrece nada.
-        assert!(drop_choices(&branch("origin/tema", false), &target, Some("main")).is_empty());
-    }
 }
 
 /// Qué hacer antes de crear un repo en una carpeta.
@@ -957,7 +846,73 @@ pub(crate) fn check_init_target(path: &Path, home: &Path) -> InitCheck {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use super::{InitCheck, check_init_target, repo_name_from_url};
+    use super::{CloneInput, InitCheck, check_init_target, clone_options, repo_name_from_url};
+
+    #[test]
+    fn clone_options_follow_the_form() {
+        let base = CloneInput {
+            url: " https://example.com/a/proyecto.git ".into(),
+            parent: "/tmp".into(),
+            submodules: true,
+            ..CloneInput::default()
+        };
+        let plain = clone_options(&base).unwrap();
+        assert_eq!(plain.url, "https://example.com/a/proyecto.git");
+        assert_eq!(plain.dest, std::path::Path::new("/tmp/proyecto"));
+        assert_eq!(
+            (plain.branch, plain.depth, plain.sparse),
+            (None, None, None)
+        );
+        assert!(plain.recurse_submodules && plain.extra_args.is_empty());
+
+        // Superficial: por defecto un commit; con fecha, solo la fecha.
+        let shallow = CloneInput {
+            shallow: true,
+            ..base.clone()
+        };
+        assert_eq!(clone_options(&shallow).unwrap().depth, Some(1));
+        let since = CloneInput {
+            since: "2026-01-01".into(),
+            ..shallow.clone()
+        };
+        let options = clone_options(&since).unwrap();
+        assert_eq!(options.depth, None);
+        assert_eq!(options.shallow_since.as_deref(), Some("2026-01-01"));
+        let deep = CloneInput {
+            depth: "50".into(),
+            ..shallow.clone()
+        };
+        assert_eq!(clone_options(&deep).unwrap().depth, Some(50));
+        let wrong = CloneInput {
+            depth: "mucho".into(),
+            ..shallow
+        };
+        assert_eq!(clone_options(&wrong), None);
+
+        // Rama, sparse y opciones propias.
+        let full = CloneInput {
+            branch: " develop ".into(),
+            sparse: true,
+            sparse_dirs: "docs, src/app".into(),
+            extra: "--origin arriba -c 'user.name=Ana Pérez'".into(),
+            ..base.clone()
+        };
+        let options = clone_options(&full).unwrap();
+        assert_eq!(options.branch.as_deref(), Some("develop"));
+        assert_eq!(
+            options.sparse,
+            Some(vec!["docs".to_owned(), "src/app".to_owned()])
+        );
+        assert_eq!(
+            options.extra_args,
+            ["--origin", "arriba", "-c", "user.name=Ana Pérez"]
+        );
+        let unclosed = CloneInput {
+            extra: "--origin 'arriba".into(),
+            ..base
+        };
+        assert_eq!(clone_options(&unclosed), None);
+    }
 
     #[test]
     fn init_targets_are_checked() {

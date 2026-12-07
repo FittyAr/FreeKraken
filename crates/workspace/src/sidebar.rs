@@ -25,7 +25,7 @@ use gpui::{
 use crate::Workspace;
 use crate::ref_menu::{GitflowItem, RefMenu, ref_menu};
 use crate::tree::{TreeRow, flatten};
-use freekraken_graph_view::{DraggedRef, DropTarget};
+use freekraken_graph_view::{DraggedCommit, DraggedRef, DropTarget};
 use freekraken_repo_state::FlowKind;
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -455,10 +455,22 @@ impl Workspace {
             }),
             _ => None,
         };
+        // Destino de lo que se suelta: una rama local (ramas y commits) o
+        // una remota (ramas).
         let drop_target = match &leaf.menu {
-            Some(RefMenu::Local { name, current, .. }) => Some((name.clone(), *current)),
+            Some(RefMenu::Local { name, current, .. }) => Some(DropTarget::Branch {
+                name: name.clone(),
+                current: *current,
+            }),
+            Some(RefMenu::Remote { remote, name }) => target.map(|oid| DropTarget::RemoteBranch {
+                name: format!("{remote}/{name}"),
+                oid,
+            }),
             _ => None,
         };
+        let commit_target = drop_target
+            .clone()
+            .filter(|t| matches!(t, DropTarget::Branch { .. }));
         let view = cx.entity();
         let theme = cx.theme();
         let row = h_flex()
@@ -511,15 +523,19 @@ impl Workspace {
             .when_some(drag_source, |row, source| {
                 row.on_drag(source, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
-            .when_some(drop_target, |row, (target, current)| {
+            .when_some(drop_target, |row, target| {
                 row.drag_over::<DraggedRef>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(move |this, dragged: &DraggedRef, window, cx| {
-                        let target = DropTarget::Branch {
-                            name: target.clone(),
-                            current,
-                        };
                         this.on_ref_dropped(dragged, &target, window, cx);
                     }))
+            })
+            .when_some(commit_target, |row, target| {
+                row.drag_over::<DraggedCommit>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                    .on_drop(
+                        cx.listener(move |this, dragged: &DraggedCommit, window, cx| {
+                            this.on_commit_dropped(dragged, &target, window, cx);
+                        }),
+                    )
             })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {

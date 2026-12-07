@@ -289,6 +289,16 @@ impl Workspace {
                     Box::new(crate::actions::InitRepository),
                 ),
                 action(
+                    "palette.merge_branch",
+                    IconName::GitMerge,
+                    Box::new(crate::actions::MergeBranch),
+                ),
+                action(
+                    "palette.rebase_branch",
+                    IconName::GitBranch,
+                    Box::new(crate::actions::RebaseBranch),
+                ),
+                action(
                     "palette.continue",
                     IconName::Play,
                     Box::new(crate::actions::ContinueOperation),
@@ -307,6 +317,11 @@ impl Workspace {
                     "palette.apply_patch",
                     IconName::FileText,
                     Box::new(crate::actions::ApplyPatchFile),
+                ),
+                action(
+                    "palette.apply_patch_worktree",
+                    IconName::FileText,
+                    Box::new(crate::actions::ApplyPatchToWorkingTree),
                 ),
                 action(
                     "palette.update_submodules",

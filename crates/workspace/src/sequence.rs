@@ -262,7 +262,7 @@ impl Workspace {
             current: true,
             ..
         } = menu
-            && let Some(default) = default_branch(&snapshot)
+            && let Some(default) = update_source(&snapshot)
             && default.ends_with(&format!("/{name}")).not()
         {
             let names = [("name", default.as_str()), ("current", current.as_str())];
@@ -431,6 +431,21 @@ impl Workspace {
             SequenceStep::Continue if state.editing => {
                 self.run_operation(Operation::ContinueEdit, cx);
             }
+            // Un merge se termina con el mensaje de la caja de commit (que
+            // se rellenó con el que propone git y se puede editar).
+            SequenceStep::Continue if sequence == freekraken_repo_state::Sequence::Merge => {
+                let message = self
+                    .active_tab()
+                    .filter(|tab| !tab.commit.is_untouched(cx))
+                    .map(|tab| tab.commit.full_message(cx));
+                self.run_operation(
+                    match message {
+                        Some(message) => Operation::ContinueMerge { message },
+                        None => Operation::Continue(sequence),
+                    },
+                    cx,
+                );
+            }
             SequenceStep::Continue => self.run_operation(Operation::Continue(sequence), cx),
             SequenceStep::Skip => self.run_operation(Operation::Skip(sequence), cx),
             SequenceStep::Abort => self.confirm(
@@ -485,6 +500,14 @@ impl Workspace {
             t("sequence.empty_step")
         } else {
             t("sequence.no_conflicts")
+        };
+        // Un final de gitflow detenido aquí sigue solo al continuar.
+        let detail = match self.gitflow_pending_branch() {
+            Some(branch) => format!(
+                "{detail} · {}",
+                t_with("gitflow.pending", &[("branch", &branch)])
+            ),
+            None => detail,
         };
         let has_sequence = sequence_of(state.kind).is_some();
         let step_button =
@@ -764,11 +787,21 @@ impl Workspace {
 
 /// Rama por defecto del remoto principal (`origin/main`, `origin/master`…).
 pub(crate) fn default_branch(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
-    let refs = &snapshot.refs;
-    let remote = refs
-        .remotes
+    default_branch_from(&snapshot.refs, &["origin"])
+}
+
+/// Rama desde la que se actualiza la actual (OP-03): en un fork, la rama
+/// por defecto del remoto `upstream`; si no, la de `origin`.
+pub(crate) fn update_source(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
+    default_branch_from(&snapshot.refs, &["upstream", "origin"])
+}
+
+/// La rama por defecto del primero de `preferred` que exista (o del primer
+/// remoto) y la tenga.
+fn default_branch_from(refs: &freekraken_git::RefsSnapshot, preferred: &[&str]) -> Option<String> {
+    let remote = preferred
         .iter()
-        .find(|r| r.name == "origin")
+        .find_map(|name| refs.remotes.iter().find(|r| r.name == *name))
         .or_else(|| refs.remotes.first())?;
     ["main", "master", "trunk", "develop"]
         .iter()
@@ -786,4 +819,60 @@ pub enum SequenceStep {
     Continue,
     Skip,
     Abort,
+}
+
+#[cfg(test)]
+mod default_branch_tests {
+    use freekraken_git::{Head, RefsSnapshot, Remote, RemoteBranch};
+
+    fn refs(remotes: &[&str], branches: &[(&str, &str)]) -> RefsSnapshot {
+        RefsSnapshot {
+            head: Head::Detached(freekraken_git::Oid::ZERO),
+            branches: Vec::new(),
+            remote_branches: branches
+                .iter()
+                .map(|(remote, name)| RemoteBranch {
+                    remote: (*remote).into(),
+                    name: (*name).into(),
+                    target: freekraken_git::Oid::ZERO,
+                })
+                .collect(),
+            tags: Vec::new(),
+            stashes: Vec::new(),
+            remotes: remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).into(),
+                    url: None,
+                })
+                .collect(),
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn forks_update_from_upstream() {
+        let fork = refs(
+            &["origin", "upstream"],
+            &[("origin", "main"), ("upstream", "master")],
+        );
+        assert_eq!(
+            super::default_branch_from(&fork, &["origin"]).as_deref(),
+            Some("origin/main")
+        );
+        assert_eq!(
+            super::default_branch_from(&fork, &["upstream", "origin"]).as_deref(),
+            Some("upstream/master")
+        );
+        let plain = refs(&["otro"], &[("otro", "develop")]);
+        assert_eq!(
+            super::default_branch_from(&plain, &["upstream", "origin"]).as_deref(),
+            Some("otro/develop")
+        );
+        assert_eq!(
+            super::default_branch_from(&refs(&[], &[]), &["origin"]),
+            None
+        );
+    }
 }

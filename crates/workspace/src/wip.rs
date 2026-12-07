@@ -140,7 +140,7 @@ impl CommitBox {
     }
 
     /// La caja está vacía o solo tiene la plantilla.
-    fn is_untouched(&self, cx: &App) -> bool {
+    pub(crate) fn is_untouched(&self, cx: &App) -> bool {
         let message = self.message(cx);
         message.is_empty()
             || self
@@ -463,10 +463,50 @@ impl Workspace {
             no_verify: tab.commit.no_verify,
             allow_empty,
         };
-        if stage_all {
-            self.run_operation(Operation::StageAll, cx);
-        }
-        self.run_operation(Operation::Commit(options), cx);
+        // Antes, se mira si lo que va al commit tiene marcas de conflicto
+        // olvidadas (COMMIT-12): en ese caso se pide confirmación.
+        let git = tab.repo.read(cx).git().clone();
+        let check = cx.background_spawn(async move {
+            let mut files = git.conflict_markers(true).unwrap_or_default();
+            if stage_all {
+                for file in git.conflict_markers(false).unwrap_or_default() {
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+            files
+        });
+        let run: crate::ref_menu::MenuAction = std::rc::Rc::new(move |this, _, cx| {
+            if stage_all {
+                this.run_operation(Operation::StageAll, cx);
+            }
+            this.run_operation(Operation::Commit(options.clone()), cx);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let files = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if files.is_empty() {
+                    run(this, window, cx);
+                    return;
+                }
+                let names = files
+                    .iter()
+                    .map(|f| f.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                this.confirm(
+                    t("wip.markers_title"),
+                    freekraken_i18n::t_count("wip.markers_body", files.len(), &[("files", &names)]),
+                    t("wip.markers_ok"),
+                    true,
+                    run,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// Activa o no «enmendar». Al activarlo con la caja vacía, se copia el
@@ -572,10 +612,14 @@ impl Workspace {
                     tracing::info!(target: ACTIVITY_TARGET,
                     repo_id, "{output}");
                 }
-                if outcome.kind == "commit"
+                if matches!(outcome.kind, "commit" | "continue_merge")
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
                 {
                     tab.commit.reset(window, cx);
+                }
+                // Tras un squash, el mensaje que propone git (CONF-06, OP-02).
+                if outcome.kind == "merge" {
+                    self.offer_merge_message(repo, window, cx);
                 }
                 // Al deshacer un commit su mensaje vuelve a la caja, salvo
                 // que ya se haya escrito otro.
@@ -587,6 +631,10 @@ impl Workspace {
                 }
             }
             Err(err) if outcome.stopped => {
+                // Un merge detenido por conflictos: su mensaje va a la caja.
+                if outcome.kind == "merge" {
+                    self.offer_merge_message(repo, window, cx);
+                }
                 // Conflictos: no es un fallo; el aviso de arriba guía al usuario.
                 tracing::warn!(
                     target: ACTIVITY_TARGET,
@@ -635,6 +683,24 @@ impl Workspace {
             ..NewAudit::default()
         });
         cx.notify();
+    }
+
+    /// Pone en la caja de commit (si no se escribió nada) el mensaje que
+    /// propone git para el merge a medias o el squash.
+    fn offer_merge_message(
+        &mut self,
+        repo: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = repo.read(cx).git().pending_merge_message() else {
+            return;
+        };
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
+            && tab.commit.is_untouched(cx)
+        {
+            tab.commit.load_message(&message, window, cx);
+        }
     }
 
     /// Ofrece repetir un push rechazado con `--force-with-lease`.
