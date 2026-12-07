@@ -5,6 +5,7 @@
 
 extern crate gpui_kit as gpui;
 
+mod a11y;
 mod colors;
 mod keys;
 
@@ -453,9 +454,11 @@ impl TerminalView {
     }
 
     /// Líneas visibles con su texto y estilos.
-    fn rows(&self, focused: bool, base: colors::Base) -> Vec<Row> {
+    /// Filas visibles con su estilo y, si se ve, el cursor como
+    /// `(fila, carácter)` para el lector de pantalla.
+    fn rows(&self, focused: bool, base: colors::Base) -> (Vec<Row>, Option<(usize, usize)>) {
         let Some(session) = &self.session else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let term = session.term.lock();
         let content = term.renderable_content();
@@ -464,6 +467,7 @@ impl TerminalView {
         let cursor = content.cursor.point;
         let selection = content.selection;
         let mut rows: Vec<Row> = vec![(String::new(), Vec::new()); self.size.lines];
+        let mut cursor_cell = None;
         for indexed in content.display_iter {
             let cell = &indexed.cell;
             if cell
@@ -493,6 +497,9 @@ impl TerminalView {
                 bg = base.selection;
             }
             let is_cursor = show_cursor && indexed.point == cursor;
+            if is_cursor {
+                cursor_cell = Some((row, text.chars().count()));
+            }
             if is_cursor && focused {
                 std::mem::swap(&mut fg, &mut bg);
                 bg = base.cursor;
@@ -536,7 +543,7 @@ impl TerminalView {
                 _ => styles.push((start..end, style)),
             }
         }
-        rows
+        (rows, cursor_cell)
     }
 }
 
@@ -615,7 +622,9 @@ impl Render for TerminalView {
             selection: theme.selection,
             dark: theme.is_dark(),
         };
-        let rows = self.rows(focused, base);
+        let (rows, cursor) = self.rows(focused, base);
+        let texts: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
+        let (a11y_lines, a11y_cursor) = a11y::lines(&texts, cursor);
         let view = cx.entity().downgrade();
         let padding = 6.0;
         // Mide el espacio disponible y ajusta la rejilla a él.
@@ -652,6 +661,9 @@ impl Render for TerminalView {
                 t("terminal.label")
             } else {
                 t_with("terminal.label_titled", &[("title", &self.title)])
+            })
+            .a11y_synthetic_children(move |builder| {
+                a11y::build(builder, &a11y_lines, a11y_cursor);
             })
             .key_context(CONTEXT)
             .track_focus(&self.focus)

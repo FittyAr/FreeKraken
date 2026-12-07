@@ -143,6 +143,20 @@ graph:
     minutes: "%{n} min"
     hours: "%{n} h"
     days: "%{n} d"
+  a11y:
+    list_one: "Grafo de commits, %{count} fila"
+    list_other: "Grafo de commits, %{count} filas"
+    wip_one: "Cambios sin commitear: %{count}"
+    wip_other: "Cambios sin commitear: %{count}"
+    commit: "Commit %{sha}: %{message}. %{author}, %{when}."
+    merge: "Merge %{sha}: %{message}. %{author}, %{when}."
+    stash: "Stash: %{message}, %{when}."
+    refs: "Referencias: %{refs}."
+    ref_head: "HEAD desacoplado %{name}"
+    ref_current: "rama actual %{name}"
+    ref_local: "rama %{name}"
+    ref_remote: "rama remota %{name}"
+    ref_tag: "etiqueta %{name}"
 
 errors:
   not_a_repo: "%{path} no es un repositorio Git"
