@@ -84,15 +84,29 @@ jobs:
           cp packaging/icons/freekraken.icns "$app/Resources/"
           sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$app/Info.plist"
           cp LICENSE-MIT LICENSE-APACHE "$app/Resources/"
-          # Firma y notarización de Apple: desactivadas hasta tener una cuenta
-          # Apple Developer. Para activarlas, descomentar y crear los secretos
-          # MACOS_SIGN_APP_IDENTITY y MACOS_NOTARY_PROFILE.
-          # codesign --force --deep --options runtime --timestamp \
-          #   --sign "${{ secrets.MACOS_SIGN_APP_IDENTITY }}" stage/FreeKraken.app
-          # ditto -c -k --keepParent stage/FreeKraken.app notarize.zip
-          # xcrun notarytool submit notarize.zip --keychain-profile \
-          #   "${{ secrets.MACOS_NOTARY_PROFILE }}" --wait
-          # xcrun stapler staple stage/FreeKraken.app
+
+      # Firma con Developer ID y notarización de Apple. Sin los secretos, avisa
+      # y deja la app sin firmar (ensayos y forks). Con la variable del
+      # repositorio MACOS_REQUIRE_NOTARIZATION=1, una etiqueta falla si faltan.
+      # Ver docs/RELEASE.md.
+      - name: Firmar y notarizar (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          MACOS_REQUIRE_NOTARIZATION: ${{ github.ref_type == 'tag' && vars.MACOS_REQUIRE_NOTARIZATION || '0' }}
+        run: scripts/macos-sign.sh stage/FreeKraken.app
+
+      - name: Comprimir (macOS)
+        if: runner.os == 'macOS'
+        run: |
           tar -czf "dist/freekraken-$VERSION-${{ matrix.target }}.tar.gz" -C stage FreeKraken.app
 
       - name: Empaquetar (Windows)

@@ -25,7 +25,7 @@ Cada archivo de una release lleva su firma minisign (`archivo.minisig`). El come
 
 - La **app** verifica la firma con la clave pública incluida al compilar (`packaging/minisign.pub`) antes de reemplazar su ejecutable.
 - **`install.sh` e `install.ps1`** verifican la firma si `minisign` está instalado. Si no, comprueban el SHA256 y avisan. Con `FREEKRAKEN_REQUIRE_SIGNATURE=1` fallan si no pueden verificar la firma.
-- Los ejecutables de Windows y macOS **no** llevan firma de Microsoft ni de Apple. La de Apple está preparada y comentada en `.github/workflows/release.yml`. La de Windows la pondrá la tienda de Microsoft.
+- Los ejecutables de Windows no llevan firma de Microsoft: la pondrá la tienda. La app de macOS se firma y notariza en cuanto existen los secretos de Apple (ver abajo); sin ellos se publica sin firmar, como hasta ahora.
 
 ### Generar el par de claves (una sola vez)
 
@@ -38,6 +38,36 @@ gh secret set MINISIGN_SECRET_KEY -R FittyAr/FreeKraken < ~/.config/freekraken-r
 ```
 
 Después, la segunda línea de `packaging/minisign.pub` (la clave en base64) se copia en `PUBKEY_DEFAULT` de `scripts/install.sh` y en `$PubKeyDefault` de `scripts/install.ps1`. Un test (`install_scripts_embed_the_release_key`) comprueba que coinciden. Guarda una copia de la clave secreta fuera del repositorio: sin ella no se pueden firmar versiones que las instalaciones existentes acepten.
+
+### Firma y notarización de Apple
+
+El paso «Firmar y notarizar (macOS)» de `.github/workflows/release.yml` llama a `scripts/macos-sign.sh`. El script crea un llavero temporal, firma `FreeKraken.app` con *hardened runtime* y sello de tiempo, la envía a notarizar con `notarytool`, grapa el ticket (`stapler`) y comprueba el resultado con `spctl`. Si no encuentra los secretos, avisa en el registro del flujo y sigue sin firmar.
+
+Secretos del repositorio (Settings → Secrets and variables → Actions):
+
+| Secreto | Qué es |
+| --- | --- |
+| `MACOS_CERTIFICATE` | Certificado «Developer ID Application» exportado como `.p12`, en base64 (`base64 -i cert.p12 \| pbcopy`) |
+| `MACOS_CERTIFICATE_PASSWORD` | Contraseña con la que se exportó el `.p12` |
+| `MACOS_SIGN_IDENTITY` | Nombre de la identidad: `Developer ID Application: Nombre (EQUIPO)` (`security find-identity -v -p codesigning`) |
+
+Para notarizar, una de estas dos formas. Se recomienda la primera, porque no depende de una persona ni de su contraseña:
+
+| Secreto | Qué es |
+| --- | --- |
+| `MACOS_NOTARY_KEY` | Clave de API de App Store Connect (`AuthKey_XXXX.p8`) en base64. Rol «Developer» |
+| `MACOS_NOTARY_KEY_ID` | Identificador de esa clave |
+| `MACOS_NOTARY_ISSUER` | Identificador del emisor (Issuer ID) de App Store Connect |
+
+| Secreto | Qué es |
+| --- | --- |
+| `MACOS_NOTARY_APPLE_ID` | Correo de la cuenta Apple Developer |
+| `MACOS_NOTARY_TEAM_ID` | Identificador del equipo (10 caracteres) |
+| `MACOS_NOTARY_PASSWORD` | Contraseña específica de app creada en appleid.apple.com |
+
+Con solo los tres primeros, la app queda firmada pero sin notarizar. Cuando estén todos, conviene crear la **variable** del repositorio `MACOS_REQUIRE_NOTARIZATION=1`: así una etiqueta falla en vez de publicar una app sin notarizar si un secreto caduca o desaparece. Los ensayos con `workflow_dispatch` nunca la exigen.
+
+Límite conocido: la actualización automática sustituye solo el ejecutable dentro de `FreeKraken.app`. El binario nuevo va firmado, pero el sello del paquete se calculó con el `Info.plist` de su propia versión, así que `codesign --verify` sobre la app actualizada falla. macOS no lo comprueba al abrir una app que no está en cuarentena, por lo que sigue arrancando; para que el sello sea siempre válido, el actualizador debería reemplazar el paquete `.app` entero. Reinstalar con `install.sh` deja la app firmada y notarizada.
 
 ## Pasos
 
