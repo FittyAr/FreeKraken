@@ -24,8 +24,8 @@ use gpui::{
 
 use crate::Workspace;
 use crate::ref_menu::{RefMenu, ref_menu};
-use crate::repo_tools::DraggedRef;
 use crate::tree::{TreeRow, flatten};
+use freekraken_graph_view::{DraggedRef, DropTarget};
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 12.0;
@@ -390,8 +390,14 @@ impl Workspace {
         let click_menu = leaf.menu.clone();
         // Arrastrar una rama sobre una local: fusionar o hacer rebase.
         let drag_source = match &leaf.menu {
-            Some(RefMenu::Local { name, .. }) => Some(name.clone()),
-            Some(RefMenu::Remote { remote, name }) => Some(format!("{remote}/{name}")),
+            Some(RefMenu::Local { name, .. }) => Some(DraggedRef {
+                name: name.clone(),
+                local: true,
+            }),
+            Some(RefMenu::Remote { remote, name }) => Some(DraggedRef {
+                name: format!("{remote}/{name}"),
+                local: false,
+            }),
             _ => None,
         };
         let drop_target = match &leaf.menu {
@@ -448,14 +454,16 @@ impl Workspace {
             })
             .children(buttons)
             .when_some(drag_source, |row, source| {
-                row.on_drag(DraggedRef(source), |dragged, _, _, cx| {
-                    cx.new(|_| dragged.clone())
-                })
+                row.on_drag(source, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
             .when_some(drop_target, |row, (target, current)| {
                 row.drag_over::<DraggedRef>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(move |this, dragged: &DraggedRef, window, cx| {
-                        this.on_ref_dropped(dragged.0.clone(), target.clone(), current, window, cx);
+                        let target = DropTarget::Branch {
+                            name: target.clone(),
+                            current,
+                        };
+                        this.on_ref_dropped(dragged, &target, window, cx);
                     }))
             })
             .on_click(

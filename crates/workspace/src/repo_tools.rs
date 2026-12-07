@@ -27,6 +27,7 @@ use gpui::{
 
 use crate::Workspace;
 use crate::ref_menu::MenuAction;
+use freekraken_graph_view::{DraggedRef, DropTarget};
 
 /// Clonado en curso.
 pub(crate) struct CloneJob {
@@ -34,26 +35,6 @@ pub(crate) struct CloneJob {
     progress: Option<Progress>,
     cancel: Arc<AtomicBool>,
     _task: Task<()>,
-}
-
-/// Rama que se arrastra en el panel izquierdo.
-#[derive(Debug, Clone)]
-pub(crate) struct DraggedRef(pub String);
-
-impl Render for DraggedRef {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .child(Icon::new(IconName::GitBranch).xsmall())
-            .child(self.0.clone())
-    }
 }
 
 /// Formulario de clonado.
@@ -708,59 +689,49 @@ impl Workspace {
         );
     }
 
-    /// Una rama soltada sobre otra: fusionar o hacer rebase.
-    #[allow(clippy::unused_self, reason = "manejador de la vista")]
+    /// Una rama soltada sobre otra (en el panel izquierdo o en el grafo) o
+    /// sobre un commit del grafo: ofrece fusionar o hacer rebase.
     pub(crate) fn on_ref_dropped(
         &mut self,
-        source: String,
-        target: String,
-        target_is_current: bool,
+        source: &DraggedRef,
+        target: &DropTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if source == target || window.root::<gpui::base::Root>().flatten().is_none() {
+        let current = self.current_branch(cx);
+        let choices = drop_choices(source, target, current.as_deref());
+        if choices.is_empty() || window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
         let this = cx.entity().downgrade();
-        let names = [("name", source.clone()), ("current", target.clone())];
-        let names: Vec<(&str, &str)> = names.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let merge_label = t_with("menu.merge_into", &names);
-        let rebase_label = t_with("menu.rebase_onto", &names);
+        let body = match target {
+            DropTarget::Branch { current: true, .. } => t("menu.drop_body"),
+            DropTarget::Branch { .. } => t("menu.drop_body_other"),
+            DropTarget::Commit(_) => t("menu.drop_body_commit"),
+        };
         window.open_dialog(cx, move |dialog, _, _| {
-            let merge = {
-                let (this, source) = (this.clone(), source.clone());
-                Button::new("drop-merge")
-                    .primary()
-                    .label(merge_label.clone())
+            let buttons = choices.iter().enumerate().map(|(ix, choice)| {
+                let (this, choice) = (this.clone(), choice.clone());
+                Button::new(("drop-choice", ix))
+                    .when(ix == 0, gpui::component::button::ButtonVariants::primary)
+                    .label(choice.label())
                     .on_click(move |_, window, cx| {
-                        let source = source.clone();
-                        let _ = this.update(cx, |this, cx| {
-                            this.merge_into_current(source, MergeMode::Default, window, cx);
+                        let choice = choice.clone();
+                        let _ = this.update(cx, |this, cx| match choice {
+                            DropChoice::Merge { source, .. } => {
+                                this.merge_into_current(source, MergeMode::Default, window, cx);
+                            }
+                            DropChoice::Rebase { onto, branch, .. } => {
+                                this.run_operation(Operation::Rebase { onto, branch }, cx);
+                            }
                         });
                         window.close_dialog(cx);
                     })
-            };
-            let rebase = {
-                let (this, source, target) = (this.clone(), source.clone(), target.clone());
-                Button::new("drop-rebase")
-                    .label(rebase_label.clone())
-                    .on_click(move |_, window, cx| {
-                        let op = Operation::Rebase {
-                            onto: source.clone(),
-                            branch: (!target_is_current).then(|| target.clone()),
-                        };
-                        let _ = this.update(cx, |this, cx| this.run_operation(op, cx));
-                        window.close_dialog(cx);
-                    })
-            };
+            });
             dialog
                 .title(t("menu.drop_title"))
                 .w(px(520.))
-                .child(div().text_sm().child(if target_is_current {
-                    t("menu.drop_body")
-                } else {
-                    t("menu.drop_body_other")
-                }))
+                .child(div().text_sm().child(body.clone()))
                 .footer(
                     h_flex()
                         .w_full()
@@ -771,10 +742,161 @@ impl Workspace {
                                 .label(t("wip.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(rebase)
-                        .when(target_is_current, |this| this.child(merge)),
+                        .children(buttons),
                 )
         });
+    }
+}
+
+/// Lo que se ofrece al soltar una rama.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DropChoice {
+    /// Fusionar `source` en la rama actual (`into`).
+    Merge { source: String, into: String },
+    /// Rebase de `branch` (o de la actual, `shown`) sobre `onto`.
+    Rebase {
+        onto: String,
+        branch: Option<String>,
+        shown: String,
+        onto_shown: String,
+    },
+}
+
+impl DropChoice {
+    fn label(&self) -> String {
+        match self {
+            DropChoice::Merge { source, into } => {
+                t_with("menu.merge_into", &[("name", source), ("current", into)])
+            }
+            DropChoice::Rebase {
+                shown, onto_shown, ..
+            } => t_with(
+                "menu.rebase_onto",
+                &[("name", onto_shown), ("current", shown)],
+            ),
+        }
+    }
+}
+
+/// Qué se puede hacer al soltar `source` sobre `target` con la rama
+/// `current` activa. Sobre una rama: fusionar la arrastrada en ella (si es la
+/// actual) o hacer rebase de ella sobre la arrastrada. Sobre un commit:
+/// mover la rama arrastrada (si es local) encima del commit o, si es la
+/// actual, fusionar el commit en ella.
+pub(crate) fn drop_choices(
+    source: &DraggedRef,
+    target: &DropTarget,
+    current: Option<&str>,
+) -> Vec<DropChoice> {
+    let mut choices = Vec::new();
+    match target {
+        DropTarget::Branch { name, .. } if *name == source.name => {}
+        DropTarget::Branch {
+            name,
+            current: is_current,
+        } => {
+            if *is_current {
+                choices.push(DropChoice::Merge {
+                    source: source.name.clone(),
+                    into: name.clone(),
+                });
+            }
+            choices.push(DropChoice::Rebase {
+                onto: source.name.clone(),
+                branch: (!is_current).then(|| name.clone()),
+                shown: name.clone(),
+                onto_shown: source.name.clone(),
+            });
+        }
+        DropTarget::Commit(oid) => {
+            let is_current = current == Some(source.name.as_str());
+            if is_current {
+                choices.push(DropChoice::Merge {
+                    source: oid.to_string(),
+                    into: source.name.clone(),
+                });
+            }
+            if source.local {
+                choices.push(DropChoice::Rebase {
+                    onto: oid.to_string(),
+                    branch: (!is_current).then(|| source.name.clone()),
+                    shown: source.name.clone(),
+                    onto_shown: oid.short(7),
+                });
+            }
+        }
+    }
+    choices
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    fn branch(name: &str, local: bool) -> DraggedRef {
+        DraggedRef {
+            name: name.into(),
+            local,
+        }
+    }
+
+    #[test]
+    fn dropping_on_a_branch_merges_into_the_current_or_rebases_it() {
+        let on_current = DropTarget::Branch {
+            name: "main".into(),
+            current: true,
+        };
+        let choices = drop_choices(&branch("origin/tema", false), &on_current, Some("main"));
+        assert_eq!(
+            choices,
+            [
+                DropChoice::Merge {
+                    source: "origin/tema".into(),
+                    into: "main".into()
+                },
+                DropChoice::Rebase {
+                    onto: "origin/tema".into(),
+                    branch: None,
+                    shown: "main".into(),
+                    onto_shown: "origin/tema".into()
+                }
+            ]
+        );
+        let on_other = DropTarget::Branch {
+            name: "tema".into(),
+            current: false,
+        };
+        let choices = drop_choices(&branch("main", true), &on_other, Some("main"));
+        assert_eq!(
+            choices,
+            [DropChoice::Rebase {
+                onto: "main".into(),
+                branch: Some("tema".into()),
+                shown: "tema".into(),
+                onto_shown: "main".into()
+            }]
+        );
+        assert!(drop_choices(&branch("tema", true), &on_other, None).is_empty());
+    }
+
+    #[test]
+    fn dropping_on_a_commit_moves_the_branch_there() {
+        let oid: Oid = "2222222222222222222222222222222222222222".parse().unwrap();
+        let target = DropTarget::Commit(oid);
+        let choices = drop_choices(&branch("main", true), &target, Some("main"));
+        assert_eq!(choices.len(), 2);
+        assert!(matches!(&choices[0], DropChoice::Merge { into, .. } if into == "main"));
+        assert!(matches!(
+            &choices[1],
+            DropChoice::Rebase { branch: None, .. }
+        ));
+        let choices = drop_choices(&branch("tema", true), &target, Some("main"));
+        assert!(matches!(
+            choices.as_slice(),
+            [DropChoice::Rebase { branch: Some(b), .. }] if b == "tema"
+        ));
+        // Una rama remota no se mueve: soltarla en un commit no ofrece nada.
+        assert!(drop_choices(&branch("origin/tema", false), &target, Some("main")).is_empty());
     }
 }
 

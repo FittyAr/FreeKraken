@@ -438,6 +438,7 @@ menu:
   update_merge: "Update %{current} from %{name} (merge)"
   update_rebase: "Update %{current} from %{name} (rebase)"
   create_pull: "Create pull request…"
+  drop_body_commit: "You dropped the branch on a commit: you can move it on top of that commit with a rebase or, if it's the current branch, merge the commit into it."
 checkout:
   title: "You have uncommitted changes"
   body: "What should happen to them when switching branches?"

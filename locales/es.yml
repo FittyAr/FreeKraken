@@ -438,6 +438,7 @@ menu:
   update_merge: "Actualizar %{current} desde %{name} (merge)"
   update_rebase: "Actualizar %{current} desde %{name} (rebase)"
   create_pull: "Crear pull request…"
+  drop_body_commit: "Soltaste la rama sobre un commit: puedes moverla encima de él con un rebase o, si es la actual, fusionar el commit en ella."
 checkout:
   title: "Hay cambios sin commitear"
   body: "¿Qué quieres hacer con ellos al cambiar de rama?"

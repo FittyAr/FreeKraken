@@ -236,29 +236,36 @@ impl Workspace {
             cx.subscribe_in(&blame, window, |this, _, event, window, cx| {
                 this.on_history_event(event, window, cx);
             }),
-            cx.subscribe(&graph, |this, _, event: &GraphViewEvent, cx| match event {
-                GraphViewEvent::SettingsChanged(graph) => {
-                    let graph = graph.clone();
-                    for tab in &this.tabs {
-                        tab.graph
-                            .update(cx, |view, cx| view.set_settings(graph.clone(), cx));
+            cx.subscribe_in(
+                &graph,
+                window,
+                |this, _, event: &GraphViewEvent, window, cx| match event {
+                    GraphViewEvent::RefDropped { source, target } => {
+                        this.on_ref_dropped(source, target, window, cx);
                     }
-                    this.update_settings(cx, |settings| settings.graph = graph);
-                }
-                GraphViewEvent::AvatarsChanged { enabled, network } => {
-                    let (enabled, network) = (*enabled, *network);
-                    this.avatars
-                        .update(cx, |store, cx| store.configure(enabled, network, cx));
-                    this.update_settings(cx, |settings| {
-                        settings.appearance.avatars = if enabled {
-                            freekraken_settings::AvatarStyle::Avatar
-                        } else {
-                            freekraken_settings::AvatarStyle::Initials
-                        };
-                        settings.privacy.remote_avatars = network;
-                    });
-                }
-            }),
+                    GraphViewEvent::SettingsChanged(graph) => {
+                        let graph = graph.clone();
+                        for tab in &this.tabs {
+                            tab.graph
+                                .update(cx, |view, cx| view.set_settings(graph.clone(), cx));
+                        }
+                        this.update_settings(cx, |settings| settings.graph = graph);
+                    }
+                    GraphViewEvent::AvatarsChanged { enabled, network } => {
+                        let (enabled, network) = (*enabled, *network);
+                        this.avatars
+                            .update(cx, |store, cx| store.configure(enabled, network, cx));
+                        this.update_settings(cx, |settings| {
+                            settings.appearance.avatars = if enabled {
+                                freekraken_settings::AvatarStyle::Avatar
+                            } else {
+                                freekraken_settings::AvatarStyle::Initials
+                            };
+                            settings.privacy.remote_avatars = network;
+                        });
+                    }
+                },
+            ),
         ];
         let commit = crate::wip::CommitBox::new(self.settings.git.sign_off, window, cx);
         let filter_changed = cx.subscribe(&commit.filter, |_, _, event: &InputEvent, cx| {
