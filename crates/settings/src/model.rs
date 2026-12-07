@@ -23,6 +23,35 @@ pub struct Settings {
     pub ai: AiSettings,
     pub privacy: Privacy,
     pub logging: Logging,
+    pub profile: ProfileSettings,
+}
+
+/// Datos propios del perfil: cómo se muestra y con qué identidad de git
+/// trabaja. Cada perfil tiene su `settings.toml`, así que esto es de cada
+/// uno.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProfileSettings {
+    /// Avatar del perfil: un emoji o hasta dos letras. Sin valor, la
+    /// inicial del nombre del perfil.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// Nombre de git de este perfil. Sustituye al global (`~/.gitconfig`)
+    /// pero no al configurado en cada repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_name: Option<String>,
+    /// Email de git de este perfil.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_email: Option<String>,
+}
+
+impl ProfileSettings {
+    /// Nombre y email de git del perfil, si tiene los dos.
+    pub fn identity(&self) -> Option<(&str, &str)> {
+        let name = self.git_name.as_deref().map(str::trim)?;
+        let email = self.git_email.as_deref().map(str::trim)?;
+        (!name.is_empty() && !email.is_empty()).then_some((name, email))
+    }
 }
 
 /// Comportamiento general.

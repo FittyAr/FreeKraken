@@ -72,3 +72,5 @@ enabled = false
 level = "info"
 json = false
 retention_days = 7
+
+[profile]
