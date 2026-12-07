@@ -1,0 +1,7 @@
+# Plugins (o versiones) retirados del registro. FreeKraken desactiva al
+# arrancar los que estén instalados. Ejemplo:
+#
+# [[blocked]]
+# name = "nombre-del-plugin"
+# versions = ["1.0.0"]   # vacío o ausente: todas
+# reason = "Motivo que verá el usuario"

@@ -1,0 +1,14 @@
+# Índice del registro. Lo actualiza `freekraken plugin pack` y lo firma la
+# CI (registry/index.toml.minisig): no editar la firma a mano.
+
+[plugins.conventional-commits]
+version = "1.0.0"
+author = "FittyAr"
+description = "Suggests, checks and shows commit messages in the type(scope): description format."
+descriptions = { es = "Propone, comprueba y muestra mensajes de commit con el formato tipo(ámbito): descripción." }
+license = "MIT"
+homepage = "https://github.com/FittyAr/FreeKraken"
+min_freekraken = "0.3.0"
+languages = ["en", "es"]
+tags = ["commits", "conventions", "messages"]
+permissions = ["repo:read"]

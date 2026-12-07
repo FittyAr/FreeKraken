@@ -1,0 +1,44 @@
+[plugin]
+description = "Propone, comprueba y muestra mensajes de commit con el formato tipo(ámbito): descripción."
+
+[provider]
+title = "Mensaje convencional"
+
+[columns]
+type = "Tipo"
+
+[panels]
+compose = "Escribir un commit convencional"
+
+[commands]
+explain = "Explicar el mensaje del commit"
+
+[message]
+update_one = "actualizar {file}"
+update_many = "actualizar {count} archivos"
+
+[check]
+invalid = "El mensaje no sigue tipo(ámbito): descripción. Tipos: {types}"
+
+[explain]
+none = "Este commit no sigue el formato convencional."
+parts = "Tipo: {type} · Ámbito: {scope} · {description}"
+breaking = "Tipo: {type} (rompe compatibilidad) · Ámbito: {scope} · {description}"
+
+[compose]
+intro = "Completa las partes; el mensaje va a la caja del commit para que lo revises."
+submit = "Usar este mensaje"
+type = "Tipo"
+scope = "Ámbito (opcional)"
+scope_placeholder = "por ejemplo: api, ui, docs"
+description = "Descripción"
+body = "Cuerpo (opcional)"
+breaking = "Rompe compatibilidad"
+missing_description = "La descripción no puede estar vacía."
+done = "El mensaje ya está en la caja del commit:"
+
+[settings]
+mode = "Si un mensaje no sigue el formato"
+mode_help = "warn: avisar; block: cancelar el commit; off: no hacer nada."
+types = "Tipos aceptados"
+types_help = "Separados por comas."

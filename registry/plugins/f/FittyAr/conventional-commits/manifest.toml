@@ -1,0 +1,60 @@
+# Mensajes de commit con el formato «tipo(ámbito): descripción».
+name = "conventional-commits"
+version = "1.0.0"
+author = "FittyAr"
+description = "Suggests, checks and shows commit messages in the type(scope): description format."
+license = "MIT"
+homepage = "https://github.com/FittyAr/FreeKraken"
+min_freekraken = "0.3.0"
+default_language = "en"
+languages = ["en", "es"]
+tags = ["commits", "conventions", "messages"]
+
+# Solo lee el repo: el mensaje se escribe en la caja del commit, que el
+# usuario revisa antes de confirmar.
+permissions = ["repo:read"]
+
+hooks = ["before_commit"]
+
+# Propone el mensaje a partir de los archivos preparados.
+[commit_message]
+title = "provider.title"
+
+# Columna del grafo con el tipo de cada commit.
+[[columns]]
+id = "type"
+title = "columns.type"
+width = 80
+
+# Formulario para escribir el mensaje por partes.
+[[panels]]
+id = "compose"
+title = "panels.compose"
+
+# Desglosa el mensaje de un commit del grafo.
+[[commands]]
+id = "explain"
+title = "commands.explain"
+contexts = ["commit"]
+
+[settings.mode]
+type = "choice"
+default = "warn"
+options = ["warn", "block", "off"]
+label = "settings.mode"
+description = "settings.mode_help"
+
+[settings.types]
+type = "string"
+default = "feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert"
+label = "settings.types"
+description = "settings.types_help"
+
+[files]
+LICENSE = "776289021cde9f6d1160160dd8603063af5f701d627e3b74c5f676a93b54aa09"
+"README.md" = "f5d97617b1815ee550a78b718d5955d2c876a3b9ea9a99cd5500284d5295a3f4"
+"help/en.md" = "951e9e99a3163a1f7e62e122af744c4dd1fb876b5ae02b48eae5db19a5b00012"
+"help/es.md" = "1b761f23b67de561941dc2440a33ac31bd692d5c3fae90b0953016e3454203c6"
+"lang/en.toml" = "0d84828b07066a7883a5572d8f5d7537f1777ef9400212d10f2051a71a069d8a"
+"lang/es.toml" = "fa6b6601e9b316ac3532aee0fd84a181ac8bfbe69b8ca62e41deae6396ee5675"
+"main.lua" = "c58825abd1e0b899792bbc53d894d194fc2930e1da31557a6ab5e28c375a8a17"

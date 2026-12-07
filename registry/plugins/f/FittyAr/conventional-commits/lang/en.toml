@@ -1,0 +1,44 @@
+[plugin]
+description = "Suggests, checks and shows commit messages in the type(scope): description format."
+
+[provider]
+title = "Conventional message"
+
+[columns]
+type = "Type"
+
+[panels]
+compose = "Write a conventional commit"
+
+[commands]
+explain = "Explain the commit message"
+
+[message]
+update_one = "update {file}"
+update_many = "update {count} files"
+
+[check]
+invalid = "The message does not follow type(scope): description. Types: {types}"
+
+[explain]
+none = "This commit does not follow the conventional format."
+parts = "Type: {type} · Scope: {scope} · {description}"
+breaking = "Type: {type} (breaking change) · Scope: {scope} · {description}"
+
+[compose]
+intro = "Fill in the parts; the message goes to the commit box for you to review."
+submit = "Use this message"
+type = "Type"
+scope = "Scope (optional)"
+scope_placeholder = "for example: api, ui, docs"
+description = "Description"
+body = "Body (optional)"
+breaking = "Breaking change"
+missing_description = "The description cannot be empty."
+done = "The message is in the commit box:"
+
+[settings]
+mode = "When a message does not follow the format"
+mode_help = "warn: show a notice; block: cancel the commit; off: do nothing."
+types = "Accepted types"
+types_help = "Comma separated."

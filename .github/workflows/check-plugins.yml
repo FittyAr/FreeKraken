@@ -1,0 +1,24 @@
+# Comprueba los plugins de un PR al registro (sin firmar nada).
+name: Comprobar plugins
+
+on:
+  pull_request:
+    branches: [plugin-registry]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Comprobar el registro
+        run: python3 scripts/sign_registry.py --check
+      - name: Las firmas solo las pone la CI
+        run: |
+          git fetch --depth=1 origin plugin-registry
+          if git diff --name-only FETCH_HEAD -- 'registry/**/*.minisig' | grep -q .; then
+            echo "El PR no puede cambiar archivos .minisig" >&2
+            exit 1
+          fi

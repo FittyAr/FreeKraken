@@ -1,0 +1,58 @@
+# Firma el registro de plugins con la clave de las releases.
+#
+# - Al hacer push a plugin-registry (un PR aceptado): comprueba los plugins y
+#   firma los manifiestos nuevos, index.toml y blocklist.toml.
+# - Cada lunes: vuelve a firmar index.toml y blocklist.toml con la fecha
+#   actual. La app rechaza índices de más de registry_max_age_days (30 por
+#   defecto), así nadie puede congelar el registro para ocultar un bloqueo.
+#
+# Necesita el secreto MINISIGN_SECRET_KEY (la misma clave sin contraseña que
+# usa release.yml) y permiso de escritura para github-actions en esta rama.
+# Los push hechos con GITHUB_TOKEN no vuelven a disparar el workflow.
+name: Firmar el registro
+
+on:
+  push:
+    branches: [plugin-registry]
+    paths:
+      - "registry/**"
+      - "!registry/**/*.minisig"
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-registry
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: plugin-registry
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - name: Clave
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          [[ -n "$MINISIGN_SECRET_KEY" ]] || { echo "Falta el secreto MINISIGN_SECRET_KEY" >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/keys/release.key"
+      - name: Comprobar y firmar
+        run: python3 scripts/sign_registry.py --key "$RUNNER_TEMP/keys/release.key"
+      - name: Borrar la clave
+        if: always()
+        run: rm -f "$RUNNER_TEMP/keys/release.key"
+      - name: Publicar las firmas
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add registry
+          git diff --cached --quiet && exit 0
+          git commit -m "Firma del registro"
+          git push origin HEAD:plugin-registry
