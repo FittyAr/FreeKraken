@@ -356,6 +356,29 @@ impl GitCli {
         self.run(&["branch", flag, "--end-of-options", name], None)
     }
 
+    /// Borra las ramas locales cuyo upstream ya no existe en el remoto
+    /// (`[gone]` tras un fetch con poda) y que están fusionadas en HEAD. Nunca
+    /// la rama actual ni las que tienen commits sin fusionar: se borran con
+    /// `git branch -d`. La salida lista las ramas borradas, una por línea.
+    pub fn prune_gone_branches(&self) -> Result<CmdOutput> {
+        let refs = self.run(
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)%00%(upstream:track)%00%(HEAD)",
+                "refs/heads",
+            ],
+            None,
+        )?;
+        let deleted: Vec<String> = gone_branches(&refs.stdout)
+            .into_iter()
+            .filter(|name| self.delete_branch(name, false).is_ok())
+            .collect();
+        Ok(CmdOutput {
+            stdout: deleted.join("\n"),
+            stderr: String::new(),
+        })
+    }
+
     /// Fija (o quita, con `None`) la rama remota de `branch`.
     pub fn set_upstream(&self, branch: &str, upstream: Option<&str>) -> Result<CmdOutput> {
         match upstream {
@@ -554,4 +577,16 @@ impl GitCli {
 
 fn invalid_name(name: &str) -> GitError {
     GitError::Backend(format!("nombre no válido: «{name}»"))
+}
+
+/// Ramas de la salida de `for-each-ref` (nombre, seguimiento y HEAD
+/// separados por NUL) cuyo upstream desapareció, salvo la actual.
+fn gone_branches(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\0');
+            let (name, track, head) = (fields.next()?, fields.next()?, fields.next()?);
+            (track == "[gone]" && head != "*").then(|| name.to_owned())
+        })
+        .collect()
 }

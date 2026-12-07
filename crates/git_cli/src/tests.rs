@@ -824,6 +824,78 @@ fn remotes_are_added_and_pull_refs_fetched() {
 }
 
 #[test]
+fn gone_branches_are_pruned_only_when_merged() {
+    let source = TestRepo::new();
+    source.commit("a.txt", "a\n", "Base");
+    source.branch("hecha");
+    source.branch("suelta");
+    source.checkout("suelta");
+    source.commit("b.txt", "b\n", "Sin fusionar");
+    source.checkout("main");
+
+    let dir = tempfile::tempdir().unwrap();
+    let clone = dir.path().join("clon");
+    let env = source.isolated_env();
+    let git_in = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    git_in(&["clone", "-q", source.path().to_str().unwrap(), "clon"]);
+    let clone_dir = clone.to_str().unwrap();
+    for branch in ["hecha", "suelta"] {
+        git_in(&[
+            "-C",
+            clone_dir,
+            "branch",
+            "--track",
+            branch,
+            &format!("origin/{branch}"),
+        ]);
+    }
+    git_in(&["-C", clone_dir, "branch", "--track", "viva", "origin/main"]);
+    source.git(&["branch", "-D", "hecha", "suelta"]);
+    git_in(&["-C", clone_dir, "fetch", "-q", "--prune"]);
+
+    let git = env
+        .into_iter()
+        .fold(GitCli::new(&clone), |git, (k, v)| git.with_env(k, v));
+    let out = git.prune_gone_branches().unwrap();
+    assert_eq!(out.stdout, "hecha");
+    let left = std::process::Command::new("git")
+        .args(["-C", clone_dir, "branch", "--format=%(refname:short)"])
+        .output()
+        .unwrap();
+    let left = String::from_utf8(left.stdout).unwrap();
+    let mut left: Vec<&str> = left.lines().collect();
+    left.sort_unstable();
+    assert_eq!(left, ["main", "suelta", "viva"]);
+}
+
+#[test]
+fn forks_become_origin_and_the_original_upstream() {
+    let repo = TestRepo::new();
+    repo.commit("x.txt", "x\n", "Local");
+    let git = cli(&repo);
+    git.remote_add("origin", "https://example.com/original.git")
+        .unwrap();
+    git.use_fork("https://example.com/fork.git").unwrap();
+    assert_eq!(
+        repo.git(&["remote", "get-url", "upstream"]),
+        "https://example.com/original.git"
+    );
+    assert_eq!(
+        repo.git(&["remote", "get-url", "origin"]),
+        "https://example.com/fork.git"
+    );
+    assert!(git.use_fork("--malo").is_err());
+}
+
+#[test]
 fn reports_the_git_version_without_the_prefix() {
     let repo = TestRepo::new();
     let version = cli(&repo).version().expect("git está instalado");
