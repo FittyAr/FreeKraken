@@ -9,8 +9,15 @@
 //! aleatorio y escribe la respuesta. La app ([`AskpassServer`]) solo atiende
 //! a quien presenta el token.
 //!
-//! Las respuestas no se guardan aquí: si el usuario tiene un credential
-//! helper configurado, git le pasa la credencial aprobada.
+//! Si el usuario tiene un credential helper configurado, git le pasa la
+//! credencial aprobada. Si no, la app puede guardar las respuestas en el
+//! llavero del sistema con [`SavedCredentials`].
+
+mod saved;
+
+pub use saved::{
+    KeyringError, KeyringSecrets, MemorySecrets, SavedCredentials, SavedKind, SecretStore,
+};
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};

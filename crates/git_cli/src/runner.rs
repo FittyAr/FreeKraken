@@ -40,6 +40,8 @@ pub struct GitCli {
     workdir: PathBuf,
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
+    /// Configuración por comando (`-c clave=valor`).
+    pub(crate) config: Vec<(String, String)>,
     pub(crate) use_trash: bool,
 }
 
@@ -49,6 +51,7 @@ impl GitCli {
             workdir: workdir.into(),
             program: PathBuf::from("git"),
             env: Vec::new(),
+            config: Vec::new(),
             use_trash: true,
         }
     }
@@ -82,6 +85,9 @@ impl GitCli {
 
     fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut cmd = Command::new(&self.program);
+        for (key, value) in &self.config {
+            cmd.arg("-c").arg(format!("{key}={value}"));
+        }
         cmd.current_dir(&self.workdir)
             .args(args)
             // Nunca preguntar por la terminal ni abrir un editor.
