@@ -2,7 +2,7 @@
 
 use diesel::prelude::*;
 
-use crate::repositories::Repository;
+use crate::repositories::{Repository, Row, attach_groups};
 use crate::schema::{repositories, session_tabs};
 use crate::{Database, Result};
 
@@ -58,19 +58,20 @@ pub fn save(db: &Database, profile: &str, tabs: &[TabToSave]) -> Result<()> {
 /// Pestañas guardadas del perfil, en orden.
 pub fn load(db: &Database, profile: &str) -> Result<Vec<SavedTab>> {
     db.with(|conn| {
-        let rows: Vec<(Repository, Option<String>, bool)> = session_tabs::table
+        let rows: Vec<(Row, Option<String>, bool)> = session_tabs::table
             .inner_join(repositories::table)
             .filter(session_tabs::profile.eq(profile))
             .order(session_tabs::position.asc())
-            .select((
-                Repository::as_select(),
-                session_tabs::alias,
-                session_tabs::active,
-            ))
+            .select((Row::as_select(), session_tabs::alias, session_tabs::active))
             .load(conn)?;
-        Ok(rows
+        let (repos, extra): (Vec<_>, Vec<_>) = rows
             .into_iter()
-            .map(|(repository, alias, active)| SavedTab {
+            .map(|(row, alias, active)| (row, (alias, active)))
+            .unzip();
+        Ok(attach_groups(conn, repos)?
+            .into_iter()
+            .zip(extra)
+            .map(|(repository, (alias, active))| SavedTab {
                 repository,
                 alias,
                 active,

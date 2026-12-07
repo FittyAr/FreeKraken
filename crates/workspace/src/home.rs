@@ -187,7 +187,8 @@ impl Workspace {
             .find(|r| r.id == id)
             .and_then(|r| match kind {
                 EditKind::Alias => r.alias.clone(),
-                EditKind::Group => r.group_name.clone(),
+                // Un grupo nuevo se escribe desde cero.
+                EditKind::Group => None,
             })
             .unwrap_or_default();
         let placeholder = match kind {
@@ -213,7 +214,10 @@ impl Workspace {
         self.update_repo(
             move |db| match kind {
                 EditKind::Alias => repositories::set_alias(db, id, value.as_deref()),
-                EditKind::Group => repositories::set_group(db, id, value.as_deref()),
+                EditKind::Group => match value {
+                    Some(group) => repositories::add_to_group(db, id, &group),
+                    None => Ok(()),
+                },
             },
             cx,
         );
@@ -253,11 +257,11 @@ impl Workspace {
         }
         for group in &self.home.groups {
             let rows: Vec<usize> = (0..repos.len())
-                .filter(|&i| !repos[i].favorite && repos[i].group_name.as_ref() == Some(group))
+                .filter(|&i| !repos[i].favorite && repos[i].in_group(group))
                 .collect();
             // Un grupo con todos sus repos en favoritos sigue mostrando su
             // cabecera para las acciones en lote.
-            let any = repos.iter().any(|r| r.group_name.as_ref() == Some(group));
+            let any = repos.iter().any(|r| r.in_group(group));
             if any {
                 sections.push(Section {
                     title: group.clone().into(),
@@ -267,7 +271,7 @@ impl Workspace {
             }
         }
         let rest: Vec<usize> = (0..repos.len())
-            .filter(|&i| !repos[i].favorite && repos[i].group_name.is_none())
+            .filter(|&i| !repos[i].favorite && repos[i].groups.is_empty())
             .collect();
         if !rest.is_empty() {
             sections.push(Section {
@@ -461,7 +465,7 @@ impl Workspace {
         let group_name = format!("repo-row-{section}-{ix}");
         let editing = self.home.editing.filter(|(edit_id, _)| *edit_id == id);
         let groups: Arc<[String]> = self.home.groups.iter().cloned().collect();
-        let current_group = repo.group_name.clone();
+        let current_groups = repo.groups.clone();
         let row_id = SharedString::from(group_name.clone());
 
         let name: AnyElement = match editing {
@@ -565,24 +569,31 @@ impl Workspace {
                                 for group in groups.iter() {
                                     let view = view.clone();
                                     let name = group.clone();
+                                    // Un repo puede estar en varios grupos:
+                                    // cada uno se marca o desmarca.
+                                    let member = current_groups.contains(group);
                                     menu = menu.item(
-                                        PopupMenuItem::new(group.clone())
-                                            .checked(current_group.as_ref() == Some(group))
-                                            .on_click(move |_, _, cx| {
+                                        PopupMenuItem::new(group.clone()).checked(member).on_click(
+                                            move |_, _, cx| {
                                                 let name = name.clone();
                                                 view.update(cx, |this, cx| {
                                                     this.update_repo(
                                                         move |db| {
-                                                            repositories::set_group(
-                                                                db,
-                                                                id,
-                                                                Some(&name),
-                                                            )
+                                                            if member {
+                                                                repositories::remove_from_group(
+                                                                    db, id, &name,
+                                                                )
+                                                            } else {
+                                                                repositories::add_to_group(
+                                                                    db, id, &name,
+                                                                )
+                                                            }
                                                         },
                                                         cx,
                                                     );
                                                 });
-                                            }),
+                                            },
+                                        ),
                                     );
                                 }
                                 if !groups.is_empty() {
@@ -599,11 +610,11 @@ impl Workspace {
                                 ))
                                 .item(
                                     PopupMenuItem::new(t("home.no_group"))
-                                        .checked(current_group.is_none())
+                                        .disabled(current_groups.is_empty())
                                         .on_click(move |_, _, cx| {
                                             none_view.update(cx, |this, cx| {
                                                 this.update_repo(
-                                                    move |db| repositories::set_group(db, id, None),
+                                                    move |db| repositories::clear_groups(db, id),
                                                     cx,
                                                 );
                                             });

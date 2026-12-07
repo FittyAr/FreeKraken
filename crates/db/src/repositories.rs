@@ -4,12 +4,10 @@ use std::path::Path;
 
 use diesel::prelude::*;
 
-use crate::schema::repositories;
+use crate::schema::{repositories, repository_groups};
 use crate::{Database, Result, now_ms};
 
-#[derive(Debug, Clone, PartialEq, Eq, Queryable, Selectable, Identifiable)]
-#[diesel(table_name = repositories)]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repository {
     pub id: i32,
     pub path: String,
@@ -18,11 +16,73 @@ pub struct Repository {
     pub missing: bool,
     pub created_at_ms: i64,
     pub last_opened_at_ms: Option<i64>,
-    /// Grupo del gestor de repos.
-    pub group_name: Option<String>,
+    /// Grupos (espacios de trabajo) del gestor de repos en los que está, en
+    /// orden alfabético. Un repo puede estar en varios.
+    pub groups: Vec<String>,
+}
+
+/// Fila de `repositories` (los grupos van en otra tabla).
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = repositories)]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub(crate) struct Row {
+    id: i32,
+    path: String,
+    alias: Option<String>,
+    favorite: bool,
+    missing: bool,
+    created_at_ms: i64,
+    last_opened_at_ms: Option<i64>,
+}
+
+impl Row {
+    fn with_groups(self, groups: Vec<String>) -> Repository {
+        Repository {
+            id: self.id,
+            path: self.path,
+            alias: self.alias,
+            favorite: self.favorite,
+            missing: self.missing,
+            created_at_ms: self.created_at_ms,
+            last_opened_at_ms: self.last_opened_at_ms,
+            groups,
+        }
+    }
+}
+
+/// Completa las filas con sus grupos.
+pub(crate) fn attach_groups(
+    conn: &mut SqliteConnection,
+    rows: Vec<Row>,
+) -> Result<Vec<Repository>> {
+    let ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
+    let pairs: Vec<(i32, String)> = repository_groups::table
+        .filter(repository_groups::repository_id.eq_any(&ids))
+        .order(repository_groups::group_name)
+        .select((
+            repository_groups::repository_id,
+            repository_groups::group_name,
+        ))
+        .load(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let groups = pairs
+                .iter()
+                .filter(|(id, _)| *id == row.id)
+                .map(|(_, name)| name.clone())
+                .collect();
+            row.with_groups(groups)
+        })
+        .collect())
 }
 
 impl Repository {
+    /// Si está en el grupo `group`.
+    pub fn in_group(&self, group: &str) -> bool {
+        self.groups.iter().any(|g| g == group)
+    }
+
     /// Nombre visible: el alias o el nombre de la carpeta.
     pub fn display_name(&self) -> &str {
         self.alias.as_deref().unwrap_or_else(|| {
@@ -47,7 +107,7 @@ pub fn touch(db: &Database, path: &Path) -> Result<Repository> {
     let path = path.to_string_lossy();
     let now = now_ms();
     db.with(|conn| {
-        diesel::insert_into(repositories::table)
+        let row = diesel::insert_into(repositories::table)
             .values(&NewRepository {
                 path: &path,
                 created_at_ms: now,
@@ -59,57 +119,86 @@ pub fn touch(db: &Database, path: &Path) -> Result<Repository> {
                 repositories::last_opened_at_ms.eq(Some(now)),
                 repositories::missing.eq(false),
             ))
-            .returning(Repository::as_returning())
-            .get_result(conn)
-            .map_err(Into::into)
+            .returning(Row::as_returning())
+            .get_result(conn)?;
+        Ok(attach_groups(conn, vec![row])?.remove(0))
     })
 }
 
 /// Repos ordenados por último uso.
 pub fn recent(db: &Database, limit: i64) -> Result<Vec<Repository>> {
     db.with(|conn| {
-        repositories::table
+        let rows = repositories::table
             .order(repositories::last_opened_at_ms.desc())
             .limit(limit)
-            .select(Repository::as_select())
-            .load(conn)
-            .map_err(Into::into)
+            .select(Row::as_select())
+            .load(conn)?;
+        attach_groups(conn, rows)
     })
 }
 
 /// Todos los repos conocidos: favoritos primero y luego por último uso.
 pub fn all(db: &Database) -> Result<Vec<Repository>> {
     db.with(|conn| {
-        repositories::table
+        let rows = repositories::table
             .order((
                 repositories::favorite.desc(),
                 repositories::last_opened_at_ms.desc(),
                 repositories::id.desc(),
             ))
-            .select(Repository::as_select())
-            .load(conn)
-            .map_err(Into::into)
+            .select(Row::as_select())
+            .load(conn)?;
+        attach_groups(conn, rows)
     })
 }
 
 /// Nombres de los grupos en uso, en orden alfabético.
 pub fn groups(db: &Database) -> Result<Vec<String>> {
     db.with(|conn| {
-        repositories::table
-            .filter(repositories::group_name.is_not_null())
-            .select(repositories::group_name.assume_not_null())
+        repository_groups::table
+            .select(repository_groups::group_name)
             .distinct()
-            .order(repositories::group_name)
+            .order(repository_groups::group_name)
             .load(conn)
             .map_err(Into::into)
     })
 }
 
-pub fn set_group(db: &Database, id: i32, group: Option<&str>) -> Result<()> {
-    let group = group.map(str::trim).filter(|g| !g.is_empty());
+/// Añade el repo al grupo `group` (sin quitarlo de los demás). Un nombre
+/// vacío no hace nada.
+pub fn add_to_group(db: &Database, id: i32, group: &str) -> Result<()> {
+    let group = group.trim();
+    if group.is_empty() {
+        return Ok(());
+    }
     db.with(|conn| {
-        diesel::update(repositories::table.find(id))
-            .set(repositories::group_name.eq(group))
+        diesel::insert_or_ignore_into(repository_groups::table)
+            .values((
+                repository_groups::repository_id.eq(id),
+                repository_groups::group_name.eq(group),
+            ))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+/// Quita el repo del grupo `group`.
+pub fn remove_from_group(db: &Database, id: i32, group: &str) -> Result<()> {
+    db.with(|conn| {
+        diesel::delete(
+            repository_groups::table
+                .filter(repository_groups::repository_id.eq(id))
+                .filter(repository_groups::group_name.eq(group)),
+        )
+        .execute(conn)?;
+        Ok(())
+    })
+}
+
+/// Quita el repo de todos sus grupos.
+pub fn clear_groups(db: &Database, id: i32) -> Result<()> {
+    db.with(|conn| {
+        diesel::delete(repository_groups::table.filter(repository_groups::repository_id.eq(id)))
             .execute(conn)?;
         Ok(())
     })
@@ -180,12 +269,13 @@ mod tests {
         let a = touch(&db, Path::new("/code/a")).unwrap();
         let b = touch(&db, Path::new("/code/b")).unwrap();
         let c = touch(&db, Path::new("/code/c")).unwrap();
-        set_group(&db, a.id, Some("Trabajo")).unwrap();
-        set_group(&db, b.id, Some("  Personal ")).unwrap();
-        set_group(&db, c.id, Some("Trabajo")).unwrap();
+        add_to_group(&db, a.id, "Trabajo").unwrap();
+        add_to_group(&db, b.id, "  Personal ").unwrap();
+        add_to_group(&db, c.id, "Trabajo").unwrap();
         assert_eq!(groups(&db).unwrap(), ["Personal", "Trabajo"]);
-        // Un nombre vacío quita el grupo.
-        set_group(&db, b.id, Some(" ")).unwrap();
+        // Un nombre vacío no crea grupo.
+        add_to_group(&db, b.id, " ").unwrap();
+        remove_from_group(&db, b.id, "Personal").unwrap();
         assert_eq!(groups(&db).unwrap(), ["Trabajo"]);
 
         set_favorite(&db, a.id, true).unwrap();
@@ -195,6 +285,44 @@ mod tests {
             .map(|r| r.display_name().to_owned())
             .collect();
         assert_eq!(names, ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_repo_can_be_in_several_groups() {
+        let db = Database::open_in_memory().unwrap();
+        let a = touch(&db, Path::new("/code/a")).unwrap();
+        let b = touch(&db, Path::new("/code/b")).unwrap();
+        add_to_group(&db, a.id, "Trabajo").unwrap();
+        add_to_group(&db, a.id, "Cliente").unwrap();
+        // Repetirlo no lo duplica.
+        add_to_group(&db, a.id, "Trabajo").unwrap();
+        add_to_group(&db, b.id, "Trabajo").unwrap();
+
+        let repos = all(&db).unwrap();
+        let a_now = repos.iter().find(|r| r.id == a.id).unwrap();
+        assert_eq!(a_now.groups, ["Cliente", "Trabajo"]);
+        assert!(a_now.in_group("Cliente") && !a_now.in_group("Personal"));
+        assert_eq!(
+            touch(&db, Path::new("/code/a")).unwrap().groups,
+            a_now.groups
+        );
+
+        remove_from_group(&db, a.id, "Trabajo").unwrap();
+        assert_eq!(
+            recent(&db, 10)
+                .unwrap()
+                .iter()
+                .find(|r| r.id == a.id)
+                .unwrap()
+                .groups,
+            ["Cliente"]
+        );
+        clear_groups(&db, a.id).unwrap();
+        assert_eq!(groups(&db).unwrap(), ["Trabajo"]);
+
+        // Borrar el repo borra sus grupos.
+        remove(&db, b.id).unwrap();
+        assert!(groups(&db).unwrap().is_empty());
     }
 
     #[test]

@@ -48,7 +48,7 @@ impl Workspace {
         self.home
             .repos
             .iter()
-            .filter(|r| r.group_name.as_deref() == Some(group) && !r.missing)
+            .filter(|r| r.in_group(group) && !r.missing)
             .map(|r| (r.display_name().to_owned(), PathBuf::from(&r.path)))
             .collect()
     }

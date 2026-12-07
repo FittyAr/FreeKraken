@@ -472,13 +472,15 @@ fn home_page_manages_known_repos(cx: &mut TestAppContext) {
     // Alias, favorito y grupo se guardan y el alias llega a la pestaña.
     let db = h.services.db.clone();
     freekraken_db::repositories::set_alias(&db, id, Some("Mi gestor")).unwrap();
-    freekraken_db::repositories::set_group(&db, id, Some("Trabajo")).unwrap();
+    freekraken_db::repositories::add_to_group(&db, id, "Trabajo").unwrap();
+    freekraken_db::repositories::add_to_group(&db, id, "Cliente").unwrap();
     ws.update(h.cx, Workspace::reload_known_repos);
     h.cx.run_until_parked();
     ws.read_with(h.cx, |w, cx| {
         let known = &w.known_repos()[0];
         assert_eq!(known.display_name(), "Mi gestor");
-        assert_eq!(known.group_name.as_deref(), Some("Trabajo"));
+        // Un repo puede estar en varios espacios de trabajo a la vez.
+        assert_eq!(known.groups, ["Cliente", "Trabajo"]);
         assert_eq!(w.tab_titles(cx), ["Mi gestor"]);
     });
 
@@ -1040,7 +1042,7 @@ fn groups_run_bulk_actions(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     let db = h.services.db.clone();
     for repo in ws.read_with(h.cx, |w, _| w.known_repos().to_vec()) {
-        freekraken_db::repositories::set_group(&db, repo.id, Some("Trabajo")).unwrap();
+        freekraken_db::repositories::add_to_group(&db, repo.id, "Trabajo").unwrap();
     }
     ws.update(h.cx, Workspace::reload_known_repos);
     h.cx.run_until_parked();
