@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Previsualizar AVIF en el diff (necesita libdav1d en el sistema).
+avif = ["freekraken-diff-view/avif"]
+
 [dependencies]
 dunce.workspace = true
 freekraken-ai.workspace = true

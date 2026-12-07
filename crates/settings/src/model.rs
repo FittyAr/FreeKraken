@@ -143,6 +143,9 @@ pub struct GraphSettings {
     pub show_sha: bool,
     /// Al pasar el cursor sobre una rama, atenuar los commits de las demás.
     pub highlight_on_hover: bool,
+    /// Minimapa a la derecha con las coincidencias de la búsqueda, la
+    /// selección y la parte visible (GRAPH-21).
+    pub show_minimap: bool,
 }
 
 impl Default for GraphSettings {
@@ -153,11 +156,16 @@ impl Default for GraphSettings {
             show_date: true,
             show_sha: true,
             highlight_on_hover: true,
+            show_minimap: true,
         }
     }
 }
 
 /// Vista de diff.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cada campo es una casilla independiente de las preferencias"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiffSettings {
@@ -173,6 +181,17 @@ pub struct DiffSettings {
     pub ignore_whitespace: bool,
     /// Cómo se comparan las imágenes.
     pub image_mode: ImageDiffMode,
+    /// Columnas de cada tabulación (1 a 16).
+    pub tab_size: u8,
+    /// Minimapa del archivo a la derecha, con las líneas añadidas y quitadas.
+    pub show_minimap: bool,
+}
+
+impl DiffSettings {
+    /// Tabulación dentro del rango admitido.
+    pub fn tab_size(&self) -> usize {
+        usize::from(self.tab_size.clamp(1, 16))
+    }
 }
 
 impl Default for DiffSettings {
@@ -184,6 +203,8 @@ impl Default for DiffSettings {
             context_lines: 3,
             ignore_whitespace: false,
             image_mode: ImageDiffMode::SideBySide,
+            tab_size: 4,
+            show_minimap: true,
         }
     }
 }
@@ -199,6 +220,8 @@ pub enum ImageDiffMode {
     Swipe,
     /// La nueva sobre la vieja, con opacidad ajustable.
     OnionSkin,
+    /// Píxeles que cambian, resaltados sobre la imagen nueva atenuada.
+    Difference,
 }
 
 impl DiffSettings {

@@ -22,6 +22,7 @@ show_author = true
 show_date = true
 show_sha = true
 highlight_on_hover = true
+show_minimap = true
 
 [diff]
 layout = "unified"
@@ -30,6 +31,8 @@ wrap = false
 context_lines = 3
 ignore_whitespace = false
 image_mode = "side_by_side"
+tab_size = 4
+show_minimap = true
 
 [git]
 pull = "fast_forward_or_merge"

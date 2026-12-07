@@ -45,6 +45,11 @@ gpui-kit = "0.12"
 gix = { version = "0.91", default-features = false, features = ["max-performance", "sha1", "basic", "status", "mailmap", "blame"] }
 imara-diff = "0.2"
 
+# Imágenes del diff: modo diferencia y AVIF (DIFF-08). Los mismos formatos que
+# ya decodifica GPUI, para no compilar nada nuevo; AVIF es opcional (dav1d).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+resvg = { version = "0.49", default-features = false }
+
 # Errores
 anyhow = "1"
 thiserror = "2"

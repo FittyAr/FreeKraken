@@ -11,6 +11,8 @@ extern crate gpui_kit as gpui;
 
 mod binary;
 mod conflict;
+mod display;
+mod pixels;
 mod preview;
 mod search;
 
@@ -26,16 +28,16 @@ use freekraken_git::{
     change_blocks, changes_between, partial_patch_picks,
 };
 use freekraken_i18n::{t, t_with};
-use freekraken_settings::{DiffLayout, DiffSettings};
+use freekraken_settings::{DiffLayout, DiffSettings, ImageDiffMode};
 use freekraken_ui::ButtonHint as _;
-use freekraken_ui::IconName;
+use freekraken_ui::{IconName, MinimapColors, MinimapMark};
 use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui::component::diff::{
     Diff, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide,
     DiffSpanHighlight, DiffState,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
-use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::slider::{SliderEvent, SliderState};
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui::component::{h_flex, v_flex};
@@ -208,6 +210,8 @@ pub struct DiffView {
     /// Error al abrir un binario con el programa del sistema.
     open_error: Option<SharedString>,
     open_task: Option<Task<()>>,
+    /// Cálculo de la imagen del modo diferencia.
+    difference_task: Option<Task<()>>,
     /// El diff se vuelve a medir tras pintarse (el ancho de las columnas en
     /// «Dividido»); hay que redibujar cuando lo pide.
     _state_changed: gpui::Subscription,
@@ -269,6 +273,7 @@ impl DiffView {
             image_slider,
             open_error: None,
             open_task: None,
+            difference_task: None,
             _state_changed: state_changed,
             _slider_changed: slider_changed,
         }
@@ -367,10 +372,10 @@ impl DiffView {
     fn load_target(&mut self, target: DiffTarget, window: &mut Window, cx: &mut Context<Self>) {
         let reader = self.reader.clone();
         let ignore_whitespace = self.settings.ignore_whitespace;
-        let task =
-            cx.background_spawn(
-                async move { load_with(reader.as_ref(), &target, ignore_whitespace) },
-            );
+        let tab_size = self.settings.tab_size();
+        let task = cx.background_spawn(async move {
+            load_with(reader.as_ref(), &target, ignore_whitespace, tab_size)
+        });
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| this.apply(result, window, cx));
@@ -400,6 +405,7 @@ impl DiffView {
                     old: loaded.old_image,
                     new: loaded.new_image,
                     lfs: loaded.lfs,
+                    difference: None,
                 })
             }
             Ok(loaded) => {
@@ -423,8 +429,47 @@ impl DiffView {
                 Content::Failed(err.to_string().into())
             }
         };
+        self.difference_task = None;
+        self.ensure_difference(cx);
         self.refresh_search(cx);
         cx.notify();
+    }
+
+    /// Calcula en segundo plano la imagen del modo diferencia si hace falta.
+    fn ensure_difference(&mut self, cx: &mut Context<Self>) {
+        if self.settings.image_mode != ImageDiffMode::Difference || self.difference_task.is_some() {
+            return;
+        }
+        let Content::Binary(content) = &self.content else {
+            return;
+        };
+        let (Some(old), Some(new)) = (content.old.clone(), content.new.clone()) else {
+            return;
+        };
+        if content.difference.is_some() {
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            let old = pixels::decode(old.format(), old.bytes())?;
+            let new = pixels::decode(new.format(), new.bytes())?;
+            Some(pixels::difference(&old, &new))
+        });
+        self.difference_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.difference_task = None;
+                if let Content::Binary(content) = &mut this.content {
+                    content.difference = Some(Arc::new(match result {
+                        Some(d) => binary::DifferenceImage::Ready {
+                            percent: d.percent(),
+                            image: Arc::new(Image::from_bytes(gpui::ImageFormat::Png, d.png)),
+                        },
+                        None => binary::DifferenceImage::Failed,
+                    }));
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// Cierra la vista y avisa al workspace.
@@ -446,8 +491,12 @@ impl DiffView {
         if settings == self.settings {
             return;
         }
-        // Ocultar o mostrar los espacios exige recalcular el diff.
-        let rediff = settings.ignore_whitespace != self.settings.ignore_whitespace;
+        // Ocultar o mostrar los espacios, o cambiar la tabulación, exige
+        // recalcular el diff.
+        let rediff = settings.ignore_whitespace != self.settings.ignore_whitespace
+            || settings.tab_size() != self.settings.tab_size();
+        let wants_difference = settings.image_mode == ImageDiffMode::Difference
+            && self.settings.image_mode != ImageDiffMode::Difference;
         let new_mode = mode(settings.layout);
         let new_context = context_lines(&settings);
         self.state.update(cx, |state, cx| {
@@ -462,13 +511,17 @@ impl DiffView {
         if rediff && let Some(target) = self.target.clone() {
             let reader = self.reader.clone();
             let ignore_whitespace = self.settings.ignore_whitespace;
+            let tab_size = self.settings.tab_size();
             let task = cx.background_spawn(async move {
-                load_with(reader.as_ref(), &target, ignore_whitespace)
+                load_with(reader.as_ref(), &target, ignore_whitespace, tab_size)
             });
             self.load_task = Some(cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| this.apply_settled(result, cx));
             }));
+        }
+        if wants_difference {
+            self.ensure_difference(cx);
         }
         cx.notify();
     }
@@ -1191,6 +1244,109 @@ impl DiffView {
                         this.change_settings(|s| s.ignore_whitespace = !s.ignore_whitespace, cx);
                     })),
             )
+            .child({
+                let view = cx.entity();
+                let current = self.settings.tab_size();
+                Button::new("diff-tab-size")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::ArrowRightToLine))
+                    .label(t_with("diff.tab_size", &[("n", &current.to_string())]))
+                    .hint(t("diff.tab_size_hint"))
+                    .dropdown_menu(move |menu, _, _| {
+                        [2u8, 3, 4, 8].into_iter().fold(menu, |menu, n| {
+                            let view = view.clone();
+                            menu.item(
+                                PopupMenuItem::new(n.to_string())
+                                    .checked(usize::from(n) == current)
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.change_settings(|s| s.tab_size = n, cx);
+                                        });
+                                    }),
+                            )
+                        })
+                    })
+            })
+            .child(
+                Button::new("diff-minimap")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::Map))
+                    .hint(t("diff.minimap"))
+                    .selected(self.settings.show_minimap)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_settings(|s| s.show_minimap = !s.show_minimap, cx);
+                    })),
+            )
+    }
+
+    /// Minimapa del archivo: líneas añadidas y quitadas y coincidencias de la
+    /// búsqueda; un clic lleva a esa línea (DIFF-06).
+    fn render_minimap(&self, diff: &FileDiff, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = self.state.read(cx).files().first()?.path().clone();
+        let lines = display::minimap_lines(diff);
+        if lines.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let mut marks: Vec<MinimapMark> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(row, l)| {
+                let color = match l.kind {
+                    DiffLineKind::Added => theme.success,
+                    DiffLineKind::Removed => theme.danger,
+                    DiffLineKind::Context => return None,
+                };
+                Some(MinimapMark {
+                    row,
+                    color,
+                    strong: false,
+                })
+            })
+            .collect();
+        if let Some(search) = &self.search {
+            let row_of = |side: DiffSide, n: usize| {
+                lines.iter().position(|l| {
+                    l.line as usize == n && l.old_side == (side == DiffSide::Original)
+                })
+            };
+            marks.extend(search.matches.iter().filter_map(|m| {
+                let p = &m.line;
+                Some(MinimapMark {
+                    row: row_of(p.side(), p.line())?,
+                    color: theme.warning,
+                    strong: true,
+                })
+            }));
+        }
+        let total = lines.len();
+        let lines = Arc::new(lines);
+        let state = self.state.clone();
+        Some(
+            freekraken_ui::minimap(
+                "diff-minimap",
+                total,
+                Arc::new(marks),
+                None,
+                MinimapColors {
+                    background: theme.secondary,
+                    viewport: theme.muted_foreground.opacity(0.25),
+                },
+                move |row, _, cx| {
+                    let Some(line) = lines.get(row) else { return };
+                    let side = if line.old_side {
+                        DiffSide::Original
+                    } else {
+                        DiffSide::Modified
+                    };
+                    let position = DiffLinePosition::new(path.clone(), side, line.line as usize);
+                    state.update(cx, |state, cx| state.scroll_to_line(position, cx));
+                },
+            )
+            .into_any_element(),
+        )
     }
 
     /// Cambio anterior y siguiente y la búsqueda (solo en diffs de texto).
@@ -1312,14 +1468,19 @@ impl DiffView {
             {
                 message(t("diff.whitespace_only"), cx)
             }
-            Content::Text(_) => {
+            Content::Text(file_diff) => {
+                let minimap = self
+                    .settings
+                    .show_minimap
+                    .then(|| self.render_minimap(file_diff, cx))
+                    .flatten();
                 let diff = Diff::new(&self.state)
                     .header_visible(false)
                     .soft_wrap(self.settings.wrap)
                     .hover_highlight(DiffHoverHighlight::Line)
                     .span_highlights(self.search_highlights(cx))
                     .size_full();
-                match self.wip_side() {
+                let body = match self.wip_side() {
                     Some(side) => {
                         let view = cx.entity().downgrade();
                         div()
@@ -1333,6 +1494,15 @@ impl DiffView {
                             .into_any_element()
                     }
                     None => diff.into_any_element(),
+                };
+                match minimap {
+                    Some(minimap) => h_flex()
+                        .size_full()
+                        .items_stretch()
+                        .child(div().flex_1().min_w_0().h_full().child(body))
+                        .child(minimap)
+                        .into_any_element(),
+                    None => body,
                 }
             }
             Content::Binary(content) => self.render_binary(content, cx),
@@ -1469,14 +1639,16 @@ fn neighbor<'a>(files: &'a [PathBuf], current: &PathBuf, delta: isize) -> Option
 /// Calcula el diff y prepara lo que la vista necesita, fuera del hilo de la UI.
 #[cfg(test)]
 fn load(reader: &dyn RepoReader, target: &DiffTarget) -> Result<Loaded, GitError> {
-    load_with(reader, target, false)
+    load_with(reader, target, false, display::NATIVE_TAB)
 }
 
-/// Como `load`, ocultando o no los cambios de espacios.
+/// Como `load`, ocultando o no los cambios de espacios y con la tabulación
+/// `tab_size`.
 fn load_with(
     reader: &dyn RepoReader,
     target: &DiffTarget,
     ignore_whitespace: bool,
+    tab_size: usize,
 ) -> Result<Loaded, GitError> {
     let mut diff = match (target.wip, target.base) {
         (Some(side), _) => reader.wip_file_diff(&target.path, side, FULL_CONTEXT)?,
@@ -1487,9 +1659,11 @@ fn load_with(
     };
     if diff.binary || diff.too_large {
         let image = |path: &std::path::Path, blob: Option<Oid>| -> Option<Arc<Image>> {
-            let format = preview::image_format(path)?;
+            if !preview::is_image(path) {
+                return None;
+            }
             let bytes = reader.blob(blob?, preview::MAX_IMAGE_BYTES).ok()??;
-            Some(Arc::new(Image::from_bytes(format, bytes)))
+            preview::image_from_bytes(path, bytes).map(Arc::new)
         };
         let old_path = diff.old_path.as_deref().unwrap_or(&diff.path);
         let old_image = image(old_path, diff.old_blob);
@@ -1518,7 +1692,8 @@ fn load_with(
     if ignore_whitespace {
         diff = diff.ignoring_whitespace();
     }
-    let files = DiffFile::parse(&diff.to_patch())
+    let shown = display::with_tab_size(&diff, tab_size);
+    let files = DiffFile::parse(&shown.as_ref().unwrap_or(&diff).to_patch())
         .map_err(|err| GitError::Backend(err.message().to_string()))?;
     Ok(Loaded {
         diff,
@@ -1542,15 +1717,14 @@ fn worktree_image(
     if !on_disk {
         return None;
     }
-    let format = preview::image_format(&diff.path)?;
+    if !preview::is_image(&diff.path) {
+        return None;
+    }
     let full = reader.info().workdir?.join(&diff.path);
     if std::fs::metadata(&full).ok()?.len() > preview::MAX_IMAGE_BYTES {
         return None;
     }
-    Some(Arc::new(Image::from_bytes(
-        format,
-        std::fs::read(full).ok()?,
-    )))
+    preview::image_from_bytes(&diff.path, std::fs::read(full).ok()?).map(Arc::new)
 }
 
 fn message(text: impl Into<SharedString>, cx: &App) -> AnyElement {

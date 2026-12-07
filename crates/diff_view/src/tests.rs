@@ -263,11 +263,11 @@ fn whitespace_changes_can_be_hidden() {
     let (repo, head) = whitespace_repo();
     let reader = reader(&repo);
     let target = target(&head, "a.rs", &[]);
-    let shown = load_with(reader.as_ref(), &target, false).unwrap();
+    let shown = load_with(reader.as_ref(), &target, false, 4).unwrap();
     assert!(!shown.whitespace_hidden);
     assert_eq!((shown.diff.additions(), shown.diff.deletions()), (3, 3));
 
-    let hidden = load_with(reader.as_ref(), &target, true).unwrap();
+    let hidden = load_with(reader.as_ref(), &target, true, 4).unwrap();
     assert!(hidden.whitespace_hidden);
     assert_eq!((hidden.diff.additions(), hidden.diff.deletions()), (1, 1));
     assert_eq!(
