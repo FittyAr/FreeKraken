@@ -27,14 +27,23 @@ use gpui::{
 };
 
 mod notices;
+mod plugin_cli;
 mod updates;
 
 const DAY_MS: i64 = 86_400_000;
 
 /// Cliente Git de escritorio libre.
 #[derive(Debug, Parser)]
-#[command(name = "freekraken", version, about)]
+#[command(
+    name = "freekraken",
+    version,
+    about,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Guarda configuración, datos y caché bajo este directorio (modo portable).
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
@@ -62,6 +71,14 @@ struct Cli {
     /// abierta).
     #[arg(value_name = "RUTA|ENLACE")]
     paths: Vec<String>,
+}
+
+/// Subcomandos que no abren la ventana.
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Crear, comprobar y empaquetar plugins.
+    #[command(subcommand)]
+    Plugin(plugin_cli::PluginCommand),
 }
 
 /// Valor de una opción que se enciende o se apaga.
@@ -151,6 +168,9 @@ fn main() -> anyhow::Result<()> {
     }
     let started = Instant::now();
     let cli = Cli::parse();
+    if let Some(Command::Plugin(command)) = cli.command {
+        return plugin_cli::run(command);
+    }
 
     if cli.print_settings_schema {
         #[allow(clippy::print_stdout)]
@@ -438,6 +458,7 @@ fn bootstrap(
         db,
         watch_files: true,
         spawn_shells: true,
+        load_plugins: true,
         git_env: askpass_env,
         git_trash: true,
         askpass,
@@ -534,6 +555,44 @@ mod tests {
     fn cli_is_well_formed() {
         use clap::CommandFactory as _;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn plugin_subcommands_and_paths_coexist() {
+        let cli = Cli::try_parse_from(["freekraken", "plugin", "check", "mi-plugin"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plugin(plugin_cli::PluginCommand::Check {
+                dir: Some(_)
+            }))
+        ));
+        let cli = Cli::try_parse_from(["freekraken", "/ruta/al/repo"]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(cli.paths, vec!["/ruta/al/repo".to_owned()]);
+    }
+
+    #[test]
+    fn plugin_new_and_check_work_from_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        plugin_cli::run(plugin_cli::PluginCommand::New {
+            name: "hola".into(),
+            author: "FittyAr".into(),
+            dir: Some(dir.path().to_path_buf()),
+        })
+        .unwrap();
+        let plugin = dir.path().join("hola");
+        plugin_cli::run(plugin_cli::PluginCommand::Check {
+            dir: Some(plugin.clone()),
+        })
+        .unwrap();
+        plugin_cli::run(plugin_cli::PluginCommand::Pack {
+            dir: Some(plugin.clone()),
+            out: Some(dir.path().join("registro")),
+        })
+        .unwrap();
+        assert!(dir.path().join("registro/registry/index.toml").is_file());
+        std::fs::remove_file(plugin.join("main.lua")).unwrap();
+        assert!(plugin_cli::run(plugin_cli::PluginCommand::Check { dir: Some(plugin) }).is_err());
     }
 
     #[test]

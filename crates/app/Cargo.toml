@@ -26,6 +26,7 @@ freekraken-hosting.workspace = true
 freekraken-db.workspace = true
 freekraken-i18n.workspace = true
 freekraken-launcher.workspace = true
+freekraken-plugins.workspace = true
 freekraken-settings.workspace = true
 freekraken-telemetry.workspace = true
 freekraken-ui.workspace = true

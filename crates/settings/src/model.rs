@@ -23,6 +23,7 @@ pub struct Settings {
     pub ai: AiSettings,
     pub privacy: Privacy,
     pub logging: Logging,
+    pub plugins: PluginSettings,
 }
 
 /// Comportamiento general.
@@ -351,6 +352,45 @@ impl Default for Updates {
         Self {
             check: true,
             repo: None,
+        }
+    }
+}
+
+/// Plugins en Lua (docs/PLUGINS.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginSettings {
+    /// Cargar los plugins instalados.
+    pub enabled: bool,
+    /// Modo seguro: ningún plugin usa la red ni ejecuta programas, aunque
+    /// tenga el permiso o el modo de confianza.
+    pub safe_mode: bool,
+    /// Otro registro: una URL o un checkout local de la rama
+    /// `plugin-registry`. Sin valor, el oficial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry: Option<String>,
+    /// Días como máximo desde que se firmó el índice o la lista de bloqueo;
+    /// uno más viejo se rechaza (registro congelado).
+    pub registry_max_age_days: u32,
+    /// Tiempo de CPU de cada llamada a un plugin, en milisegundos.
+    pub time_limit_ms: u32,
+    /// Memoria de cada plugin, en MiB.
+    pub memory_limit_mb: u32,
+    /// Modo de desarrollo: permite instalar plugins desde una carpeta, sin
+    /// firma.
+    pub developer_mode: bool,
+}
+
+impl Default for PluginSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            safe_mode: false,
+            registry: None,
+            registry_max_age_days: 30,
+            time_limit_ms: 2000,
+            memory_limit_mb: 64,
+            developer_mode: false,
         }
     }
 }

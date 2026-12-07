@@ -2539,6 +2539,7 @@ dependencies = [
  "freekraken-hosting",
  "freekraken-i18n",
  "freekraken-launcher",
+ "freekraken-plugins",
  "freekraken-settings",
  "freekraken-telemetry",
  "freekraken-ui",
