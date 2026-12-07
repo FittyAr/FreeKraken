@@ -1086,3 +1086,19 @@ fn staged_changes_are_split_into_several_commits_without_touching_the_rest() {
     );
     assert_eq!(repo.head(), head);
 }
+
+#[test]
+fn safe_directory_is_added_to_the_global_config() {
+    let repo = TestRepo::new();
+    let (git, dir) = cli_with_global(&repo);
+    let other = dir.path().join("de-otro");
+    git.add_safe_directory(&other).unwrap();
+    git.add_safe_directory(repo.path()).unwrap();
+    let config = std::fs::read_to_string(dir.path().join("gitconfig")).unwrap();
+    // Se añade sin pisar las anteriores.
+    assert!(config.contains(&other.display().to_string()), "{config}");
+    assert!(
+        config.contains(&repo.path().display().to_string()),
+        "{config}"
+    );
+}

@@ -119,12 +119,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tips: tips.clone(),
         limit: Some(limit + 1),
     };
+    row(
+        "¿Hay commit-graph?",
+        Duration::ZERO,
+        if reader.has_commit_graph() {
+            "sí"
+        } else {
+            "no"
+        },
+    );
     let (time, commits) = measure(args.runs, || reader.log(&first_page, &cancel));
     let commits = commits?;
     row(
         &format!("Primeros {limit} commits (orden topológico)"),
         time,
         "",
+    );
+    let (time, quick) = measure(args.runs, || reader.log_quick(&first_page, &cancel));
+    let (_, exact) = quick?;
+    row(
+        &format!("Primeros {limit} commits (primera página)"),
+        time,
+        if exact {
+            "orden exacto"
+        } else {
+            "aproximada, por fecha"
+        },
     );
     let (time, widest) = measure(args.runs, || layout(&commits));
     row(

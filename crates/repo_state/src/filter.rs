@@ -20,6 +20,26 @@ pub enum RefKey {
     Stashes,
 }
 
+impl RefKey {
+    /// Commit al que apunta hoy la ref (las de grupo no tienen uno).
+    pub fn target(&self, refs: &RefsSnapshot) -> Option<Oid> {
+        match self {
+            RefKey::Local(name) => refs
+                .branches
+                .iter()
+                .find(|b| &b.name == name)
+                .map(|b| b.target),
+            RefKey::Remote(remote, name) => refs
+                .remote_branches
+                .iter()
+                .find(|b| &b.remote == remote && &b.name == name)
+                .map(|b| b.target),
+            RefKey::Tag(name) => refs.tags.iter().find(|t| &t.name == name).map(|t| t.target),
+            RefKey::WholeRemote(_) | RefKey::AllTags | RefKey::Stashes => None,
+        }
+    }
+}
+
 /// Qué refs se muestran en el grafo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefFilter {

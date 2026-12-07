@@ -222,6 +222,17 @@ impl GitCli {
             .map(|_| ())
     }
 
+    /// Marca `path` como de confianza (`safe.directory`) en la configuración
+    /// global: Git se niega a trabajar en repos de otro dueño si no está.
+    pub fn add_safe_directory(&self, path: &Path) -> Result<()> {
+        let path = path.to_string_lossy();
+        self.run(
+            &["config", "--global", "--add", "safe.directory", &path],
+            None,
+        )
+        .map(|_| ())
+    }
+
     /// Contenido de la plantilla de mensaje (`commit.template`), sin las
     /// líneas de comentario.
     pub fn commit_template(&self) -> Option<String> {

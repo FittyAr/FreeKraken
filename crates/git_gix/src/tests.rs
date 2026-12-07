@@ -622,3 +622,181 @@ fn authors_come_from_history_and_mailmap() {
         ]
     );
 }
+
+/// Historial con varias ramas, merges y fechas distintas (y algún reloj
+/// desfasado), para comparar el orden con el de git.
+fn branchy_history() -> TestRepo {
+    let repo = TestRepo::new();
+    let mut when = 1_700_000_000u64;
+    let mut commit = |file: &str, text: &str, message: &str, skew: i64| {
+        when += 100;
+        let date = format!("@{} +0000", when.saturating_add_signed(skew));
+        repo.write(file, text);
+        repo.git(&["add", "--all"]);
+        let env_date = [
+            ("GIT_AUTHOR_DATE", date.clone()),
+            ("GIT_COMMITTER_DATE", date),
+        ];
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["commit", "--quiet", "-m", message])
+            .current_dir(repo.path())
+            .envs(repo.isolated_env())
+            .envs(env_date);
+        assert!(cmd.status().unwrap().success());
+    };
+    commit("a", "1", "base", 0);
+    repo.branch("f1");
+    repo.branch("f2");
+    commit("a", "2", "main 2", 0);
+    repo.checkout("f1");
+    commit("b", "1", "f1 1", 0);
+    commit("b", "2", "f1 2 (reloj atrasado)", -10_000);
+    repo.checkout("f2");
+    commit("c", "1", "f2 1", 0);
+    repo.checkout("main");
+    commit("a", "3", "main 3", 0);
+    repo.merge("f1", "Merge f1");
+    repo.checkout("f2");
+    commit("c", "2", "f2 2", 0);
+    repo.checkout("main");
+    repo.merge("f2", "Merge f2");
+    repo.tag("v1");
+    repo.branch("dev");
+    repo.checkout("dev");
+    commit("d", "1", "dev 1", 0);
+    repo.checkout("main");
+    repo
+}
+
+fn git_topo_order(repo: &TestRepo) -> Vec<Oid> {
+    repo.git(&["log", "--all", "--topo-order", "--format=%H"])
+        .lines()
+        .map(oid)
+        .collect()
+}
+
+fn our_topo_order(repo: &TestRepo) -> Vec<Oid> {
+    open(repo)
+        .log(&LogQuery::default(), &AtomicBool::new(false))
+        .unwrap()
+        .iter()
+        .map(|c| c.oid)
+        .collect()
+}
+
+#[test]
+fn topo_order_matches_git_with_and_without_commit_graph() {
+    let repo = branchy_history();
+    assert!(!open(&repo).has_commit_graph());
+    assert_eq!(our_topo_order(&repo), git_topo_order(&repo));
+
+    repo.git(&["commit-graph", "write", "--reachable"]);
+    assert!(open(&repo).has_commit_graph());
+    assert_eq!(our_topo_order(&repo), git_topo_order(&repo));
+
+    // Commits posteriores al commit-graph: se leen del almacén de objetos.
+    repo.commit("e", "1", "después del grafo");
+    repo.branch("tarde");
+    repo.checkout("tarde");
+    repo.commit("e", "2", "rama tardía");
+    repo.checkout("main");
+    repo.merge("dev", "Merge dev");
+    assert_eq!(our_topo_order(&repo), git_topo_order(&repo));
+
+    // Con límite, el prefijo del mismo orden.
+    let limited = open(&repo)
+        .log(
+            &LogQuery {
+                limit: Some(5),
+                ..LogQuery::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let expected = git_topo_order(&repo);
+    assert_eq!(
+        limited.iter().map(|c| c.oid).collect::<Vec<_>>(),
+        expected[..5].to_vec()
+    );
+}
+
+#[test]
+fn quick_first_page_is_topological_within_the_window() {
+    let repo = branchy_history();
+    let gix = open(&repo);
+    let query = |limit| LogQuery {
+        limit: Some(limit),
+        ..LogQuery::default()
+    };
+    let cancel = AtomicBool::new(false);
+
+    // Sin commit-graph y con más historial que la página: aproximada.
+    let (page, exact) = gix.log_quick(&query(6), &cancel).unwrap();
+    assert!(!exact);
+    assert_eq!(page.len(), 6);
+    let rows: std::collections::HashMap<Oid, usize> =
+        page.iter().enumerate().map(|(i, c)| (c.oid, i)).collect();
+    for (ix, commit) in page.iter().enumerate() {
+        for parent in &commit.parents {
+            if let Some(&p) = rows.get(parent) {
+                assert!(p > ix, "un padre sale antes que su hijo");
+            }
+        }
+    }
+    // Los commits de la ventana son los más recientes por fecha.
+    let newest: std::collections::HashSet<Oid> = repo
+        .git(&["log", "--all", "--date-order", "-n", "6", "--format=%H"])
+        .lines()
+        .map(oid)
+        .collect();
+    assert_eq!(
+        rows.keys()
+            .copied()
+            .collect::<std::collections::HashSet<_>>(),
+        newest
+    );
+
+    // Si cabe entero, el orden es el exacto.
+    let (all, exact) = gix.log_quick(&query(100), &cancel).unwrap();
+    assert!(exact);
+    assert_eq!(
+        all.iter().map(|c| c.oid).collect::<Vec<_>>(),
+        git_topo_order(&repo)
+    );
+
+    // Con commit-graph, siempre el exacto.
+    repo.git(&["commit-graph", "write", "--reachable"]);
+    let (page, exact) = open(&repo).log_quick(&query(6), &cancel).unwrap();
+    assert!(exact);
+    assert_eq!(
+        page.iter().map(|c| c.oid).collect::<Vec<_>>(),
+        git_topo_order(&repo)[..6].to_vec()
+    );
+}
+
+#[test]
+fn deep_search_reads_messages_and_paths() {
+    use freekraken_git::CommitQuery;
+
+    let repo = TestRepo::new();
+    repo.git(&["config", "user.email", "yo@example.com"]);
+    let a = oid(&repo.commit(
+        "src/lib.rs",
+        "1\n",
+        "Arregla el desbordamiento\n\nDetalle: overflow",
+    ));
+    let b = oid(&repo.commit("docs/guia.md", "1\n", "Documenta"));
+    let gix = open(&repo);
+    assert_eq!(gix.user_email().as_deref(), Some("yo@example.com"));
+
+    let cancel = AtomicBool::new(false);
+    let search = |q: &str| {
+        let q = CommitQuery::parse_local(q);
+        gix.search_commits(&[b, a], &q.deep, &cancel).unwrap()
+    };
+    assert_eq!(search("message:overflow"), vec![a]);
+    assert_eq!(search("file:LIB.RS"), vec![a]);
+    assert_eq!(search("file:docs/"), vec![b]);
+    assert_eq!(search("file:src message:documenta"), Vec::<Oid>::new());
+    assert_eq!(search("hola"), vec![b, a]);
+}

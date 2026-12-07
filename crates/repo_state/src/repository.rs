@@ -14,8 +14,10 @@ use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
 use crate::ops::{Job, JournalEntry, OpOutcome, Operation, RunningOp, run_job};
 
-use crate::filter::RefFilter;
-use crate::snapshot::{NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
+use crate::filter::{RefFilter, RefKey};
+use crate::snapshot::{
+    NodeId, RepoSnapshot, SnapshotOptions, build_exact_snapshot, build_snapshot,
+};
 use crate::watch::{Change, RepoWatcher};
 
 /// Estado de la carga del snapshot.
@@ -89,6 +91,9 @@ pub enum RepoEvent {
     OperationFinished,
 }
 
+/// Mínimo de commits que se cargan al abrir un repo (GRAPH-14).
+pub const MIN_COMMIT_LIMIT: usize = 500;
+
 /// Un repo abierto en una pestaña.
 pub struct Repository {
     reader: Arc<dyn RepoReader>,
@@ -146,6 +151,17 @@ impl Repository {
     /// Crea la entidad y empieza la carga. Con `watch`, además vigila los
     /// cambios en disco y se recarga sola.
     pub fn new(reader: Arc<dyn RepoReader>, watch: bool, cx: &mut Context<Self>) -> Self {
+        Self::with_commit_limit(reader, watch, SnapshotOptions::default().commit_limit, cx)
+    }
+
+    /// Como [`Self::new`], cargando al principio `limit` commits (GRAPH-14;
+    /// nunca menos de [`MIN_COMMIT_LIMIT`]).
+    pub fn with_commit_limit(
+        reader: Arc<dyn RepoReader>,
+        watch: bool,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let info = reader.info();
         let path = info.workdir.clone().unwrap_or_else(|| info.git_dir.clone());
         let watcher = if watch { Self::watch(&info, cx) } else { None };
@@ -155,7 +171,10 @@ impl Repository {
             path,
             snapshot: None,
             state: LoadState::Loading,
-            options: SnapshotOptions::default(),
+            options: SnapshotOptions {
+                commit_limit: limit.max(MIN_COMMIT_LIMIT),
+                ..SnapshotOptions::default()
+            },
             cancel: Arc::new(AtomicBool::new(false)),
             load_task: None,
             status_task: None,
@@ -382,8 +401,9 @@ impl Repository {
         self.last_load_ms
     }
 
-    pub fn pinned(&self) -> Option<Oid> {
-        self.options.pinned
+    /// Rama fijada en el carril 0 (GRAPH-12).
+    pub fn pinned(&self) -> Option<&RefKey> {
+        self.options.pinned.as_ref()
     }
 
     /// Refs ocultas o en modo «solo».
@@ -431,31 +451,63 @@ impl Repository {
         let reader = self.reader.clone();
         let options = self.options.clone();
         let started = Instant::now();
-        let task =
-            cx.background_spawn(async move { build_snapshot(reader.as_ref(), &options, &cancel) });
+        let task = {
+            let (reader, options, cancel) = (reader.clone(), options.clone(), cancel.clone());
+            cx.background_spawn(async move { build_snapshot(reader.as_ref(), &options, &cancel) })
+        };
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(snapshot) => {
-                        this.last_load_ms =
-                            Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-                        this.snapshot = Some(Arc::new(snapshot));
-                        this.state = LoadState::Ready;
-                        this.status_task = None;
-                        this.status_again = false;
-                    }
-                    Err(GitError::Cancelled) => return,
-                    Err(err) => {
-                        tracing::error!(%err, "no se pudo leer el repo");
-                        this.state = LoadState::Failed(err.to_string().into());
-                    }
-                }
-                this.refresh_workdir_compare(cx);
-                cx.emit(RepoEvent::SnapshotChanged);
-                cx.notify();
-            });
+            let approximate = matches!(&result, Ok(s) if s.approximate);
+            let _ = this.update(cx, |this, cx| this.apply_snapshot(result, started, cx));
+            if !approximate {
+                return;
+            }
+            // La primera página salió por fecha: se pinta ya y el orden
+            // exacto llega cuando termina el recorrido completo.
+            let exact = cx
+                .background_spawn(async move {
+                    build_exact_snapshot(reader.as_ref(), &options, &cancel)
+                })
+                .await;
+            if exact.is_ok() {
+                let _ = this.update(cx, |this, cx| this.apply_snapshot(exact, started, cx));
+            }
         }));
+    }
+
+    fn apply_snapshot(
+        &mut self,
+        result: Result<RepoSnapshot, GitError>,
+        started: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(snapshot) => {
+                // Lo que cuenta es lo que tardó en pintarse la primera
+                // página, no el orden exacto que llega después.
+                if snapshot.approximate || !self.was_approximate() {
+                    self.last_load_ms =
+                        Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+                }
+                self.snapshot = Some(Arc::new(snapshot));
+                self.state = LoadState::Ready;
+                self.status_task = None;
+                self.status_again = false;
+            }
+            Err(GitError::Cancelled) => return,
+            Err(err) => {
+                tracing::error!(%err, "no se pudo leer el repo");
+                self.state = LoadState::Failed(err.to_string().into());
+            }
+        }
+        self.refresh_workdir_compare(cx);
+        cx.emit(RepoEvent::SnapshotChanged);
+        cx.notify();
+    }
+
+    /// El snapshot actual es una primera página aproximada.
+    fn was_approximate(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|s| s.approximate)
     }
 
     /// Recalcula solo el status (cambios en el árbol de trabajo).
@@ -489,9 +541,7 @@ impl Repository {
                 if *current.working == working {
                     return;
                 }
-                this.snapshot = Some(Arc::new(
-                    current.with_working(Arc::new(working), this.options.pinned),
-                ));
+                this.snapshot = Some(Arc::new(current.with_working(Arc::new(working))));
                 cx.emit(RepoEvent::SnapshotChanged);
                 cx.notify();
             });
@@ -502,6 +552,22 @@ impl Repository {
         // La tarea se reemplaza al terminar; si el snapshot aún no existe,
         // hay una carga en curso.
         self.load_task.is_some() && self.state == LoadState::Loading
+    }
+
+    /// Commits que se cargan al principio (`usize::MAX` tras «mostrar todo»).
+    pub fn commit_limit(&self) -> usize {
+        self.options.commit_limit
+    }
+
+    /// Cambia los commits que se cargan al principio y recarga. No deshace
+    /// «mostrar todo».
+    pub fn set_commit_limit(&mut self, limit: usize, cx: &mut Context<Self>) {
+        let limit = limit.max(MIN_COMMIT_LIMIT);
+        if self.options.commit_limit == usize::MAX || self.options.commit_limit == limit {
+            return;
+        }
+        self.options.commit_limit = limit;
+        self.reload(cx);
     }
 
     /// Carga todo el historial (GRAPH-14 «mostrar todos»).
@@ -706,7 +772,7 @@ impl Repository {
     }
 
     /// Fija una rama a la izquierda (o la suelta con `None`).
-    pub fn set_pinned(&mut self, pinned: Option<Oid>, cx: &mut Context<Self>) {
+    pub fn set_pinned(&mut self, pinned: Option<RefKey>, cx: &mut Context<Self>) {
         if self.options.pinned != pinned {
             self.options.pinned = pinned;
             self.reload(cx);

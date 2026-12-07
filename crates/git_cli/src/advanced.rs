@@ -636,6 +636,21 @@ impl GitCli {
         self.run_with_progress(&["maintenance", "run"], cancel, on_progress)
     }
 
+    /// Escribe el archivo commit-graph con todo lo alcanzable desde las refs
+    /// (`git commit-graph write --reachable`). Con él, el orden topológico
+    /// del grafo no tiene que leer todo el historial antes de la primera fila.
+    pub fn write_commit_graph(
+        &self,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(
+            &["commit-graph", "write", "--reachable", "--progress"],
+            cancel,
+            on_progress,
+        )
+    }
+
     // ── Remotos ────────────────────────────────────────────────────────────
 
     /// Añade el remoto `name` con `url`.

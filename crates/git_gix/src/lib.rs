@@ -6,6 +6,8 @@
 mod authors;
 mod history;
 mod hunks;
+mod search;
+mod topo;
 mod workdir;
 mod worktree;
 
@@ -45,6 +47,13 @@ impl GixRepo {
     /// Busca el repo que contiene `path` (como `git rev-parse`).
     pub fn discover(path: &Path) -> Result<Self> {
         let repo = gix::discover(path).map_err(|err| classify_open_error(path, &err))?;
+        // Un repo de otro dueño que no está en `safe.directory`: gix lo abre
+        // con confianza reducida, pero el binario `git` se negaría a operar.
+        if repo.git_dir_trust() == gix::sec::Trust::Reduced {
+            return Err(GitError::SafeDirectory(
+                repo.workdir().unwrap_or(repo.git_dir()).to_path_buf(),
+            ));
+        }
         let info = RepoInfo {
             workdir: repo.workdir().map(Path::to_path_buf),
             git_dir: repo.git_dir().to_path_buf(),
@@ -56,6 +65,16 @@ impl GixRepo {
             repo: repo.into_sync(),
             info,
         })
+    }
+
+    /// Puntas de un recorrido: las pedidas o, si no hay, todas las refs.
+    fn log_tips(&self, query: &LogQuery) -> Result<Vec<gix::ObjectId>> {
+        let tips = if query.tips.is_empty() {
+            self.refs()?.tips()
+        } else {
+            query.tips.clone()
+        };
+        tips.into_iter().map(to_gix).collect()
     }
 
     fn local(&self) -> gix::Repository {
@@ -112,6 +131,25 @@ fn commit_info(commit: &gix::Commit<'_>) -> Result<CommitInfo> {
         committer: signature(decoded.committer().map_err(be)?),
         summary: summary.to_owned(),
     })
+}
+
+/// Datos de cada commit de `ids`, en el mismo orden.
+fn commit_infos(
+    repo: &gix::Repository,
+    ids: &[gix::ObjectId],
+    cancel: &AtomicBool,
+) -> Result<Vec<CommitInfo>> {
+    let mut out = Vec::with_capacity(ids.len());
+    for (n, id) in ids.iter().enumerate() {
+        if n % 256 == 0 && cancel.load(Ordering::Relaxed) {
+            return Err(GitError::Cancelled);
+        }
+        let commit = repo
+            .find_commit(*id)
+            .map_err(|_| GitError::ObjectNotFound(id.to_string()))?;
+        out.push(commit_info(&commit)?);
+    }
+    Ok(out)
 }
 
 fn path_of(location: &gix::bstr::BStr) -> PathBuf {
@@ -224,35 +262,25 @@ impl RepoReader for GixRepo {
 
     fn log(&self, query: &LogQuery, cancel: &AtomicBool) -> Result<Vec<CommitInfo>> {
         let repo = self.local();
-        let tips = if query.tips.is_empty() {
-            self.refs()?.tips()
-        } else {
-            query.tips.clone()
-        };
-        let tips = tips.into_iter().map(to_gix).collect::<Result<Vec<_>>>()?;
-        if tips.is_empty() {
-            return Ok(Vec::new());
-        }
-        let walk = repo
-            .rev_walk(tips)
-            .sorting(gix::revision::walk::Sorting::TopoOrder)
-            .all()
-            .map_err(be)?;
-
+        let tips = self.log_tips(query)?;
         let limit = query.limit.unwrap_or(usize::MAX);
-        let mut out = Vec::with_capacity(limit.min(4096));
-        for info in walk {
-            if out.len() >= limit {
-                break;
+        let ids = topo::topo_order(&repo, &tips, limit, cancel)?;
+        commit_infos(&repo, &ids, cancel)
+    }
+
+    fn log_quick(&self, query: &LogQuery, cancel: &AtomicBool) -> Result<(Vec<CommitInfo>, bool)> {
+        let repo = self.local();
+        let tips = self.log_tips(query)?;
+        match query.limit {
+            Some(limit) if topo::needs_full_walk(&repo, &tips) => {
+                match topo::date_window(&repo, &tips, limit, cancel)? {
+                    Some(ids) => Ok((commit_infos(&repo, &ids, cancel)?, false)),
+                    // El historial cabe entero: el orden exacto cuesta lo mismo.
+                    None => Ok((self.log(query, cancel)?, true)),
+                }
             }
-            if out.len() % 256 == 0 && cancel.load(Ordering::Relaxed) {
-                return Err(GitError::Cancelled);
-            }
-            let info = info.map_err(be)?;
-            let commit = info.object().map_err(be)?;
-            out.push(commit_info(&commit)?);
+            _ => Ok((self.log(query, cancel)?, true)),
         }
-        Ok(out)
     }
 
     fn commit_detail(&self, oid: Oid) -> Result<CommitDetail> {
@@ -336,6 +364,23 @@ impl RepoReader for GixRepo {
             .map(to_gix)
             .collect::<Result<Vec<_>>>()?;
         authors::authors(&self.local(), tips, limit, cancel)
+    }
+
+    fn user_email(&self) -> Option<String> {
+        search::user_email(&self.local())
+    }
+
+    fn search_commits(
+        &self,
+        oids: &[Oid],
+        query: &freekraken_git::DeepQuery,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Oid>> {
+        search::search_commits(&self.local(), oids, query, cancel)
+    }
+
+    fn has_commit_graph(&self) -> bool {
+        topo::commit_graph(&self.local()).is_some()
     }
 
     fn status(&self, cancel: &AtomicBool) -> Result<StatusSummary> {
