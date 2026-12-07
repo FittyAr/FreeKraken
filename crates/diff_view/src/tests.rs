@@ -581,3 +581,51 @@ fn images_switch_between_comparison_modes(cx: &mut TestAppContext) {
     });
     assert!((view.read_with(cx, DiffView::image_ratio) - 0.25).abs() < f32::EPSILON);
 }
+
+#[gpui::test]
+fn commit_blocks_are_reverted_in_the_working_tree(cx: &mut TestAppContext) {
+    let (repo, head) = sample_repo();
+    let (view, cx) = view(cx, &repo);
+    let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &DiffViewEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let files = ["nuevo.txt", "src/main.rs"];
+    view.update_in(cx, |v, window, cx| {
+        v.open(target(&head, "src/main.rs", &files), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.can_revert_lines()));
+
+    view.update(cx, |v, cx| v.revert_block(0, cx));
+    let patch = match events.borrow().last() {
+        Some(DiffViewEvent::ApplyPatch {
+            patch,
+            cached: false,
+            reverse: true,
+        }) => patch.clone(),
+        other => panic!("se esperaba un parche: {other:?}"),
+    };
+    // Aplicado como lo haría el workspace: solo vuelve el primer bloque.
+    let file = repo.path().join("parche.diff");
+    std::fs::write(&file, patch).unwrap();
+    repo.git(&["apply", "--reverse", "parche.diff"]);
+    let text = std::fs::read_to_string(repo.path().join("src/main.rs")).unwrap();
+    assert!(text.contains("línea 2\n"));
+    assert!(text.contains("línea veintiocho\n"));
+
+    // Ctrl+D pide la herramienta externa con el commit.
+    cx.dispatch_action(OpenExternalDiff);
+    assert_eq!(
+        events.borrow().last(),
+        Some(&DiffViewEvent::External {
+            path: PathBuf::from("src/main.rs"),
+            commit: Some(oid(&head)),
+            base: None,
+        })
+    );
+}
