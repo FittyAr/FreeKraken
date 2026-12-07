@@ -2745,6 +2745,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "freekraken-jj-cli"
+version = "0.3.0"
+dependencies = [
+ "freekraken-git",
+ "freekraken-test-support",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "freekraken-launcher"
 version = "0.3.0"
 dependencies = [
