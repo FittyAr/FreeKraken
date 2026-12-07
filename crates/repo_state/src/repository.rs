@@ -608,7 +608,7 @@ impl Repository {
         }
         let stopped = !ok
             && conflicts
-            && matches!(job, Job::Run(op) if op.journaled() || matches!(op, Operation::Continue(_) | Operation::Skip(_)))
+            && matches!(job, Job::Run(op) if op.journaled() || matches!(op, Operation::Continue(_) | Operation::ContinueEdit | Operation::Skip(_)))
             && self
                 .snapshot
                 .as_ref()

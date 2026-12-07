@@ -23,8 +23,11 @@ pub struct InProgress {
     pub step: Option<(u32, u32)>,
     /// Rama que se está rebasando (`refs/heads/…` sin el prefijo).
     pub branch: Option<String>,
-    /// Lo que se fusiona o aplica (`MERGE_MSG`, primera línea).
+    /// Lo que se fusiona o aplica (`MERGE_MSG`, primera línea). En un
+    /// rebase detenido en un `edit`, el asunto de ese commit.
     pub subject: Option<String>,
+    /// El rebase se detuvo en un commit marcado `edit` para cambiarlo.
+    pub editing: bool,
 }
 
 impl InProgress {
@@ -52,6 +55,14 @@ impl InProgress {
             } else {
                 number(dir, "next").zip(number(dir, "last"))
             };
+            // git deja `amend` al detenerse en un `edit` (no en un conflicto).
+            let editing = !am && git_dir.join(dir).join("amend").exists();
+            // El mensaje del commit en el que se detuvo está en `message`.
+            let subject = editing
+                .then(|| read(&format!("{dir}/message")))
+                .flatten()
+                .and_then(|m| m.lines().next().map(str::to_owned))
+                .filter(|s| !s.is_empty());
             return Some(Self {
                 kind: if am {
                     InProgressKind::ApplyMailbox
@@ -60,7 +71,8 @@ impl InProgress {
                 },
                 step,
                 branch: branch(dir),
-                subject: None,
+                subject,
+                editing,
             });
         }
         let simple = |kind| {
@@ -69,6 +81,7 @@ impl InProgress {
                 step: None,
                 branch: None,
                 subject: subject(),
+                editing: false,
             })
         };
         if git_dir.join("MERGE_HEAD").exists() {
@@ -129,6 +142,14 @@ mod tests {
         assert_eq!(state.step, Some((2, 5)));
         assert_eq!(state.branch.as_deref(), Some("tema"));
         assert!(state.can_skip());
+        assert!(!state.editing);
+
+        // Detenido en un `edit`: git deja `amend` y el paso en `done`.
+        std::fs::write(rebase.join("amend"), "abc\n").unwrap();
+        std::fs::write(rebase.join("message"), "Dos y tres\n\nCuerpo\n").unwrap();
+        let state = InProgress::detect(git).unwrap();
+        assert!(state.editing);
+        assert_eq!(state.subject.as_deref(), Some("Dos y tres"));
         std::fs::remove_dir_all(&rebase).unwrap();
 
         std::fs::create_dir(git.join("sequencer")).unwrap();

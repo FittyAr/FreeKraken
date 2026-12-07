@@ -474,6 +474,8 @@ sequence:
   rebase_body: "Los commits de %{current} se volverán a aplicar sobre %{onto}. Cambia la historia de la rama: si ya la publicaste, tendrás que forzar el push."
   rebase_ok: "Hacer rebase"
   reset_hard_body: "Se pierden todos los cambios sin commitear y los commits posteriores dejan de estar en la rama (puedes recuperarlos con Deshacer)."
+  editing: "Rebase detenido para editar"
+  editing_body: "Cambia los archivos que quieras o añade commits. Al continuar, todos los cambios del árbol de trabajo se juntan con este commit."
 
 conflict:
   ours: "nuestro (actual)"
@@ -494,7 +496,7 @@ conflict:
 rebase:
   title_one: "Rebase interactivo de %{count} commit desde %{base}"
   title_other: "Rebase interactivo de %{count} commits desde %{base}"
-  hint: "Del más nuevo (arriba) al más antiguo. Reordena con las flechas y elige qué hacer con cada commit. «Unir» lo junta con el de debajo."
+  hint: "Del más nuevo (arriba) al más antiguo. Reordena con las flechas y elige qué hacer con cada commit. «Unir» lo junta con el de debajo y «Editar» se detiene en él para cambiarlo."
   pick: "Usar"
   reword: "Reescribir"
   squash: "Unir"
@@ -509,6 +511,7 @@ rebase:
   published_one: "El commit más antiguo ya está publicado en el remoto: después habrá que forzar el push y quien lo haya descargado tendrá que adaptarse."
   published_other: "%{count} de estos commits ya están publicados en el remoto: después habrá que forzar el push y quien los haya descargado tendrá que adaptarse."
   autostash: "Hay cambios sin commitear: se guardan en un stash antes de empezar y se restauran al terminar."
+  edit: "Editar"
 
 clone:
   title: "Clonar un repositorio"

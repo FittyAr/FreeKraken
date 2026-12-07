@@ -38,9 +38,10 @@ pub(crate) struct RebaseEditor {
     reader: Arc<dyn RepoReader>,
 }
 
-const ACTIONS: [(RebaseAction, &str); 5] = [
+const ACTIONS: [(RebaseAction, &str); 6] = [
     (RebaseAction::Pick, "rebase.pick"),
     (RebaseAction::Reword, "rebase.reword"),
+    (RebaseAction::Edit, "rebase.edit"),
     (RebaseAction::Squash, "rebase.squash"),
     (RebaseAction::Fixup, "rebase.fixup"),
     (RebaseAction::Drop, "rebase.drop"),

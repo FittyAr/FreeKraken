@@ -1140,3 +1140,60 @@ fn toolbar_buttons_work_when_nothing_has_focus(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     assert!(h.cx.update(|window, cx| window.focused(cx).is_some()));
 }
+
+#[gpui::test]
+fn interactive_rebase_stops_to_edit_and_continues_from_the_banner(cx: &mut TestAppContext) {
+    use freekraken_repo_state::{Operation, RebaseAction, RebaseStep};
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let one = repo.commit("b.txt", "b\n", "Uno");
+    let two = repo.commit("c.txt", "c\n", "Dos");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    let steps = vec![
+        RebaseStep {
+            action: RebaseAction::Edit,
+            commit: one.parse().unwrap(),
+            message: None,
+        },
+        RebaseStep {
+            action: RebaseAction::Pick,
+            commit: two.parse().unwrap(),
+            message: None,
+        },
+    ];
+    ws.update(h.cx, |w, cx| {
+        w.run_operation(
+            Operation::RebaseInteractive {
+                base: "HEAD~2".into(),
+                steps,
+            },
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.read_with(h.cx, |r, _| {
+        let state = r.snapshot().unwrap().in_progress.clone().unwrap();
+        assert!(state.editing);
+        assert_eq!(state.subject.as_deref(), Some("Uno"));
+        assert!(r.last_outcome().unwrap().result.is_ok());
+    });
+
+    // Se cambia el árbol y «Continuar» lo junta con «Uno».
+    repo.write("b.txt", "b editado\n");
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    active.read_with(h.cx, |r, _| {
+        assert_eq!(r.snapshot().unwrap().in_progress, None);
+    });
+    assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "Dos\nUno\nBase");
+    assert_eq!(repo.git(&["show", "HEAD~1:b.txt"]), "b editado");
+}

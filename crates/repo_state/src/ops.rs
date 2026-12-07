@@ -119,6 +119,9 @@ pub enum Operation {
         mode: ResetMode,
     },
     Continue(Sequence),
+    /// Continúa un rebase detenido en un `edit`, juntando con ese commit
+    /// todos los cambios del árbol de trabajo.
+    ContinueEdit,
     Abort(Sequence),
     Skip(Sequence),
     /// Resuelve conflictos con un lado entero, o (`None`) los marca
@@ -237,7 +240,7 @@ impl Operation {
                 };
                 one(key, &target.short(7))
             }
-            Operation::Continue(_) => t("ops.continue"),
+            Operation::Continue(_) | Operation::ContinueEdit => t("ops.continue"),
             Operation::Abort(_) => t("ops.abort"),
             Operation::Skip(_) => t("ops.skip"),
             Operation::Resolve { paths, .. } => count_label("ops.resolve", paths.len()),
@@ -291,6 +294,7 @@ impl Operation {
             Operation::Revert { .. } => "revert",
             Operation::Reset { .. } => "reset",
             Operation::Continue(_) => "continue",
+            Operation::ContinueEdit => "continue_edit",
             Operation::Abort(_) => "abort",
             Operation::Skip(_) => "skip",
             Operation::Resolve { .. } | Operation::WriteResolution { .. } => "resolve",
@@ -425,6 +429,7 @@ impl Operation {
             Operation::Revert { commit, mainline } => git.revert(*commit, *mainline),
             Operation::Reset { target, mode } => git.reset(*mode, *target),
             Operation::Continue(sequence) => git.sequence_continue(*sequence),
+            Operation::ContinueEdit => git.continue_edit(),
             Operation::Abort(sequence) => git.sequence_abort(*sequence),
             Operation::Skip(sequence) => git.sequence_skip(*sequence),
             Operation::Resolve {

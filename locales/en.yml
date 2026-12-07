@@ -474,6 +474,8 @@ sequence:
   rebase_body: "The commits of %{current} will be reapplied on top of %{onto}. This rewrites the branch history: if you already pushed it, you will need to force push."
   rebase_ok: "Rebase"
   reset_hard_body: "All uncommitted changes are lost and later commits leave the branch (you can get them back with Undo)."
+  editing: "Rebase stopped to edit"
+  editing_body: "Change any files or add commits. When you continue, every change in the working tree is folded into this commit."
 
 conflict:
   ours: "ours (current)"
@@ -494,7 +496,7 @@ conflict:
 rebase:
   title_one: "Interactive rebase of %{count} commit from %{base}"
   title_other: "Interactive rebase of %{count} commits from %{base}"
-  hint: "Newest at the top, oldest at the bottom. Reorder with the arrows and choose what to do with each commit. “Squash” joins it with the one below."
+  hint: "Newest at the top, oldest at the bottom. Reorder with the arrows and choose what to do with each commit. “Squash” joins it with the one below and “Edit” stops there so you can change it."
   pick: "Pick"
   reword: "Reword"
   squash: "Squash"
@@ -509,6 +511,7 @@ rebase:
   published_one: "The oldest commit is already published on the remote: you will need to force push, and anyone who fetched it will have to adapt."
   published_other: "%{count} of these commits are already published on the remote: you will need to force push, and anyone who fetched them will have to adapt."
   autostash: "There are uncommitted changes: they are stashed before starting and restored at the end."
+  edit: "Edit"
 
 clone:
   title: "Clone a repository"

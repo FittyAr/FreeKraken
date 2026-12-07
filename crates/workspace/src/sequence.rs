@@ -427,6 +427,10 @@ impl Workspace {
             return;
         };
         match step {
+            // Detenido en un `edit`: lo cambiado se junta con ese commit.
+            SequenceStep::Continue if state.editing => {
+                self.run_operation(Operation::ContinueEdit, cx);
+            }
             SequenceStep::Continue => self.run_operation(Operation::Continue(sequence), cx),
             SequenceStep::Skip => self.run_operation(Operation::Skip(sequence), cx),
             SequenceStep::Abort => self.confirm(
@@ -448,7 +452,9 @@ impl Workspace {
     pub(crate) fn render_in_progress(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (state, conflicts) = self.in_progress(cx)?;
         let theme = cx.theme().clone();
+        let editing = state.editing && conflicts == 0;
         let title = match (state.kind, state.step) {
+            (InProgressKind::Rebase, _) if editing => t("sequence.editing"),
             (InProgressKind::Rebase, Some((step, total))) => t_with(
                 "sequence.rebase_step",
                 &[("step", &step.to_string()), ("total", &total.to_string())],
@@ -473,6 +479,8 @@ impl Workspace {
                 .is_some_and(|s| s.working.staged.is_empty());
         let detail = if conflicts > 0 {
             freekraken_i18n::t_count("sequence.conflicts", conflicts, &[])
+        } else if editing {
+            t("sequence.editing_body")
         } else if empty {
             t("sequence.empty_step")
         } else {

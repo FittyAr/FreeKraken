@@ -44,6 +44,8 @@ pub enum RebaseAction {
     /// Unir al anterior descartando su mensaje.
     Fixup,
     Drop,
+    /// Detenerse tras aplicarlo para cambiar el árbol (`edit`).
+    Edit,
 }
 
 /// Un paso del rebase interactivo.
@@ -66,6 +68,7 @@ pub fn rebase_todo(steps: &[RebaseStep], dir: &Path) -> std::io::Result<String> 
             RebaseAction::Squash => "squash",
             RebaseAction::Fixup => "fixup",
             RebaseAction::Drop => "drop",
+            RebaseAction::Edit => "edit",
         };
         let _ = writeln!(todo, "{verb} {}", step.commit);
         if let (RebaseAction::Reword, Some(message)) = (step.action, &step.message) {
@@ -222,6 +225,14 @@ impl GitCli {
 
     pub fn sequence_continue(&self, sequence: Sequence) -> Result<CmdOutput> {
         self.run(&[sequence.command(), "--continue"], None)
+    }
+
+    /// Continúa un rebase detenido en un `edit`: añade todos los cambios
+    /// del árbol de trabajo (también los archivos nuevos) y sigue; git los
+    /// junta con el commit en el que se detuvo.
+    pub fn continue_edit(&self) -> Result<CmdOutput> {
+        self.run(&["add", "-A"], None)?;
+        self.run(&["rebase", "--continue"], None)
     }
 
     pub fn sequence_abort(&self, sequence: Sequence) -> Result<CmdOutput> {

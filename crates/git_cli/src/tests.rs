@@ -692,6 +692,46 @@ fn interactive_rebase_follows_the_todo() {
 }
 
 #[test]
+fn interactive_rebase_stops_to_edit_and_continues() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let one = repo.commit("b.txt", "b\n", "Uno");
+    let two = repo.commit("c.txt", "c\n", "Dos");
+    let git = cli(&repo);
+    let step = |action, commit: &str| crate::RebaseStep {
+        action,
+        commit: commit.parse().unwrap(),
+        message: None,
+    };
+    let steps = [
+        step(crate::RebaseAction::Edit, &one),
+        step(crate::RebaseAction::Pick, &two),
+    ];
+    git.rebase_interactive("HEAD~2", &steps).unwrap();
+    // Se detiene en «Uno» sin conflictos, listo para cambiarlo.
+    let state = freekraken_git::InProgress::detect(&git.git_dir().unwrap()).unwrap();
+    assert_eq!(state.kind, freekraken_git::InProgressKind::Rebase);
+    assert!(state.editing);
+    assert_eq!(state.subject.as_deref(), Some("Uno"));
+    assert_eq!(repo.git(&["log", "--format=%s", "-1"]), "Uno");
+
+    // Lo cambiado (también un archivo nuevo) se junta con «Uno».
+    repo.write("b.txt", "b editado\n");
+    repo.write("nuevo.txt", "nuevo\n");
+    git.continue_edit().unwrap();
+    assert_eq!(
+        freekraken_git::InProgress::detect(&git.git_dir().unwrap()),
+        None
+    );
+    assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "Dos\nUno\nBase");
+    assert_eq!(
+        repo.git(&["show", "--name-only", "--format=", "HEAD~1"]),
+        "b.txt\nnuevo.txt"
+    );
+    assert_eq!(repo.git(&["show", "HEAD~1:b.txt"]), "b editado");
+}
+
+#[test]
 fn restore_patches_and_signatures() {
     let repo = TestRepo::new();
     let base = repo.commit("a.txt", "a\n", "Base");
