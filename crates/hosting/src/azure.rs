@@ -10,7 +10,7 @@ use crate::{
     NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail, PullUpdate,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{IssueState, IssueUpdate, NewRepo};
+use crate::{IssueState, IssueUpdate, NewRepo, ServerInfo};
 
 const API: (&str, &str) = ("api-version", "7.1");
 /// Los comentarios de work items siguen en vista previa en la 7.1.
@@ -681,6 +681,16 @@ impl Host for Azure {
 
     fn create_repo(&self, _: &NewRepo) -> Result<RemoteRepo> {
         Err(HostError::Unsupported)
+    }
+
+    /// `connectionData` dice si es el servicio en la nube (`hosted`) o un
+    /// servidor propio (`onPremises`). La versión no siempre viene.
+    fn server_info(&self) -> Result<ServerInfo> {
+        let v = self.http.get("_apis/connectionData", &[])?;
+        Ok(ServerInfo {
+            version: v.opt_string("/serverVersion"),
+            features: v.opt_string("/deploymentType").into_iter().collect(),
+        })
     }
 
     fn fork(&self, _: &RepoRef) -> Result<RemoteRepo> {

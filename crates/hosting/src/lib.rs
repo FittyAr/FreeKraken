@@ -413,6 +413,11 @@ pub trait Host: Send + Sync {
     fn owners(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
+    /// Versión y capacidades del servidor, para adaptar la app a las
+    /// instancias propias.
+    fn server_info(&self) -> Result<ServerInfo> {
+        Err(HostError::Unsupported)
+    }
     /// Relanza los checks fallidos de un PR.
     fn rerun_checks(&self, _repo: &RepoRef, _number: u64) -> Result<()> {
         Err(HostError::Unsupported)
@@ -528,6 +533,16 @@ pub struct IssueUpdate {
     /// Sustituye a los asignados; `Some(vec![])` los quita todos. En
     /// Bitbucket y Azure DevOps solo cuenta el primero.
     pub assignees: Option<Vec<String>>,
+}
+
+/// Versión y capacidades del servidor del proveedor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServerInfo {
+    /// Versión del servidor; `None` en los servicios en la nube que no la
+    /// publican (github.com).
+    pub version: Option<String>,
+    /// Rasgos detectados (`enterprise`, `forgejo`, `hosted`, `onPremises`…).
+    pub features: Vec<String>,
 }
 
 /// Cambios de un PR: solo se envían los campos con valor.

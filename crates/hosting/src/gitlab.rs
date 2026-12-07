@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict, ServerInfo};
 
 pub(crate) struct GitLab {
     http: Http,
@@ -506,6 +506,18 @@ impl Host for GitLab {
             .iter()
             .filter_map(|g| g.opt_string("/full_path"))
             .collect())
+    }
+
+    fn server_info(&self) -> Result<ServerInfo> {
+        let v = self.http.get("version", &[])?;
+        Ok(ServerInfo {
+            version: v.opt_string("/version"),
+            features: v
+                .bool_at("/enterprise")
+                .then(|| "enterprise".to_owned())
+                .into_iter()
+                .collect(),
+        })
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

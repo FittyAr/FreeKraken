@@ -8,7 +8,7 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict, ServerInfo};
 
 pub(crate) struct GitHub {
     http: Http,
@@ -531,6 +531,20 @@ impl Host for GitHub {
             .iter()
             .filter_map(|o| o.opt_string("/login"))
             .collect())
+    }
+
+    /// `meta` solo trae `installed_version` en GitHub Enterprise Server.
+    fn server_info(&self) -> Result<ServerInfo> {
+        let v = self.http.get("meta", &[])?;
+        let version = v.opt_string("/installed_version");
+        Ok(ServerInfo {
+            features: version
+                .is_some()
+                .then(|| "enterprise".to_owned())
+                .into_iter()
+                .collect(),
+            version,
+        })
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {

@@ -1399,3 +1399,77 @@ fn repos_are_created_in_organizations_with_a_description() {
     assert_eq!(az.create_repo(&new), Err(HostError::Unsupported));
     assert_eq!(az.owners().unwrap(), Vec::<String>::new());
 }
+
+#[test]
+fn server_versions_are_detected() {
+    use crate::ServerInfo;
+
+    let s = MockServer::start();
+    s.route("GET", "/meta", 200, r#"{"installed_version":"3.14.2"}"#);
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    assert_eq!(
+        gh.server_info().unwrap(),
+        ServerInfo {
+            version: Some("3.14.2".into()),
+            features: vec!["enterprise".into()],
+        }
+    );
+    // github.com no publica versión.
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/meta",
+        200,
+        r#"{"verifiable_password_authentication":true}"#,
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    assert_eq!(gh.server_info().unwrap(), ServerInfo::default());
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/version",
+        200,
+        r#"{"version":"17.5.1-ee","revision":"abc","enterprise":true}"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    assert_eq!(
+        gl.server_info().unwrap(),
+        ServerInfo {
+            version: Some("17.5.1-ee".into()),
+            features: vec!["enterprise".into()],
+        }
+    );
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/version",
+        200,
+        r#"{"version":"9.0.0+gitea-1.22.0"}"#,
+    );
+    let forgejo = connect(&account(ProviderKind::Gitea, &s), "t");
+    assert_eq!(
+        forgejo.server_info().unwrap().features,
+        ["forgejo".to_owned()]
+    );
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/_apis/connectionData",
+        200,
+        r#"{"authenticatedUser":{"id":"me"},"deploymentType":"onPremises"}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    assert_eq!(
+        az.server_info().unwrap(),
+        ServerInfo {
+            version: None,
+            features: vec!["onPremises".into()],
+        }
+    );
+
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    assert_eq!(bb.server_info(), Err(HostError::Unsupported));
+}

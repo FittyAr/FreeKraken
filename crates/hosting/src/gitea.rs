@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::ServerInfo;
 use crate::github::{
     comment_of, create_repo_body, create_repo_path, issue_of, issue_patch, pull_of, pull_patch,
     repo_of, review_of, user_of,
@@ -322,6 +323,17 @@ impl Host for Gitea {
             .iter()
             .filter_map(|o| o.opt_string("/username").or_else(|| o.opt_string("/name")))
             .collect())
+    }
+
+    /// Forgejo publica su versión con el sufijo de la de Gitea de la que
+    /// parte (`7.0.0+gitea-1.21.0`): así se distinguen.
+    fn server_info(&self) -> Result<ServerInfo> {
+        let version = self.http.get("version", &[])?.opt_string("/version");
+        let forgejo = version.as_deref().is_some_and(|v| v.contains("+gitea"));
+        Ok(ServerInfo {
+            version,
+            features: forgejo.then(|| "forgejo".to_owned()).into_iter().collect(),
+        })
     }
 
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
