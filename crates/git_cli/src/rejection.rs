@@ -128,7 +128,7 @@ remote:      https://docs.github.com/code-security/secret-scanning/resolving-a-b
 remote:
 remote:       —— GitHub Personal Access Token ——————————————————————
 remote:        locations:
-remote:          - commit: 8728dbe67
+remote:          - commit: 8728a5c67
 remote:            path: README.md:4
 remote:
 remote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.
@@ -153,7 +153,7 @@ To https://gitlab.com/eq/app.git
             blocked.secrets,
             [BlockedSecret {
                 kind: "GitHub Personal Access Token".into(),
-                locations: vec!["8728dbe67 README.md:4".into()],
+                locations: vec!["8728a5c67 README.md:4".into()],
                 allow_url: Some(
                     "https://github.com/eq/app/security/secret-scanning/unblock-secret/1a2b3c"
                         .into()

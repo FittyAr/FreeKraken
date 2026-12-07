@@ -956,14 +956,14 @@ mod tests {
         pr.item = Item::Pull(42);
         pr.title = "Arreglar el login".into();
         pr.author = "Ana".into();
-        pr.branch = Some("fix/sesion".into());
+        pr.branch = Some("fix/acceso".into());
         pr.reviewers = vec!["yo".into(), "luis".into()];
         let mine = vec!["yo".to_owned()];
         let passes = |text: &str| matches_filter(&PullFilter::parse(text, None), &pr, &mine);
         assert!(passes(""));
         assert!(passes("login"));
         assert!(passes("LOGIN a/b"), "palabras en el título y el repo");
-        assert!(passes("sesion"), "la rama cuenta");
+        assert!(passes("acceso"), "la rama cuenta");
         assert!(passes("#42"));
         assert!(!passes("login otra"));
         assert!(passes("autor:ana"));

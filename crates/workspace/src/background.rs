@@ -32,7 +32,7 @@ impl Workspace {
     }
 
     /// Hace que cerrar la ventana desde el sistema (botón nativo, Alt+F4)
-    /// pase por [`Workspace::close_window`].
+    /// termine en [`Workspace::close_window`].
     pub(crate) fn intercept_window_close(window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {

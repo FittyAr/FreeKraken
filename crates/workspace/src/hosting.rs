@@ -321,7 +321,7 @@ impl Workspace {
             Some((remote.clone(), repo_ref))
         };
         let named = |name: &str| remotes.iter().find(|r| r.name == name).and_then(parsed);
-        // En un fork se contribuye al original (`upstream`) si hay cuenta
+        // En un fork se colabora con el original (`upstream`) si hay cuenta
         // para él; si no, `origin` o el primer remoto.
         let (remote, repo_ref) = named("upstream")
             .filter(|(_, r)| accounts.iter().any(|(_, a)| a.matches(r)))
