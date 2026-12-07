@@ -291,7 +291,7 @@ fn cloning_offers_to_accept_the_certificate(cx: &mut TestAppContext) {
         ..Default::default()
     };
     ws.update_in(h.cx, |w, window, cx| {
-        w.start_clone(options, None, window, cx)
+        w.start_clone(options, None, window, cx);
     });
     h.cx.run_until_parked();
     assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), tabs);

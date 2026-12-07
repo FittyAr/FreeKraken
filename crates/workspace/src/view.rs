@@ -112,6 +112,10 @@ pub struct Workspace {
     reason = "los métodos render_* se mantienen como métodos para acceder al estado en fases siguientes"
 )]
 impl Workspace {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "inicializa el estado de todas las partes de la ventana"
+    )]
     pub fn new(
         services: Services,
         settings: Settings,
