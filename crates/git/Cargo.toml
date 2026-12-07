@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Diff de líneas para volver a comparar un hunk sin espacios (DIFF-04).
+imara-diff.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

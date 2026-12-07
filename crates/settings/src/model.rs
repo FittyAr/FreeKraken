@@ -164,6 +164,11 @@ pub struct DiffSettings {
     pub wrap: bool,
     /// Líneas de contexto alrededor de cada cambio (0 a 50).
     pub context_lines: u32,
+    /// Ocultar los cambios que solo afectan a espacios en blanco (como
+    /// `git diff -w`). Mientras está activo no se pueden stagear líneas.
+    pub ignore_whitespace: bool,
+    /// Cómo se comparan las imágenes.
+    pub image_mode: ImageDiffMode,
 }
 
 impl Default for DiffSettings {
@@ -173,8 +178,23 @@ impl Default for DiffSettings {
             full_file: false,
             wrap: false,
             context_lines: 3,
+            ignore_whitespace: false,
+            image_mode: ImageDiffMode::SideBySide,
         }
     }
+}
+
+/// Comparación de imágenes (DIFF-08).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageDiffMode {
+    /// Antes y después, una junto a la otra.
+    #[default]
+    SideBySide,
+    /// Una sobre otra, con un divisor que se arrastra.
+    Swipe,
+    /// La nueva sobre la vieja, con opacidad ajustable.
+    OnionSkin,
 }
 
 impl DiffSettings {

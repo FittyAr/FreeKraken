@@ -364,6 +364,58 @@ fn two_commits_can_be_compared(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_commit_can_be_compared_with_the_working_tree(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let repo = sample_repo("disco");
+    let base: freekraken_git::Oid = repo.head().parse().unwrap();
+    repo.commit("nuevo.txt", "a\n", "Añade nuevo");
+    repo.write("README.md", "# disco\ncambiado en disco\n");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    // «Comparar con el árbol de trabajo» del menú del commit.
+    ws.update(h.cx, |w, cx| w.compare_with_workdir(base, cx));
+    h.cx.run_until_parked();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    let paths = |h: &mut Harness<'_>| {
+        active.read_with(h.cx, |r, _| {
+            let CompareState::Ready(c) = r.comparison() else {
+                panic!("comparación sin cargar");
+            };
+            assert!(c.to_workdir());
+            c.files
+                .iter()
+                .map(|f| f.path.display().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(paths(&mut h), ["README.md", "nuevo.txt"]);
+
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_file_diff("README.md".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let diff = ws.read_with(h.cx, |w, _| w.active_diff()).unwrap();
+    let added = |h: &mut Harness<'_>| {
+        diff.read_with(h.cx, |d, _| {
+            let target = d.target().unwrap();
+            assert!(target.is_workdir());
+            assert_eq!(target.base, Some(base));
+            d.file_diff().unwrap().additions()
+        })
+    };
+    assert_eq!(added(&mut h), 1);
+
+    // Un cambio en disco actualiza la lista y el diff abierto.
+    repo.write("README.md", "# disco\ncambiado en disco\notra línea\n");
+    active.update(h.cx, freekraken_repo_state::Repository::refresh_status);
+    h.cx.run_until_parked();
+    assert_eq!(added(&mut h), 2);
+}
+
+#[gpui::test]
 fn history_and_blame_stack_over_the_graph(cx: &mut TestAppContext) {
     let h = open(cx);
     let repo = sample_repo("historia");

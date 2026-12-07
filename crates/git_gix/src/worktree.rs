@@ -147,7 +147,7 @@ fn is_conflicted(repo: &gix::Repository, path: &BStr) -> Result<bool> {
 }
 
 /// Contenido del archivo en el árbol de trabajo.
-fn worktree_side(repo: &gix::Repository, path: &Path) -> Result<Side> {
+pub(crate) fn worktree_side(repo: &gix::Repository, path: &Path) -> Result<Side> {
     let Some(workdir) = repo.workdir() else {
         return Ok(Side::Missing);
     };

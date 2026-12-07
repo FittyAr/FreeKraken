@@ -7,14 +7,17 @@
 mod diff;
 mod error;
 mod history;
+mod lfs;
 mod oid;
 mod progress_state;
 mod refs;
+mod whitespace;
 mod worktree;
 
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
 pub use error::GitError;
 pub use history::{Blame, BlameHunk, FileRevision};
+pub use lfs::{LfsPointer, MAX_POINTER_BYTES};
 pub use oid::{Oid, ParseOidError};
 pub use progress_state::{InProgress, InProgressKind};
 pub use refs::{
@@ -143,9 +146,12 @@ pub trait RepoReader: Send + Sync {
     fn commit_file_diff(&self, oid: Oid, path: &Path, context: u32) -> Result<FileDiff>;
 
     /// Archivos que cambian de `base` a `target` (dos commits cualesquiera).
+    /// Con `target` igual a [`Oid::ZERO`] compara `base` con el árbol de
+    /// trabajo, como `git diff <base>`: los archivos sin seguir no cuentan.
     fn compare(&self, base: Oid, target: Oid) -> Result<Vec<FileChange>>;
 
-    /// Diff de un archivo entre dos commits cualesquiera.
+    /// Diff de un archivo entre dos commits cualesquiera (o entre `base` y
+    /// el árbol de trabajo si `target` es [`Oid::ZERO`]).
     fn compare_file_diff(
         &self,
         base: Oid,

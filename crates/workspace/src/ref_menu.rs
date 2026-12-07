@@ -603,6 +603,15 @@ impl Workspace {
                         changes: LocalChanges::Keep,
                     }),
                 )));
+                let base = *oid;
+                entries.push(Some((
+                    t("menu.compare_workdir"),
+                    Rc::new(
+                        move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                            this.compare_with_workdir(base, cx);
+                        },
+                    ),
+                )));
                 entries.push(None);
                 entries.push(Some((t("menu.copy_sha"), copy(sha))));
             }

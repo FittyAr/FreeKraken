@@ -331,7 +331,22 @@ Cada fase termina con una release interna usable y sus criterios de aceptación.
 
 **Hecho (2026-12-05, cierre):** historial de archivo que sigue renombres (igual que `git log --follow`) y blame por línea con antigüedad en color; búsqueda en el grafo (Ctrl+F) con salto entre coincidencias, filtro por autor y atenuado del resto; ocultar ramas o ver solo una («solo») desde el panel izquierdo; etiquetas fantasma de la rama dueña y resaltado de sus commits al pasar el cursor; columnas configurables (`[graph]`); comparar dos commits con Ctrl+clic; avatares opcionales (GitHub o Gravatar con el hash del correo, caché en disco, desactivados por defecto); página de inicio con gestor de repos (favoritos, grupos, alias, búsqueda difusa); pestañas reordenables con menú contextual; paleta de comandos (Ctrl+Shift+P) y selector rápido de pestañas, repos y ramas (Ctrl+P) con `nucleo-matcher`.
 
-**Pendiente (pasa a fases siguientes):** comparar un commit con el árbol de trabajo y el diff del WIP (Fase 2, con el staging); textos internos del componente de diff en español (gpui-kit no trae español); resto del diff (ocultar espacios, buscar dentro, cambio anterior/siguiente, deslizar y piel de cebolla en imágenes, abrir binarios con el programa del sistema, punteros LFS); pantalla de ajustes; medir la aceptación con linux.git.
+**Hecho (2026-12-07):** comparar un commit con el árbol de trabajo (menú del commit, o Ctrl+clic en el WIP con un commit seleccionado; se actualiza con cada cambio en disco); en el diff, ocultar cambios de espacios (desactiva el staging por líneas mientras está activo), buscar dentro del diff (Ctrl+F, Enter/Mayús+Enter, Esc), cambio anterior/siguiente (F7/Mayús+F7), imágenes en modo deslizar y piel de cebolla además de lado a lado (por defecto en `[diff] image_mode`), abrir binarios con el programa del sistema (el lado del disco tal cual; un blob o un objeto LFS, desde una copia temporal) y punteros de Git LFS legibles (OID, tamaño y si el objeto está descargado; si lo está, se previsualiza como imagen). Benchmark reproducible del grafo: `scripts/bench-graph.sh` (ejemplo `graph_bench` de `repo_state`).
+
+**Pendiente (pasa a fases siguientes):** ~~comparar un commit con el árbol de trabajo~~; ~~el diff del WIP~~ (Fase 2); ~~textos internos del componente de diff en español~~; ~~resto del diff (ocultar espacios, buscar dentro, cambio anterior/siguiente, deslizar y piel de cebolla en imágenes, abrir binarios con el programa del sistema, punteros LFS)~~; ~~pantalla de ajustes~~ (Fase 5). Sigue pendiente: el modo «diferencia» de imágenes y el formato avif (DIFF-08); el minimapa y el tamaño de tabulación (DIFF-06); medir los 60 fps de desplazamiento. La aceptación con linux.git **no se cumple todavía**. Medición del 2026-12-07 con `scripts/bench-graph.sh` (clon bare solo con commits, 1 509 910 commits y 954 refs; release; mediana de 3–5 ejecuciones; máquina con carga ≈ 40, así que los tiempos absolutos están inflados):
+
+| Paso | Sin commit-graph | Con commit-graph |
+|---|---|---|
+| Abrir el repo y leer las refs | 16 ms | 16 ms |
+| Primeros 2000 commits en orden topológico | 39,9 s | 3,0 s |
+| Layout de esas 2001 filas (45 carriles) | 1,7 ms | 1,4 ms |
+| Snapshot completo de la primera página | 23,1 s | 2,8 s |
+| Historial completo (orden topológico) | 43,9 s | 16,1 s |
+| Layout del historial completo (214 carriles) | 3,0 s | 2,9 s |
+
+Como referencia, `git rev-list --topo-order --all --max-count=2000` tarda 1,2 s en el mismo repo con commit-graph. El layout no es el problema; lo es el recorrido topológico de gix. Probablemente calcula los grados de entrada desde todas las refs (incluidos tags muy antiguos) leyendo los objetos commit antes de devolver la primera fila. Queda pendiente:
+- que la primera página no espere al recorrido topológico completo (por ejemplo, primero por fecha y luego reordenar, o el recorrido incremental con números de generación);
+- sugerir o escribir el commit-graph cuando falte.
 
 - Abrir, añadir y quitar repos; gestor de repos (recientes, favoritos, grupos); pestañas con alias.
 - Panel izquierdo de solo lectura: ramas locales y remotas (en carpetas), tags, stashes, submódulos, worktrees; filtro.

@@ -35,14 +35,22 @@ pub enum DetailState {
     Failed(SharedString),
 }
 
-/// Comparación entre dos commits (GRAPH-17).
+/// Comparación entre dos commits o entre un commit y el árbol de trabajo
+/// (GRAPH-17).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comparison {
     /// El commit más antiguo de los dos.
     pub base: Oid,
-    /// El más nuevo.
+    /// El más nuevo, o [`Oid::ZERO`] para el árbol de trabajo.
     pub target: Oid,
     pub files: Vec<FileChange>,
+}
+
+impl Comparison {
+    /// Si el lado nuevo es el árbol de trabajo.
+    pub fn to_workdir(&self) -> bool {
+        self.target.is_zero()
+    }
 }
 
 /// Estado de la comparación en curso.
@@ -247,14 +255,20 @@ impl Repository {
         &self.compare
     }
 
-    /// Segundo commit marcado para comparar con el seleccionado.
+    /// Segundo commit marcado para comparar con el seleccionado. Es
+    /// [`Oid::ZERO`] cuando el otro lado es el árbol de trabajo (el nodo WIP).
     pub fn compare_partner(&self) -> Option<Oid> {
         self.compare_partner
     }
 
     /// Compara el commit seleccionado con `other`. El más antiguo de los dos
-    /// (el que queda más abajo en el grafo) hace de base.
+    /// (el que queda más abajo en el grafo) hace de base. Con el WIP
+    /// seleccionado, compara `other` con el árbol de trabajo.
     pub fn compare_with(&mut self, other: Oid, cx: &mut Context<Self>) {
+        if self.selected == Some(NodeId::Wip) {
+            self.compare_with_workdir(other, cx);
+            return;
+        }
         let Some(NodeId::Commit(selected)) = self.selected else {
             self.select(NodeId::Commit(other), cx);
             return;
@@ -274,7 +288,31 @@ impl Repository {
             (selected, other)
         };
         self.compare_partner = Some(other);
-        self.compare = CompareState::Loading { base, target };
+        self.start_compare(base, target, false, cx);
+    }
+
+    /// Compara `base` con el árbol de trabajo, como `git diff <base>`
+    /// (GRAPH-17). Si no estaba seleccionado ni `base` ni el WIP, selecciona
+    /// `base`; el otro lado queda marcado como pareja de la comparación.
+    pub fn compare_with_workdir(&mut self, base: Oid, cx: &mut Context<Self>) {
+        let partner = if self.selected == Some(NodeId::Wip) {
+            base
+        } else {
+            if self.selected != Some(NodeId::Commit(base)) {
+                self.select(NodeId::Commit(base), cx);
+            }
+            Oid::ZERO
+        };
+        self.compare_partner = Some(partner);
+        self.start_compare(base, Oid::ZERO, false, cx);
+    }
+
+    /// Calcula la comparación en segundo plano. Con `quiet` (refresco de una
+    /// comparación con el árbol de trabajo) no pasa por «cargando».
+    fn start_compare(&mut self, base: Oid, target: Oid, quiet: bool, cx: &mut Context<Self>) {
+        if !quiet {
+            self.compare = CompareState::Loading { base, target };
+        }
         let reader = self.reader.clone();
         let task = cx.background_spawn(async move { reader.compare(base, target) });
         self.compare_task = Some(cx.spawn(async move |this, cx| {
@@ -283,7 +321,7 @@ impl Repository {
                 if this.compare.pair() != Some((base, target)) {
                     return;
                 }
-                this.compare = match result {
+                let next = match result {
                     Ok(files) => CompareState::Ready(Arc::new(Comparison {
                         base,
                         target,
@@ -291,12 +329,32 @@ impl Repository {
                     })),
                     Err(err) => CompareState::Failed(err.to_string().into()),
                 };
+                if quiet
+                    && let (CompareState::Ready(old), CompareState::Ready(new)) =
+                        (&this.compare, &next)
+                    && old == new
+                {
+                    return;
+                }
+                this.compare = next;
                 cx.emit(RepoEvent::DetailChanged);
                 cx.notify();
             });
         }));
-        cx.emit(RepoEvent::SelectionChanged);
-        cx.notify();
+        if !quiet {
+            cx.emit(RepoEvent::SelectionChanged);
+            cx.notify();
+        }
+    }
+
+    /// Recalcula la comparación con el árbol de trabajo tras un cambio en disco.
+    fn refresh_workdir_compare(&mut self, cx: &mut Context<Self>) {
+        if let CompareState::Ready(c) = &self.compare
+            && c.target.is_zero()
+        {
+            let base = c.base;
+            self.start_compare(base, Oid::ZERO, true, cx);
+        }
     }
 
     /// Vuelve al detalle de un solo commit.
@@ -382,6 +440,7 @@ impl Repository {
                         this.state = LoadState::Failed(err.to_string().into());
                     }
                 }
+                this.refresh_workdir_compare(cx);
                 cx.emit(RepoEvent::SnapshotChanged);
                 cx.notify();
             });
@@ -411,6 +470,8 @@ impl Repository {
                     this.refresh_status(cx);
                 }
                 let Ok(working) = result else { return };
+                // El contenido pudo cambiar sin que cambie el status.
+                this.refresh_workdir_compare(cx);
                 let Some(current) = this.snapshot.as_ref() else {
                     return;
                 };

@@ -273,7 +273,9 @@ En macOS, Ctrl se sustituye por ⌘ y Alt por ⌥. Todos los atajos se pueden re
 | | Ctrl+Shift+S · Ctrl+Shift+U | Stagear todo · quitar todo |
 | | Ctrl+K | Enfocar el mensaje de commit |
 | | Ctrl+Enter · Ctrl+Shift+Enter | Commit · stagear todo y commitear |
-| Diff | Alt+↑ · Alt+↓ | Cambio anterior o siguiente |
+| Diff | F7 · Shift+F7 | Cambio siguiente o anterior |
+| | Alt+↑ · Alt+↓ | Archivo anterior o siguiente |
+| | Ctrl+F · Enter · Shift+Enter · Esc | Buscar en el diff · coincidencia siguiente · anterior · cerrar la búsqueda |
 | | Space | Stagear o quitar el hunk o las líneas seleccionadas |
 | Rebase interactivo | P R S F E D · Alt+↑/↓ | Acción de la fila · mover la fila |
 | Conflictos | ↑ · ↓ · Ctrl+S | Conflicto anterior o siguiente · guardar y marcar resuelto |
