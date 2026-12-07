@@ -284,13 +284,37 @@ impl Workspace {
             ),
         ];
         let sources = Self::completion_sources(repo.entity_id(), cx);
-        let commit = crate::wip::CommitBox::new(self.settings.git.sign_off, &sources, window, cx);
+        let avatars = crate::co_authors::AvatarSource {
+            store: self.avatars.clone(),
+            provider: Self::provider_people(repo.entity_id(), cx),
+        };
+        let commit =
+            crate::wip::CommitBox::new(self.settings.git.sign_off, &sources, avatars, window, cx);
         let filter_changed = cx.subscribe(&commit.filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
         subscriptions.push(filter_changed);
+        // El contador del largo del resumen (COMMIT-01) y los borradores
+        // por rama (COMMIT-11).
+        subscriptions.push(cx.subscribe(&commit.summary, {
+            let repo = repo.clone();
+            move |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.save_commit_draft(&repo, cx);
+                    cx.notify();
+                }
+            }
+        }));
+        subscriptions.push(cx.subscribe(&commit.body, {
+            let repo = repo.clone();
+            move |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.save_commit_draft(&repo, cx);
+                }
+            }
+        }));
         subscriptions.push(cx.subscribe_in(
             &commit.co_authors.picker,
             window,
@@ -428,6 +452,7 @@ impl Workspace {
                 }
             }
             RepoEvent::SnapshotChanged => {
+                self.sync_commit_draft(repo, window, cx);
                 self.refresh_extras(repo, cx);
                 self.sync_hosting(repo, false, cx);
                 self.sync_wip_diff(repo, window, cx);

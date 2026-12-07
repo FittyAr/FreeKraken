@@ -2624,12 +2624,16 @@ dependencies = [
 name = "freekraken-askpass"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "freekraken-git",
  "freekraken-git-cli",
  "freekraken-test-support",
  "getrandom 0.3.4",
  "keyring",
  "pretty_assertions",
+ "rustls",
+ "rustls-webpki",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

@@ -60,6 +60,8 @@ pub(crate) struct CommitBox {
     /// Última aplicación del filtro: con miles de archivos no se repite en
     /// cada frame.
     filtered: std::cell::RefCell<Option<Filtered>>,
+    /// Rama cuyo borrador de mensaje está en la caja (COMMIT-11).
+    pub draft_branch: Option<String>,
 }
 
 /// Índices de los archivos que pasan el filtro para un status dado.
@@ -99,6 +101,7 @@ impl CommitBox {
     pub fn new(
         signoff: bool,
         sources: &crate::autocomplete::SourcesFn,
+        avatars: crate::co_authors::AvatarSource,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -123,10 +126,11 @@ impl CommitBox {
             no_verify: false,
             signoff,
             allow_empty: false,
-            co_authors: crate::co_authors::CoAuthors::new(window, cx),
+            co_authors: crate::co_authors::CoAuthors::new(avatars, window, cx),
             filter: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.filter"))),
             template: None,
             filtered: std::cell::RefCell::default(),
+            draft_branch: None,
         }
     }
 
@@ -140,7 +144,7 @@ impl CommitBox {
     }
 
     /// La caja está vacía o solo tiene la plantilla.
-    fn is_untouched(&self, cx: &App) -> bool {
+    pub(crate) fn is_untouched(&self, cx: &App) -> bool {
         let message = self.message(cx);
         message.is_empty()
             || self
@@ -150,7 +154,7 @@ impl CommitBox {
     }
 
     /// Vacía la caja tras un commit (o deja la plantilla).
-    fn reset(&mut self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn reset(&mut self, window: &mut Window, cx: &mut App) {
         self.amend = false;
         self.allow_empty = false;
         self.no_verify = false;
@@ -202,6 +206,20 @@ impl CommitBox {
             rows(WipSide::Unstaged, Some(cache.unstaged.clone())),
             rows(WipSide::Staged, Some(cache.staged.clone())),
         )
+    }
+
+    /// Caracteres del resumen.
+    pub fn summary_len(&self, cx: &App) -> usize {
+        self.summary.read(cx).value().trim().chars().count()
+    }
+
+    /// Resumen escrito en la caja (no la plantilla), para nombrar un stash.
+    pub(crate) fn written_summary(&self, cx: &App) -> Option<String> {
+        if self.is_untouched(cx) {
+            return None;
+        }
+        let summary = self.summary.read(cx).value().trim().to_owned();
+        (!summary.is_empty()).then_some(summary)
     }
 
     /// Resumen y descripción unidos como mensaje de commit.
@@ -490,7 +508,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Caja de commit de la pestaña activa (para tests).
+    /// Escribe el mensaje en la caja de commit de la pestaña activa, como si
+    /// lo tecleara el usuario (para tests).
     pub fn set_commit_message(
         &mut self,
         summary: &str,
@@ -500,6 +519,10 @@ impl Workspace {
     ) {
         if let Some(tab) = self.active_tab() {
             tab.commit.set_message(summary, body, window, cx);
+            // `set_value` no emite `Change`: se guarda como si se escribiera.
+            let repo = tab.repo.clone();
+            self.save_commit_draft(&repo, cx);
+            cx.notify();
         }
     }
 
@@ -535,10 +558,14 @@ impl Workspace {
                 .operation_finished(auth_failed, &self.services.git_credentials);
         }
         let path = repo.read(cx).path().display().to_string();
-        let background = outcome.kind == "fetch" && self.background_ops.remove(&repo.entity_id());
+        let background = matches!(outcome.kind, "fetch" | "fast_forward_tracking")
+            && self.background_ops.remove(&repo.entity_id());
         if outcome.kind == "fetch" {
             self.last_fetch
                 .insert(repo.entity_id(), std::time::Instant::now());
+            if outcome.result.is_ok() && self.settings.git.auto_fast_forward {
+                self.fast_forward_after_fetch(repo, cx);
+            }
         }
         self.services.usage.record(&UsageEvent::OperationFinished {
             operation: outcome.kind,
@@ -547,8 +574,19 @@ impl Workspace {
         });
         if background {
             // El fetch automático no molesta: sin conexión, solo queda en el log.
-            if let Err(err) = &outcome.result {
-                tracing::debug!(%err, "fetch automático fallido");
+            match &outcome.result {
+                Err(err) => tracing::debug!(%err, "{} fallido en segundo plano", outcome.kind),
+                Ok(moved) if outcome.kind == "fast_forward_tracking" => {
+                    for line in moved.lines() {
+                        tracing::info!(
+                            target: ACTIVITY_TARGET,
+                            repo_id,
+                            "{}",
+                            t_with("ops.fast_forwarded", &[("name", line)])
+                        );
+                    }
+                }
+                Ok(_) => {}
             }
             self.services.auditor.record(NewAudit {
                 origin: Some(Origin::Background),
@@ -571,6 +609,12 @@ impl Workspace {
                 if !output.is_empty() {
                     tracing::info!(target: ACTIVITY_TARGET,
                     repo_id, "{output}");
+                }
+                if outcome.kind == "commit" {
+                    self.clear_commit_draft(repo, cx);
+                }
+                if let Some(op) = &outcome.op {
+                    warn_large_files(repo, op, window, cx);
                 }
                 if outcome.kind == "commit"
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
@@ -605,23 +649,20 @@ impl Workspace {
                     Some(op) if certificate.is_some() => {
                         let server = certificate.unwrap_or_default();
                         crate::view::notify_error(window, format!("{title}\n{err}"), cx);
-                        self.offer_certificate_trust(
-                            repo.clone(),
-                            server,
-                            op.clone(),
-                            err.clone(),
-                            window,
-                            cx,
-                        );
+                        let (repo, op) = (repo.clone(), op.clone());
+                        let retry: crate::connection::Retry = Rc::new(move |_, _, cx| {
+                            repo.update(cx, |repo, cx| repo.run(op.clone(), cx));
+                        });
+                        self.offer_certificate_trust(server, err.clone(), retry, window, cx);
+                    }
+                    Some(op) if freekraken_git_cli::stale_lock_file(err).is_some() => {
+                        let lock = freekraken_git_cli::stale_lock_file(err).unwrap_or_default();
+                        self.offer_remove_lock(lock, op.clone(), repo.clone(), window, cx);
                     }
                     Some(Operation::Push(options))
                         if !options.force_with_lease && push_rejected(err) =>
                     {
-                        let forced = freekraken_repo_state::PushOptions {
-                            force_with_lease: true,
-                            ..options.clone()
-                        };
-                        self.offer_force_push(forced, err.clone(), window, cx);
+                        self.offer_push_rejected(options.clone(), err.clone(), window, cx);
                     }
                     _ => crate::view::notify_error(window, format!("{title}\n{err}"), cx),
                 }
@@ -637,38 +678,54 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ofrece repetir un push rechazado con `--force-with-lease`.
-    #[allow(
-        clippy::unused_self,
-        reason = "método de la vista por coherencia con el resto"
-    )]
-    fn offer_force_push(
-        &mut self,
-        options: freekraken_repo_state::PushOptions,
-        error: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if window.root::<gpui::base::Root>().flatten().is_none() {
-            return;
-        }
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let options = options.clone();
-            alert
-                .title(t("ops.push_rejected"))
-                .description(format!("{}\n\n{error}", t("ops.push_rejected_body")))
-                .show_cancel(true)
-                .cancel_text(t("wip.cancel"))
-                .ok_text(t("ops.force_push"))
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let op = Operation::Push(options.clone());
-                    let _ = this.update(cx, |this, cx| this.run_operation(op, cx));
-                    true
-                })
+    /// Tras un fetch, avanza las ramas que siguen a su upstream (BR-08). La
+    /// actual solo si no hay cambios ni una operación a medias. Va como
+    /// operación de fondo: solo deja en el Activity Log lo que avanzó.
+    fn fast_forward_after_fetch(&mut self, repo: &Entity<Repository>, cx: &mut Context<Self>) {
+        let include_current = repo
+            .read(cx)
+            .snapshot()
+            .is_some_and(|s| s.working.is_clean() && s.in_progress.is_none());
+        self.background_ops.insert(repo.entity_id());
+        repo.update(cx, |repo, cx| {
+            repo.run(Operation::FastForwardTracking { include_current }, cx);
         });
+    }
+
+    /// Contador del largo del resumen con aviso al pasar del límite de las
+    /// preferencias (COMMIT-01). Sin límite o sin resumen no se muestra.
+    fn render_summary_length(&self, cx: &App) -> Option<AnyElement> {
+        let limit = usize::try_from(self.settings.git.summary_limit).ok()?;
+        let len = self.active_tab()?.commit.summary_len(cx);
+        if limit == 0 || len == 0 {
+            return None;
+        }
+        let theme = cx.theme();
+        let over = len > limit;
+        Some(
+            h_flex()
+                .debug_selector(|| "wip-summary-length".into())
+                .justify_end()
+                .gap_1()
+                .text_xs()
+                .text_color(if over {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .when(over, |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "wip-summary-too-long".into())
+                            .child(t_with(
+                                "wip.summary_too_long",
+                                &[("limit", &limit.to_string())],
+                            )),
+                    )
+                })
+                .child(format!("{len}/{limit}"))
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn render_wip_panel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -730,6 +787,16 @@ impl Workspace {
                 cx,
             ))
             .child(div().flex_1())
+            .when(staged_count > 0, |this| {
+                this.child(
+                    Button::new("wip-stash-staged")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Archive))
+                        .hint(t("wip.stash_staged"))
+                        .on_click(cx.listener(|this, _, _, cx| this.stash_staged(cx))),
+                )
+            })
             .when(staged_count > 0, |this| {
                 this.child(
                     Button::new("wip-unstage-all")
@@ -800,6 +867,7 @@ impl Workspace {
                     }),
             )
             .child(commit.summary_box.clone())
+            .children(self.render_summary_length(cx))
             .child(commit.body_box.clone())
             .child(self.render_co_authors(cx))
             .child(
@@ -1052,6 +1120,38 @@ fn push_rejected(error: &str) -> bool {
 }
 
 /// Cómo terminó una operación, para la telemetría (sin el mensaje).
+/// Tamaño a partir del cual un archivo stageado merece el aviso (STAGE-08):
+/// los proveedores suelen rechazar archivos de más de 100 MiB.
+const LARGE_FILE_LIMIT: u64 = 100 * 1024 * 1024;
+
+/// Tras stagear, avisa de los archivos de más de 100 MiB que no van por Git
+/// LFS y sugiere usarlo.
+fn warn_large_files(repo: &Entity<Repository>, op: &Operation, window: &mut Window, cx: &mut App) {
+    let paths: Vec<PathBuf> = match op {
+        Operation::Stage(paths) => paths.clone(),
+        Operation::StageAll => working(repo.read(cx))
+            .unstaged
+            .iter()
+            .map(|f| f.path.clone())
+            .collect(),
+        _ => return,
+    };
+    let large = repo.read(cx).git().large_files(&paths, LARGE_FILE_LIMIT);
+    if large.is_empty() {
+        return;
+    }
+    let files = large
+        .iter()
+        .map(|(path, size)| {
+            #[allow(clippy::cast_precision_loss, reason = "solo para mostrar")]
+            let mib = *size as f64 / (1024.0 * 1024.0);
+            format!("{} ({mib:.0} MiB)", path.display())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    crate::view::notify_warning(window, t_with("wip.large_files", &[("files", &files)]), cx);
+}
+
 fn operation_result(outcome: &freekraken_repo_state::OpOutcome) -> OperationResult {
     match &outcome.result {
         Ok(_) => OperationResult::Ok,

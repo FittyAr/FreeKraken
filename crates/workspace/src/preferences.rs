@@ -498,6 +498,44 @@ impl Workspace {
                         f.switch(|s| s.git.sign_off, |s, v| s.git.sign_off = v),
                     ))
                     .item(described(
+                        "prefs.git.local_changes",
+                        f.choice(
+                            options(&[
+                                ("ask", "prefs.git.local_changes_ask"),
+                                ("keep", "prefs.git.local_changes_keep"),
+                                ("stash", "prefs.git.local_changes_stash"),
+                            ]),
+                            |s| variant_key(&s.git.local_changes),
+                            |s, v| {
+                                if let Some(p) = variant_from(v) {
+                                    s.git.local_changes = p;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.git.summary_limit",
+                        f.number(
+                            (0.0, 200.0, 1.0),
+                            |s| f64::from(s.git.summary_limit),
+                            |s, v| s.git.summary_limit = to_u32(v),
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.git.auto_fast_forward",
+                        f.switch(
+                            |s| s.git.auto_fast_forward,
+                            |s, v| s.git.auto_fast_forward = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.git.confirm_force_push",
+                        f.switch(
+                            |s| s.git.confirm_force_push,
+                            |s, v| s.git.confirm_force_push = v,
+                        ),
+                    ))
+                    .item(described(
                         "prefs.git.merge_tool",
                         f.text(|s| s.git.merge_tool.clone(), |s, v| s.git.merge_tool = v),
                     ))

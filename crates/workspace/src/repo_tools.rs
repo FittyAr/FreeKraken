@@ -56,16 +56,47 @@ pub(crate) fn repo_name_from_url(url: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Clave de la última carpeta de clonado en `app_state`.
+const CLONE_PARENT_KEY: &str = "clone.parent";
+
+/// Lo que se escribió en el campo de URL del clonado, listo para `git
+/// clone`: `dueño/repo` se completa como un repo de GitHub y se rechazan
+/// los transportes que lanzan otros procesos (`ext::`, `fd::`) y los valores
+/// que git tomaría por opciones.
+pub(crate) fn clone_url(input: &str) -> Result<String, String> {
+    let url = input.trim();
+    let lower = url.to_ascii_lowercase();
+    if url.starts_with('-') || lower.starts_with("ext::") || lower.starts_with("fd::") {
+        return Err(t("clone.insecure"));
+    }
+    let shorthand = !url.contains("://")
+        && !url.contains(':')
+        && !url.starts_with(['/', '.', '~', '\\'])
+        && url.matches('/').count() == 1
+        && url.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        });
+    if shorthand {
+        let url = url.strip_suffix(".git").unwrap_or(url);
+        return Ok(format!("https://github.com/{url}.git"));
+    }
+    Ok(url.to_owned())
+}
+
 fn home_dir() -> PathBuf {
     directories::UserDirs::new().map_or_else(|| PathBuf::from("."), |d| d.home_dir().to_path_buf())
 }
 
 impl CloneForm {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(last_parent: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder(t("clone.url_placeholder")));
         let parent = cx.new(|cx| InputState::new(window, cx).placeholder(t("clone.parent")));
+        let start = last_parent.filter(|p| p.is_dir()).unwrap_or_else(home_dir);
         parent.update(cx, |input, cx| {
-            input.set_value(home_dir().display().to_string(), window, cx);
+            input.set_value(start.display().to_string(), window, cx);
         });
         Self {
             url,
@@ -78,7 +109,7 @@ impl CloneForm {
     }
 
     fn options(&self, cx: &gpui::App) -> Option<CloneOptions> {
-        let url = self.url.read(cx).value().trim().to_owned();
+        let url = clone_url(&self.url.read(cx).value()).ok()?;
         let name = repo_name_from_url(&url)?;
         let parent = PathBuf::from(self.parent.read(cx).value().trim());
         Some(CloneOptions {
@@ -98,6 +129,7 @@ impl Render for CloneForm {
         let dest = self
             .options(cx)
             .map(|o| t_with("clone.dest", &[("path", &o.dest.display().to_string())]));
+        let url_error = clone_url(&self.url.read(cx).value()).err();
         let query = self.url.read(cx).value().trim().to_lowercase();
         let repos: Vec<freekraken_hosting::RemoteRepo> =
             self.repos.ready().map_or_default(|list| {
@@ -115,6 +147,9 @@ impl Render for CloneForm {
         v_flex()
             .gap_2()
             .child(Input::new(&self.url))
+            .when_some(url_error, |this, error| {
+                this.child(div().text_xs().text_color(cx.theme().danger).child(error))
+            })
             .when(loading, |this| {
                 this.child(
                     div()
@@ -202,14 +237,17 @@ impl Render for CloneForm {
 }
 
 impl Workspace {
-    /// `git` con el entorno de la app (askpass) en `dir`.
+    /// `git` con el entorno de la app (askpass) y los certificados
+    /// aceptados en la sesión, en `dir`.
     pub(crate) fn base_git(&self, dir: &Path) -> GitCli {
-        self.services
+        let git = self
+            .services
             .git_env
             .iter()
             .fold(GitCli::new(dir), |git, (key, value)| {
                 git.with_env(key.clone(), value.clone())
-            })
+            });
+        self.with_session_trust(git)
     }
 
     /// Diálogo para clonar un repo.
@@ -227,7 +265,11 @@ impl Workspace {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
-        let form = cx.new(|cx| CloneForm::new(window, cx));
+        let last_parent =
+            freekraken_db::app_state::get::<PathBuf>(&self.services.db, CLONE_PARENT_KEY)
+                .ok()
+                .flatten();
+        let form = cx.new(|cx| CloneForm::new(last_parent, window, cx));
         if let Some(url) = url {
             let input = form.read(cx).url.clone();
             input.update(cx, |input, cx| input.set_value(url, window, cx));
@@ -286,6 +328,13 @@ impl Workspace {
             return;
         }
         let base = self.base_git(&home_dir());
+        let retry_options = options.clone();
+        if let Some(parent) = options.dest.parent()
+            && let Err(err) =
+                freekraken_db::app_state::put(&self.services.db, CLONE_PARENT_KEY, &parent)
+        {
+            tracing::debug!(%err, "no se pudo recordar la carpeta de clonado");
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
         let dest = options.dest.clone();
@@ -327,6 +376,16 @@ impl Workspace {
                         let title = t("clone.failed");
                         tracing::error!(target: ACTIVITY_TARGET, "{title}: {err}");
                         crate::view::notify_error(window, format!("{title}\n{err}"), cx);
+                        let err = err.to_string();
+                        // Un certificado no verificado: se ofrece aceptarlo y
+                        // repetir el clonado.
+                        if let Some(server) = freekraken_git_cli::certificate_failure(&err) {
+                            let retry: crate::connection::Retry =
+                                Rc::new(move |this, window, cx| {
+                                    this.start_clone(retry_options.clone(), window, cx);
+                                });
+                            this.offer_certificate_trust(server, err, retry, window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -666,6 +725,29 @@ impl Workspace {
             None,
             Some((t("menu.copy_path"), copy)),
         ];
+        // En un stash: aplicar solo este archivo (STASH-02).
+        let stash = self.active_snapshot(cx).and_then(|s| {
+            s.refs
+                .stashes
+                .iter()
+                .find(|st| st.oid == commit)
+                .map(|st| st.index)
+        });
+        if let Some(index) = stash {
+            let path = path.to_path_buf();
+            let apply = Rc::new(
+                move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                    this.run_operation(
+                        Operation::StashApplyPaths {
+                            index,
+                            paths: vec![path.clone()],
+                        },
+                        cx,
+                    );
+                },
+            ) as MenuAction;
+            entries.insert(0, Some((t("menu.stash_apply_file"), apply)));
+        }
         if let Some(root) = &root
             && root.join(path).is_file()
         {
@@ -995,7 +1077,36 @@ pub(crate) fn check_init_target(path: &Path, home: &Path) -> InitCheck {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use super::{InitCheck, check_init_target, repo_name_from_url};
+    use super::{InitCheck, check_init_target, clone_url, repo_name_from_url};
+
+    #[test]
+    fn clone_urls_expand_shorthands_and_reject_insecure_transports() {
+        assert_eq!(
+            clone_url(" ana/app ").as_deref(),
+            Ok("https://github.com/ana/app.git")
+        );
+        assert_eq!(
+            clone_url("ana/app.git").as_deref(),
+            Ok("https://github.com/ana/app.git")
+        );
+        for url in [
+            "https://git.test/ana/app.git",
+            "git@git.test:ana/app.git",
+            "/home/ana/app",
+            "./app/x",
+            "ssh://git.test/ana/app",
+        ] {
+            assert_eq!(clone_url(url).as_deref(), Ok(url), "{url}");
+        }
+        for url in [
+            "ext::sh -c touch% /tmp/x",
+            "FD::17",
+            "--upload-pack=x",
+            "-x/y",
+        ] {
+            assert!(clone_url(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn init_targets_are_checked() {

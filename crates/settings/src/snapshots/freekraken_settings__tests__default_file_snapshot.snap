@@ -38,6 +38,10 @@ show_minimap = true
 pull = "fast_forward_or_merge"
 confirm_discard = true
 sign_off = false
+local_changes = "ask"
+summary_limit = 72
+auto_fast_forward = true
+confirm_force_push = true
 
 [hosting]
 refresh_minutes = 5

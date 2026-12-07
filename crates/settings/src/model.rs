@@ -243,6 +243,10 @@ pub enum DiffLayout {
 }
 
 /// Operaciones de escritura.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cada campo es una casilla independiente de las preferencias"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct GitSettings {
@@ -260,6 +264,16 @@ pub struct GitSettings {
     /// de `diff.tool` de git.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_tool: Option<String>,
+    /// Qué hacer con los cambios sin commitear al cambiar de rama.
+    pub local_changes: LocalChangesPolicy,
+    /// Largo del resumen del commit a partir del cual se avisa. `0` no
+    /// avisa.
+    pub summary_limit: u32,
+    /// Tras cada fetch, avanzar las ramas locales que siguen a su upstream
+    /// cuando se puede hacer avance rápido.
+    pub auto_fast_forward: bool,
+    /// Pedir confirmación antes de un force push.
+    pub confirm_force_push: bool,
 }
 
 impl Default for GitSettings {
@@ -270,8 +284,25 @@ impl Default for GitSettings {
             sign_off: false,
             merge_tool: None,
             diff_tool: None,
+            local_changes: LocalChangesPolicy::Ask,
+            summary_limit: 72,
+            auto_fast_forward: true,
+            confirm_force_push: true,
         }
     }
+}
+
+/// Qué hacer con los cambios sin commitear al cambiar de rama.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalChangesPolicy {
+    /// Preguntar cada vez.
+    #[default]
+    Ask,
+    /// Llevarlos a la otra rama.
+    Keep,
+    /// Dejarlos en un stash de la rama actual.
+    Stash,
 }
 
 /// Integraciones con proveedores de hosting.

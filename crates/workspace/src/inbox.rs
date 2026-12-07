@@ -169,6 +169,27 @@ impl Workspace {
         })
     }
 
+    /// Colaboradores del repo `repo` en su proveedor (para los avatares de
+    /// los co-autores).
+    pub(crate) fn provider_people(
+        repo: EntityId,
+        cx: &Context<Self>,
+    ) -> crate::co_authors::ProviderPeople {
+        let workspace = cx.weak_entity();
+        Rc::new(move |cx| {
+            workspace
+                .upgrade()
+                .and_then(|ws| {
+                    ws.read(cx)
+                        .hosting
+                        .repos
+                        .get(&repo)
+                        .map(|h| h.people.clone())
+                })
+                .unwrap_or_default()
+        })
+    }
+
     pub(crate) fn notice_kinds(&self) -> NoticeKinds {
         let hosting = &self.settings.hosting;
         NoticeKinds {

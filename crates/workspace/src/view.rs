@@ -725,6 +725,7 @@ impl Workspace {
                 has_repo,
                 Box::new(Pull),
             ))
+            .child(self.render_pull_menu(has_repo, cx))
             .child(tool(
                 "push",
                 IconName::ArrowUpFromLine,
@@ -1082,6 +1083,16 @@ impl Workspace {
                 &[("ms", &ms.to_string())],
             ));
         }
+        if let Some(at) = self.last_fetch.get(&tab.repo.entity_id()) {
+            let elapsed = i64::try_from(at.elapsed().as_secs()).unwrap_or(i64::MAX);
+            text.push_str(" · ");
+            text.push_str(&if elapsed < 60 {
+                t("status.last_fetch_now")
+            } else {
+                let ago = freekraken_graph_view::format::relative_time(0, elapsed);
+                t_with("status.last_fetch", &[("ago", &ago)])
+            });
+        }
         text
     }
 }
@@ -1212,6 +1223,13 @@ fn tab_menu(
 pub(crate) fn notify_error(window: &mut Window, message: String, cx: &mut App) {
     if window.root::<gpui::base::Root>().flatten().is_some() {
         window.push_notification(Notification::error(message), cx);
+    }
+}
+
+/// Advertencia (no es un error, pero conviene mirarla).
+pub(crate) fn notify_warning(window: &mut Window, message: String, cx: &mut App) {
+    if window.root::<gpui::base::Root>().flatten().is_some() {
+        window.push_notification(Notification::warning(message), cx);
     }
 }
 

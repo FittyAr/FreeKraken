@@ -36,8 +36,9 @@ pub(crate) struct GitCredentials {
     to_save: Vec<(String, String)>,
     /// Preguntas respondidas desde el llavero en esta operación.
     from_keyring: Vec<String>,
-    /// Servidores cuyo certificado se acepta sin verificar en esta sesión.
-    pub(crate) trusted_servers: Vec<String>,
+    /// Servidores cuyo certificado concreto se acepta en esta sesión, con
+    /// su clave pública fijada (`sha256//…`).
+    pub(crate) trusted_servers: Vec<(String, String)>,
     /// Configuración de red que muestran las preferencias.
     pub(crate) connection: crate::connection::ConnectionInfo,
 }
@@ -151,7 +152,7 @@ pub(crate) fn pull_mode(strategy: PullStrategy) -> PullMode {
 }
 
 impl Workspace {
-    fn active_snapshot(&self, cx: &App) -> Option<std::sync::Arc<RepoSnapshot>> {
+    pub(crate) fn active_snapshot(&self, cx: &App) -> Option<std::sync::Arc<RepoSnapshot>> {
         self.active_tab()
             .and_then(|tab| tab.repo.read(cx).snapshot().cloned())
     }
@@ -188,14 +189,32 @@ impl Workspace {
     }
 
     pub(crate) fn on_stash(&mut self, _: &StashChanges, _: &mut Window, cx: &mut Context<Self>) {
+        self.stash_changes(cx);
+    }
+
+    /// Stash de todos los cambios. Si la caja de commit tiene un resumen
+    /// escrito, el stash se llama así (STASH-01).
+    pub fn stash_changes(&mut self, cx: &mut Context<Self>) {
+        let message = self
+            .active_tab()
+            .and_then(|tab| tab.commit.written_summary(cx));
         self.run_operation(
             Operation::StashPush {
-                message: None,
+                message,
                 include_untracked: true,
                 paths: Vec::new(),
             },
             cx,
         );
+    }
+
+    /// Stash solo de lo preparado: los archivos, bloques o líneas que se
+    /// stagearon (STASH-02). Usa el resumen de la caja como nombre.
+    pub fn stash_staged(&mut self, cx: &mut Context<Self>) {
+        let message = self
+            .active_tab()
+            .and_then(|tab| tab.commit.written_summary(cx));
+        self.run_operation(Operation::StashStaged { message }, cx);
     }
 
     pub(crate) fn on_pop_stash(&mut self, _: &PopStash, _: &mut Window, cx: &mut Context<Self>) {
@@ -385,6 +404,18 @@ impl Workspace {
         .detach();
     }
 
+    /// Hay operaciones en marcha y todas son de fondo: una pregunta de
+    /// credenciales ahora viene de una de ellas.
+    pub(crate) fn only_background_running(&self, cx: &App) -> bool {
+        let mut running = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.repo.read(cx).running().is_some())
+            .peekable();
+        running.peek().is_some()
+            && running.all(|tab| self.background_ops.contains(&tab.repo.entity_id()))
+    }
+
     /// Respuesta sin preguntar: lo recordado en la sesión, lo guardado en
     /// el llavero o el token de la cuenta del proveedor de ese servidor.
     fn automatic_answer(&mut self, prompt: &str) -> Option<String> {
@@ -426,7 +457,11 @@ impl Workspace {
             request.answer(Some(answer));
             return;
         }
-        if window.root::<gpui::base::Root>().flatten().is_none() {
+        // Las operaciones de fondo (fetch automático) nunca preguntan: sin
+        // respuesta guardada, fallan en silencio y quedan en el log.
+        if window.root::<gpui::base::Root>().flatten().is_none() || self.only_background_running(cx)
+        {
+            tracing::debug!("pregunta de credenciales sin diálogo (operación de fondo)");
             request.answer(None);
             return;
         }

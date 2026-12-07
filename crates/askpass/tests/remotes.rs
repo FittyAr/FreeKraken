@@ -269,6 +269,73 @@ fn https_with_a_self_signed_certificate() {
     daily_flow(&url, &work.path().join("ca"), &base);
 }
 
+/// Aceptar el certificado concreto: se lee del servidor, se fija su clave
+/// pública y git deja de verificar la cadena solo mientras la clave sea esa.
+#[test]
+fn https_with_a_pinned_certificate() {
+    let Some(server) = GitHttpServer::start_tls("ana", "s3creto") else {
+        eprintln!("sin git http-backend: test saltado");
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (askpass, _) = start_askpass(|prompt, _| {
+        Some(match SavedKind::of(prompt)? {
+            SavedKind::Username { .. } => "ana".to_owned(),
+            _ => "s3creto".to_owned(),
+        })
+    });
+    let base = cli(work.path(), home.path(), &askpass);
+    let url = server.url();
+    let host = url.trim_end_matches("repo.git");
+
+    let cert = freekraken_askpass::fetch_certificate(host).unwrap();
+    assert_eq!(cert.server, host);
+    assert!(cert.pin.starts_with("sha256//"), "{}", cert.pin);
+    assert_eq!(cert.fingerprint.len(), 95);
+    // Es el certificado de prueba del servidor.
+    let der = {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject as _;
+        CertificateDer::pem_slice_iter(TEST_CERT_PEM.as_bytes())
+            .next()
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(freekraken_askpass::fingerprint(&der), cert.fingerprint);
+
+    // En la sesión, con la clave fijada.
+    let session = freekraken_git_cli::pinned_session_config(host, &cert.pin)
+        .into_iter()
+        .fold(base.clone(), |git, (k, v)| git.with_config(k, v));
+    clone_into(&url, &work.path().join("temporal"), &session).unwrap();
+
+    // Otra clave (un certificado distinto): git corta y se reconoce.
+    let wrong = freekraken_git_cli::pinned_session_config(
+        host,
+        "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .into_iter()
+    .fold(base.clone(), |git, (k, v)| git.with_config(k, v));
+    let err = clone_into(&url, &work.path().join("otra"), &wrong)
+        .unwrap_err()
+        .to_string();
+    assert!(freekraken_git_cli::pinned_key_mismatch(&err), "{err}");
+    assert_eq!(certificate_failure(&err).as_deref(), Some(host));
+
+    // Para siempre, en la configuración global; volver a verificar lo quita.
+    base.pin_server_certificate(host, &cert.pin).unwrap();
+    assert_eq!(
+        base.pinned_certificate(host).as_deref(),
+        Some(cert.pin.as_str())
+    );
+    assert_eq!(base.unverified_servers(), [host]);
+    daily_flow(&url, &work.path().join("fijado"), &base);
+    base.set_server_verification(host, true).unwrap();
+    assert_eq!(base.pinned_certificate(host), None);
+    assert!(base.unverified_servers().is_empty());
+}
+
 #[test]
 fn ssh_with_passphrase_and_unknown_host() {
     let Some(ssh) = SshServer::start(Some("s3creta-ssh")) else {
@@ -340,8 +407,13 @@ fn ssh_with_a_wrong_passphrase_fails() {
 /// - `FREEKRAKEN_E2E_SSH_URL`: el mismo repo por SSH, con la clave del
 ///   usuario (su `~/.ssh` y su ssh-agent).
 ///
-/// Sube una rama `freekraken-e2e-…` con un commit parcial, la comprueba
-/// desde otro clon y la borra al final.
+/// Recorre el flujo de aceptación: clona, crea una rama `freekraken-e2e-…`,
+/// edita, hace un commit parcial, lo sube, lo comprueba desde otro clon y
+/// deshace el commit con el diario de refs (los cambios quedan preparados).
+/// La rama remota se borra al final, también si algo falla.
+///
+/// En CI lo ejecuta el job opcional `e2e` (`.github/workflows/e2e.yml`)
+/// cuando existen los secretos de cada proveedor.
 #[test]
 #[ignore = "necesita un repo de prueba y credenciales reales"]
 fn real_provider_from_environment() {
@@ -386,6 +458,12 @@ fn real_provider_from_environment() {
         clone_into(&url, &first, &base).unwrap();
         let git = base.at(first.clone());
         git.create_branch(&branch, "HEAD", true).unwrap();
+        // Borra la rama remota al salir, aunque una aserción falle.
+        let _cleanup = RemoteBranchGuard {
+            git: git.clone(),
+            branch: branch.clone(),
+        };
+        let before = git.ref_state().unwrap();
         std::fs::write(first.join("freekraken-e2e.txt"), &branch).unwrap();
         std::fs::write(first.join("borrador.txt"), "sin commitear\n").unwrap();
         git.stage(&[PathBuf::from("freekraken-e2e.txt")]).unwrap();
@@ -395,6 +473,7 @@ fn real_provider_from_environment() {
         })
         .unwrap();
         push(&git, &branch).unwrap();
+        let after = git.ref_state().unwrap();
 
         let second = work.path().join("segundo");
         clone_into(&url, &second, &base).unwrap();
@@ -405,7 +484,33 @@ fn real_provider_from_environment() {
             branch
         );
         assert!(!second.join("borrador.txt").exists());
-        git.delete_remote_branch("origin", &branch, &AtomicBool::new(false), &mut no_progress)
-            .unwrap();
+
+        // Deshacer el commit: la rama vuelve atrás y el archivo sigue
+        // preparado, sin perder el borrador.
+        git.restore_refs(&after, &before).unwrap();
+        assert_eq!(git.ref_state().unwrap().head, before.head);
+        let staged = git.run(&["diff", "--cached", "--name-only"], None).unwrap();
+        assert_eq!(staged.stdout.trim(), "freekraken-e2e.txt");
+        assert!(first.join("borrador.txt").exists());
+    }
+}
+
+/// Borra la rama de prueba del remoto al soltarse.
+struct RemoteBranchGuard {
+    git: GitCli,
+    branch: String,
+}
+
+impl Drop for RemoteBranchGuard {
+    fn drop(&mut self) {
+        let result = self.git.delete_remote_branch(
+            "origin",
+            &self.branch,
+            &AtomicBool::new(false),
+            &mut no_progress,
+        );
+        if let Err(err) = result {
+            eprintln!("no se pudo borrar la rama {}: {err}", self.branch);
+        }
     }
 }

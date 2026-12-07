@@ -1,0 +1,94 @@
+# Aceptación de la Fase 2 contra proveedores reales (GitHub y GitLab).
+#
+# Es opcional: cada proveedor se prueba solo si existen sus secretos. Sin
+# ellos el job termina en verde sin hacer nada. Secretos por proveedor
+# (PROVEEDOR = GITHUB o GITLAB):
+#
+#   E2E_<PROVEEDOR>_HTTPS_URL  repo de prueba por HTTPS (https://…/repo.git)
+#   E2E_<PROVEEDOR>_USER       usuario (en GitLab vale «oauth2»)
+#   E2E_<PROVEEDOR>_TOKEN      token con permiso de escritura
+#                              (GitHub: «repo» o fine-grained con Contents;
+#                              GitLab: «write_repository»)
+#   E2E_<PROVEEDOR>_SSH_URL    el mismo repo por SSH (git@…:dueño/repo.git)
+#   E2E_<PROVEEDOR>_SSH_KEY    clave privada sin passphrase registrada como
+#                              clave de despliegue con escritura
+#
+# El test sube una rama `freekraken-e2e-…` y la borra al terminar.
+
+name: E2E proveedores
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Los lunes a las 06:00 UTC.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  e2e:
+    name: E2E (${{ matrix.provider }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: GITHUB
+            ssh_host: github.com
+          - provider: GITLAB
+            ssh_host: gitlab.com
+    runs-on: ubuntu-24.04
+    env:
+      FREEKRAKEN_E2E_HTTPS_URL: ${{ secrets[format('E2E_{0}_HTTPS_URL', matrix.provider)] }}
+      FREEKRAKEN_E2E_USER: ${{ secrets[format('E2E_{0}_USER', matrix.provider)] }}
+      FREEKRAKEN_E2E_TOKEN: ${{ secrets[format('E2E_{0}_TOKEN', matrix.provider)] }}
+      FREEKRAKEN_E2E_SSH_URL: ${{ secrets[format('E2E_{0}_SSH_URL', matrix.provider)] }}
+      SSH_KEY: ${{ secrets[format('E2E_{0}_SSH_KEY', matrix.provider)] }}
+    steps:
+      - name: ¿Hay secretos?
+        id: secrets
+        shell: bash
+        run: |
+          if [ -n "$FREEKRAKEN_E2E_HTTPS_URL$FREEKRAKEN_E2E_SSH_URL" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Sin secretos para ${{ matrix.provider }}: nada que probar."
+          fi
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/checkout@v4
+      - if: steps.secrets.outputs.present == 'true'
+        uses: ./.github/actions/linux-deps
+      - if: steps.secrets.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - if: steps.secrets.outputs.present == 'true'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.secrets.outputs.present == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Clave SSH
+        if: steps.secrets.outputs.present == 'true' && env.FREEKRAKEN_E2E_SSH_URL != ''
+        shell: bash
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          ssh-keyscan -t ed25519,rsa "${{ matrix.ssh_host }}" >> ~/.ssh/known_hosts
+          eval "$(ssh-agent -s)"
+          ssh-add - <<< "$SSH_KEY"
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+          echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+      - name: Flujo completo contra ${{ matrix.provider }}
+        if: steps.secrets.outputs.present == 'true'
+        run: >-
+          cargo nextest run -p freekraken-askpass --locked
+          --run-ignored all real_provider_from_environment

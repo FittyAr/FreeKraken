@@ -6,6 +6,7 @@ use std::rc::Rc;
 use freekraken_git::{Oid, RefKind, RefLabel};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{LocalChanges, NodeId, Operation, RefKey};
+use freekraken_settings::LocalChangesPolicy;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{PopupMenu, PopupMenuItem};
 use gpui::component::{WindowExt as _, h_flex};
@@ -36,6 +37,11 @@ pub(crate) enum RefMenu {
     },
     Submodule(std::path::PathBuf),
     Gitflow(GitflowItem),
+    /// Un remoto (su carpeta en el panel izquierdo).
+    RemoteRepo {
+        name: String,
+        url: Option<String>,
+    },
 }
 
 /// Entrada de la sección «Gitflow» del panel izquierdo.
@@ -175,8 +181,13 @@ impl Workspace {
                 .is_some_and(|s| !s.working.is_clean())
         });
         let can_ask = window.root::<gpui::base::Root>().flatten().is_some();
-        if !dirty || !can_ask {
-            then(self, LocalChanges::Keep, cx);
+        let policy = match self.settings.git.local_changes {
+            LocalChangesPolicy::Ask if dirty && can_ask => None,
+            LocalChangesPolicy::Stash if dirty => Some(LocalChanges::Stash),
+            _ => Some(LocalChanges::Keep),
+        };
+        if let Some(changes) = policy {
+            then(self, changes, cx);
             return;
         }
         let this = cx.entity().downgrade();
@@ -544,6 +555,12 @@ impl Workspace {
                         action,
                     )));
                 }
+                entries.extend(crate::daily_menu::local_branch(
+                    name,
+                    *current,
+                    upstream.as_deref(),
+                    refs.as_deref(),
+                ));
                 entries.push(None);
                 entries.push(Some(pin(RefKey::Local(name.clone()))));
                 entries.push(Some((t("menu.copy_name"), copy(name.clone()))));
@@ -610,8 +627,12 @@ impl Workspace {
                         ),
                     )));
                 }
+                entries.extend(crate::daily_menu::tag(name, default_remote.as_deref()));
                 entries.push(None);
                 entries.push(Some((t("menu.copy_name"), copy(name.clone()))));
+            }
+            RefMenu::RemoteRepo { name, url } => {
+                entries.extend(crate::daily_menu::remote(name, url.as_deref()));
             }
             RefMenu::Stash(index) => {
                 let index = *index;
@@ -671,13 +692,16 @@ impl Workspace {
                 let sha = oid.to_string();
                 entries.push(Some((t("menu.new_branch_here"), new_branch(sha.clone()))));
                 entries.push(Some((t("menu.new_tag_here"), new_tag(sha.clone()))));
+                let commit = *oid;
                 entries.push(Some((
                     t("menu.checkout_detached"),
-                    op(Operation::Checkout {
-                        target: sha.clone(),
-                        detach: true,
-                        changes: LocalChanges::Keep,
-                    }),
+                    Rc::new(
+                        move |this: &mut Workspace,
+                              window: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                            this.checkout_detached(commit, window, cx);
+                        },
+                    ),
                 )));
                 let base = *oid;
                 entries.push(Some((

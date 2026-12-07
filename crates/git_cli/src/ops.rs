@@ -32,10 +32,16 @@ pub enum LocalChanges {
     /// Llevarlos a la otra rama si git puede (por defecto).
     #[default]
     Keep,
-    /// Guardarlos en un stash, cambiar y volver a aplicarlos.
+    /// Guardarlos en un stash asociado a la rama actual, que se vuelve a
+    /// aplicar al regresar a ella (STASH-04).
     Stash,
     /// Descartarlos.
     Discard,
+}
+
+/// Mensaje del stash automático de `branch` al cambiar de rama.
+pub fn auto_stash_message(branch: &str) -> String {
+    format!("FreeKraken: cambios de la rama {branch}")
 }
 
 /// Modo de `git pull`.
@@ -334,7 +340,10 @@ impl GitCli {
         }
     }
 
-    /// Cambia a la rama `name` (o a un commit si `detach`).
+    /// Cambia a la rama `name` (o a un commit si `detach`). Con
+    /// [`LocalChanges::Stash`] los cambios se quedan en un stash de la rama
+    /// actual. Al llegar a una rama con el árbol limpio, se vuelve a aplicar
+    /// su stash automático, si tiene.
     pub fn checkout(&self, target: &str, detach: bool, changes: LocalChanges) -> Result<CmdOutput> {
         let mut args = vec!["switch", "-q"];
         if detach {
@@ -344,17 +353,51 @@ impl GitCli {
             LocalChanges::Keep => {}
             LocalChanges::Discard => args.push("--discard-changes"),
             LocalChanges::Stash => {
-                let stashed = self.stash_push(Some("FreeKraken: cambio de rama"), true, &[])?;
-                args.extend(["--end-of-options", target]);
-                let output = self.run(&args, None)?;
-                if stashed {
-                    self.stash_pop(0)?;
-                }
-                return Ok(output);
+                self.stash_for_branch_change()?;
             }
         }
         args.extend(["--end-of-options", target]);
-        self.run(&args, None)
+        let output = self.run(&args, None)?;
+        if !detach {
+            self.restore_branch_stash(target)?;
+        }
+        Ok(output)
+    }
+
+    /// Guarda los cambios (también los nuevos) en el stash automático de la
+    /// rama actual. Devuelve si había algo que guardar.
+    pub fn stash_for_branch_change(&self) -> Result<bool> {
+        let message = match self.symbolic_head() {
+            Some(head) => auto_stash_message(head.strip_prefix("refs/heads/").unwrap_or(&head)),
+            None => "FreeKraken: cambios en HEAD separado".to_owned(),
+        };
+        self.stash_push(Some(&message), true, &[])
+    }
+
+    /// Posición del stash automático de `branch`, si tiene.
+    pub fn branch_stash(&self, branch: &str) -> Option<usize> {
+        let wanted = auto_stash_message(branch);
+        let out = self.run(&["stash", "list", "--format=%gs"], None).ok()?;
+        out.stdout.lines().position(|subject| {
+            // `On <rama>: <mensaje>` (o `WIP on …` sin mensaje).
+            subject
+                .split_once(": ")
+                .is_some_and(|(_, message)| message == wanted)
+        })
+    }
+
+    /// Si el árbol está limpio, aplica y quita el stash automático de
+    /// `branch`. Con conflictos, git deja el stash en la lista.
+    pub fn restore_branch_stash(&self, branch: &str) -> Result<bool> {
+        let Some(index) = self.branch_stash(branch) else {
+            return Ok(false);
+        };
+        let status = self.run(&["status", "--porcelain", "--untracked-files=all"], None)?;
+        if !status.stdout.trim().is_empty() {
+            return Ok(false);
+        }
+        self.stash_pop(index)?;
+        Ok(true)
     }
 
     pub fn rename_branch(&self, old: &str, new: &str) -> Result<CmdOutput> {

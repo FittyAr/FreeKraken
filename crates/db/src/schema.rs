@@ -101,6 +101,14 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    app_state (state_key) {
+        state_key -> Text,
+        payload -> Text,
+        updated_at_ms -> BigInt,
+    }
+}
+
 diesel::joinable!(repository_accounts -> repositories (repository_id));
 diesel::joinable!(repository_groups -> repositories (repository_id));
 diesel::joinable!(repository_accounts -> accounts (account_id));
@@ -118,4 +126,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     repository_accounts,
     launchpad_items,
     hosting_cache,
+    app_state,
 );

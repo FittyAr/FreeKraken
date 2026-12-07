@@ -122,8 +122,12 @@ impl GitCli {
     /// Crea una rama local que sigue a `remote_branch` (`origin/x`) y cambia a ella.
     pub fn checkout_remote(&self, remote_branch: &str, changes: LocalChanges) -> Result<()> {
         let mut args = vec!["switch", "-q", "--track"];
-        if changes == LocalChanges::Discard {
-            args.push("--discard-changes");
+        match changes {
+            LocalChanges::Keep => {}
+            LocalChanges::Discard => args.push("--discard-changes"),
+            LocalChanges::Stash => {
+                self.stash_for_branch_change()?;
+            }
         }
         args.extend(["--end-of-options", remote_branch]);
         self.run(&args, None).map(drop)
