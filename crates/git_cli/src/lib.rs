@@ -6,6 +6,7 @@
 //! terminal ni editor y con las rutas literales.
 
 mod advanced;
+mod compose;
 mod config;
 mod flow;
 mod journal;
@@ -17,6 +18,7 @@ pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
     SignatureStatus, clone, init, rebase_todo,
 };
+pub use compose::{CommitGroup, GroupsError, check_groups};
 pub use config::{ConfigScope, certificate_failure, server_of, verify_key};
 pub use flow::{FinishOptions, FlowKind, GitflowConfig};
 pub use journal::{HeadRef, RefState};

@@ -28,7 +28,7 @@ use crate::Workspace;
 use crate::ref_menu::{MenuAction, RefMenu};
 
 /// Etiquetas de los lados de un conflicto en el texto que se muestra.
-fn conflict_labels() -> [String; 3] {
+pub(crate) fn conflict_labels() -> [String; 3] {
     [t("conflict.ours"), t("conflict.base"), t("conflict.theirs")]
 }
 
@@ -545,6 +545,19 @@ impl Workspace {
                                 if let Some(path) = this.conflicted_files(cx).into_iter().next() {
                                     this.open_conflict(path, window, cx);
                                 }
+                            })),
+                    )
+                })
+                .when(conflicts > 0 && self.settings.ai.enabled, |this| {
+                    this.child(
+                        Button::new("sequence-ai-resolve")
+                            .small()
+                            .icon(Icon::new(IconName::Sparkles))
+                            .label(t("ai.resolve"))
+                            .tooltip(t("ai.resolve_tip"))
+                            .disabled(self.is_ai_busy())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ai_resolve_conflict(window, cx);
                             })),
                     )
                 })

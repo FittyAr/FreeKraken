@@ -639,7 +639,12 @@ impl Workspace {
             return;
         }
         let (expanded, header) = self.section_header("local", "left.local", branches.len(), cx);
-        rows.push(header);
+        let highlight = self.tutorial_highlights(crate::tutorial::TutorialTarget::Branches, cx);
+        rows.push(if highlight {
+            crate::tutorial::highlight(div().child(header), true, cx).into_any_element()
+        } else {
+            header
+        });
         if !expanded {
             return;
         }

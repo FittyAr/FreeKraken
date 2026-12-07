@@ -43,6 +43,9 @@ pub struct Services {
     pub notifier: Arc<dyn Notifier>,
     /// Clics en esos avisos, con la clave que se les dio.
     pub notice_clicks: Option<NoticeClicks>,
+    /// Perfiles entre los que se puede cambiar sin reiniciar (`None`: no se
+    /// puede, como en los tests).
+    pub profiles: Option<crate::profiles::Profiles>,
 }
 
 /// Aviso del sistema operativo.
@@ -156,6 +159,7 @@ impl Services {
             updates: UpdateSupport::Unavailable,
             notifier: Arc::new(MemoryNotifier::default()),
             notice_clicks: None,
+            profiles: None,
         })
     }
 }

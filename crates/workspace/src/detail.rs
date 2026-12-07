@@ -238,6 +238,24 @@ impl Workspace {
                                 "right.compare_title"
                             })),
                     )
+                    .when(self.settings.ai.enabled, |this| {
+                        this.child(
+                            Button::new("ai-explain-range")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(if self.is_ai_busy() {
+                                    IconName::LoaderCircle
+                                } else {
+                                    IconName::Sparkles
+                                }))
+                                .label(t("ai.explain"))
+                                .tooltip(t("ai.explain_range_tip"))
+                                .disabled(self.is_ai_busy())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.explain_compared_range(window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("close-compare")
                             .ghost()

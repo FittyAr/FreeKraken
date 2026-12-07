@@ -9,11 +9,13 @@ extern crate gpui_kit as gpui;
 mod about;
 pub mod actions;
 mod ai;
+mod ai_review;
 mod autocomplete;
 mod bulk;
 mod co_authors;
 mod connection;
 mod detail;
+mod extra_actions;
 mod flow;
 mod git_actions;
 mod home;
@@ -23,6 +25,7 @@ mod launchpad;
 mod onboarding;
 mod palette;
 mod preferences;
+mod profiles;
 mod pulls;
 mod rebase;
 mod ref_menu;
@@ -33,16 +36,21 @@ mod sidebar;
 mod tabs;
 mod tools;
 mod tree;
+mod tutorial;
 mod view;
 mod wip;
 
 pub use actions::{CONTEXT, init};
+#[doc(hidden)]
+pub use ai_review::{AiTestAction, CommitPlanReview, ResolutionReview};
 pub use bulk::{BulkAction, BulkSummary};
 pub use flow::Prediction;
 pub use palette::PaletteMode;
+pub use profiles::{ProfileHost, ProfileLoader, Profiles, WorkspaceEvent};
 pub use sequence::SequenceStep;
 pub use services::{
     AskpassRequests, MemoryNotifier, NoticeClicks, Notifier, Services, SystemNotice, UpdateRunner,
     UpdateSupport,
 };
+pub use tutorial::{TutorialProbe, TutorialStep, TutorialTarget};
 pub use view::Workspace;

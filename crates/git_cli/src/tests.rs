@@ -1000,3 +1000,89 @@ fn delete_modify_conflicts_are_their_own_kind() {
     assert_eq!(info.kind, ConflictKind::Deleted);
     assert!(info.ours.is_none() && info.theirs.is_some());
 }
+
+#[test]
+fn staged_changes_are_split_into_several_commits_without_touching_the_rest() {
+    use crate::{CommitGroup, check_groups};
+
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a1\n");
+    repo.write("b.txt", "b1\n");
+    repo.write("c.txt", "c1\n");
+    repo.git(&["add", "."]);
+    repo.commit_staged("Inicial");
+    let base = repo.head();
+
+    // a.txt: una parte preparada y otra no; b.txt cambiado; c.txt borrado;
+    // d.txt nuevo; e.txt sin preparar.
+    repo.write("a.txt", "a2\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "a3 sin preparar\n");
+    repo.write("b.txt", "b2\n");
+    repo.git(&["rm", "-q", "c.txt"]);
+    repo.write("d.txt", "d1\n");
+    repo.git(&["add", "b.txt", "d.txt"]);
+    repo.write("e.txt", "e1\n");
+
+    let git = cli(&repo);
+    let staged = git.staged_paths().unwrap();
+    assert_eq!(staged.len(), 4);
+    let groups = vec![
+        CommitGroup {
+            message: "Cambia a y borra c".into(),
+            paths: vec!["a.txt".into(), "c.txt".into()],
+        },
+        CommitGroup {
+            message: "Cambia b y añade d".into(),
+            paths: vec!["b.txt".into(), "d.txt".into()],
+        },
+    ];
+    assert_eq!(check_groups(&groups, &staged), Ok(()));
+    let created = git
+        .commit_staged_in_groups(&groups, &CommitOptions::default())
+        .unwrap();
+    assert_eq!(created.len(), 2);
+
+    let files = |range: &str| {
+        repo.git(&["diff", "--name-status", "--no-renames", range])
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files(&format!("{base}..HEAD~1")), ["M\ta.txt", "D\tc.txt"]);
+    assert_eq!(files("HEAD~1..HEAD"), ["M\tb.txt", "A\td.txt"]);
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%s"]),
+        "Cambia b y añade d"
+    );
+    assert_eq!(repo.git(&["show", "HEAD~1:a.txt"]), "a2");
+
+    // Nada queda preparado y lo no preparado sigue igual.
+    assert!(git.staged_paths().unwrap().is_empty());
+    let (staged, unstaged) = status_of(&repo);
+    assert!(staged.is_empty(), "{staged:?}");
+    assert_eq!(
+        unstaged,
+        [("a.txt".to_owned(), 'M'), ("e.txt".to_owned(), '?')]
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a3 sin preparar\n"
+    );
+
+    // Una propuesta que no cubre lo preparado no se aplica.
+    repo.write("b.txt", "b3\n");
+    repo.git(&["add", "b.txt"]);
+    let head = repo.head();
+    assert!(
+        git.commit_staged_in_groups(
+            &[CommitGroup {
+                message: "x".into(),
+                paths: vec!["otro.txt".into()],
+            }],
+            &CommitOptions::default()
+        )
+        .is_err()
+    );
+    assert_eq!(repo.head(), head);
+}

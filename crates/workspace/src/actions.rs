@@ -67,6 +67,11 @@ actions!(
         SetAiKey,
         OpenPreferences,
         ShowAbout,
+        SwitchProfile,
+        ExplainRange,
+        AiStashChanges,
+        ComposeCommits,
+        AiResolveConflict,
     ]
 );
 

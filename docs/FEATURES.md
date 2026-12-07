@@ -21,7 +21,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | REPO-11 | Clonar desde la lista de repos de una cuenta conectada (agrupados por propietario, archivados marcados) | 4 |
 | REPO-12 | Publicar un repo local en un proveedor (cuenta, organización, nombre, descripción, privado) | 4 |
 | REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, comportamiento de fork | 2 |
-| REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa | 5 |
+| REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa; un repo puede estar en varios a la vez | 5 |
 | REPO-15 | Mantenimiento del repo (`git maintenance run`, gc) | 5 |
 | REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa | 2 |
 | REPO-17 | Soporte de repos en WSL (Windows) | 5 |
@@ -282,7 +282,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | CMD-01 | **Paleta de comandos** (Ctrl+P / F1): fuzzy, contextual según el estado del repo, con comandos parametrizados («Checkout <rama>», «Blame <archivo>», «Cambiar a perfil <nombre>») | 1 (completa en 5) |
 | CMD-02 | Buscador de repos (Ctrl+Shift+O dentro de la paleta) y breadcrumb de repo y rama con búsqueda | 1 |
 | TERM-01 | Terminal integrada por repo o worktree, con pestañas, autocompletado de comandos git, fuente, cursor y shell configurables, «matar todas» | 5 |
-| EDIT-01 | Editor integrado: editar, guardar (Ctrl+S), «guardar y stagear», encoding (con detección), preview de Markdown, crear y borrar archivos | 5 |
+| EDIT-01 | Editor integrado: editar, guardar (Ctrl+S), «guardar y stagear», encoding (con detección, y reabrir o guardar con otra elegida a mano), preview de Markdown, crear y borrar archivos | 5 |
 | EXT-01 | Editores externos detectados por SO (VS Code, VSCodium, Cursor, Zed, Sublime, JetBrains, Neovim, Kate, GNOME Text Editor, Emacs, Notepad++, Xcode, …) + editor personalizado (ruta + args con `%TARGET_PATH%`); «Abrir con…» | 2 |
 | EXT-02 | Shells y terminales externas detectadas por SO (GNOME Console, Konsole, Kitty, Alacritty, WezTerm, Ghostty, Windows Terminal, PowerShell, Git Bash, WSL, iTerm/Terminal, Warp, …) + personalizada | 2 |
 | EXT-03 | Herramientas de diff y merge externas (Beyond Compare, Meld, KDiff3, P4Merge, Kaleidoscope, FileMerge, Araxis, o la configurada en git) | 3 |
@@ -300,7 +300,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | AI-02 | Generar mensaje de commit desde los cambios stageados (respeta el patrón de mensaje del repo); aviso antes de sobrescribir; botón de detener | 5 |
 | AI-03 | Explicar un commit, un rango, los cambios de trabajo o los cambios de una rama | 5 |
 | AI-04 | Generar título y descripción de PR; mensaje de stash | 5 |
-| AI-05 | Componer commits: dividir los cambios en varios commits con mensajes, validados y aplicados de forma transaccional con rollback | 5 |
+| AI-05 | Componer commits: dividir lo stageado en varios commits con mensajes, que el usuario revisa y edita; se valida que cada archivo esté en un solo commit y se aplican sobre un índice temporal, sin tocar lo no stageado | 5 |
 | AI-06 | Ayuda con conflictos (ver CONF-08) | 5 |
 | AI-07 | Vista previa del contenido que se envía, con redacción de secretos; registro de uso local | 5 |
 
@@ -332,7 +332,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | ONB-01 | Bienvenida: conectar cuentas (opcional), configurar nombre y email de git, elegir tema y consentimiento de telemetría | 5 |
 | ONB-02 | Vista sin repos: clonar, crear, añadir, tutorial | 1 |
-| ONB-03 | Repo tutorial guiado: editor → rama → editar → commit → push → PR | 5 |
+| ONB-03 | Repo tutorial guiado: stagear → commit → merge → rama, con la parte de la interfaz resaltada y avance al detectar el paso hecho (push y PR, más adelante: el repo de práctica no tiene remoto) | 5 |
 | UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda | 5 |
 | UPD-02 | Diálogo «Acerca de» (paleta y versión de la barra de estado): versión, plataforma y git, enlaces de soporte, copiar la información para un reporte, buscar actualizaciones a mano, licencia propia y lista filtrable de librerías de terceros con su licencia | 5 |
 | ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar) | 2 |

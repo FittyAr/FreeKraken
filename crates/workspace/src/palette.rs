@@ -216,6 +216,19 @@ impl Workspace {
             "palette.publish" => snapshot.is_some_and(|s| s.refs.remotes.is_empty()),
             "palette.create_pull" | "palette.create_issue" | "palette.fork" => hosting,
             "palette.ai_commit" | "palette.ai_explain" => tab.is_some() && self.settings.ai.enabled,
+            "palette.ai_compose" => {
+                self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.staged.is_empty())
+            }
+            "palette.ai_stash" => {
+                self.settings.ai.enabled && snapshot.is_some_and(|s| !s.working.is_clean())
+            }
+            "palette.ai_explain_range" => {
+                self.settings.ai.enabled && repo.is_some_and(|r| r.comparison().pair().is_some())
+            }
+            "palette.ai_resolve" => {
+                self.settings.ai.enabled && !self.conflicted_files(cx).is_empty()
+            }
+            "palette.switch_profile" => self.services.profiles.is_some(),
             "palette.next_tab" | "palette.previous_tab" => self.tabs.len() > 1,
             "palette.refresh"
             | "palette.new_branch"
@@ -379,6 +392,31 @@ impl Workspace {
                     "palette.ai_explain",
                     IconName::Sparkles,
                     Box::new(crate::actions::ExplainCommit),
+                ),
+                action(
+                    "palette.ai_explain_range",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ExplainRange),
+                ),
+                action(
+                    "palette.ai_compose",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::ComposeCommits),
+                ),
+                action(
+                    "palette.ai_stash",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::AiStashChanges),
+                ),
+                action(
+                    "palette.ai_resolve",
+                    IconName::Sparkles,
+                    Box::new(crate::actions::AiResolveConflict),
+                ),
+                action(
+                    "palette.switch_profile",
+                    IconName::User,
+                    Box::new(crate::actions::SwitchProfile),
                 ),
                 action(
                     "palette.ai_key",

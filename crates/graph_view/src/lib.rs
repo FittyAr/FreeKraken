@@ -6,6 +6,7 @@
 
 extern crate gpui_kit as gpui;
 
+mod a11y;
 mod avatars;
 pub mod format;
 pub mod search;
@@ -787,6 +788,8 @@ struct RowContext {
     row_height: Pixels,
     dark: bool,
     now: i64,
+    /// Filas totales, para que el lector diga «n de m».
+    rows: usize,
 }
 
 impl Render for GraphView {
@@ -812,6 +815,10 @@ impl Render for GraphView {
             .id("commit-graph")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .role(gpui::Role::ListBox)
+            .aria_label(a11y::list_label(
+                snapshot.as_ref().map_or(0, |s| s.items.len()),
+            ))
             .on_action(cx.listener(Self::on_previous))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_first))
@@ -850,6 +857,7 @@ impl Render for GraphView {
             row_height: self.row_height,
             dark: cx.theme().is_dark(),
             now: jiff::Timestamp::now().as_second(),
+            rows: snapshot.items.len(),
         });
 
         let list = uniform_list(
@@ -955,6 +963,15 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
 
     h_flex()
         .id(("graph-row", ix))
+        .role(gpui::Role::ListBoxOption)
+        .aria_label(a11y::row_label(&data.item, &data.labels, ctx.now))
+        .aria_selected(data.selected)
+        .aria_position_in_set(ix + 1)
+        .aria_size_of_set(ctx.rows)
+        .when(
+            data.selected,
+            gpui::StatefulInteractiveElement::aria_active_descendant,
+        )
         .h(ctx.row_height)
         .w_full()
         .text_sm()

@@ -718,6 +718,11 @@ impl Workspace {
                         })),
                 )
             });
+        let unstaged_header = crate::tutorial::highlight(
+            unstaged_header,
+            self.tutorial_highlights(crate::tutorial::TutorialTarget::Changes, cx),
+            cx,
+        );
         let staged_header = h_flex()
             .gap_1()
             .child(section_title(
@@ -739,6 +744,8 @@ impl Workspace {
             });
 
         let commit = &tab.commit;
+        let commit_highlight =
+            self.tutorial_highlights(crate::tutorial::TutorialTarget::CommitBox, cx);
         let commit_box = v_flex()
             .key_context(COMMIT_CONTEXT)
             .on_action(cx.listener(|this, _: &CommitChanges, window, cx| this.commit(window, cx)))
@@ -751,6 +758,9 @@ impl Workspace {
             .pt_2()
             .border_t_1()
             .border_color(theme.border)
+            .when(commit_highlight, |this| {
+                crate::tutorial::highlight(this, true, cx).p_1()
+            })
             .child(
                 h_flex()
                     .gap_1()
@@ -774,6 +784,19 @@ impl Workspace {
                                     this.generate_commit_message(window, cx);
                                 })),
                         )
+                        .when(staged_count > 1, |this| {
+                            this.child(
+                                Button::new("wip-ai-compose")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Layers))
+                                    .hint(t("ai.compose_tip"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.ai_compose(window, cx);
+                                    })),
+                            )
+                        })
                     }),
             )
             .child(commit.summary_box.clone())

@@ -8,9 +8,9 @@ use std::sync::atomic::AtomicBool;
 
 use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
-    CmdOutput, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli, GitflowConfig,
-    LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseStep, RefState, ResetMode,
-    Sequence,
+    CmdOutput, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli,
+    GitflowConfig, LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseStep, RefState,
+    ResetMode, Sequence,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -37,6 +37,11 @@ pub enum Operation {
         untrack: Vec<PathBuf>,
     },
     Commit(CommitOptions),
+    /// Reparte lo preparado en varios commits (uno por grupo, en orden).
+    ComposeCommits {
+        groups: Vec<CommitGroup>,
+        options: CommitOptions,
+    },
     CreateBranch {
         name: String,
         start: String,
@@ -207,6 +212,7 @@ impl Operation {
             Operation::Ignore { pattern, .. } => one("ops.ignore", pattern),
             Operation::Commit(options) if options.amend => t("ops.amend"),
             Operation::Commit(_) => t("ops.commit"),
+            Operation::ComposeCommits { groups, .. } => count_label("ops.compose", groups.len()),
             Operation::CreateBranch { name, .. } => one("ops.create_branch", name),
             Operation::Checkout { target, .. } => one("ops.checkout", target),
             Operation::CheckoutRemote { remote_branch, .. } => one("ops.checkout", remote_branch),
@@ -288,6 +294,7 @@ impl Operation {
             Operation::Discard { .. } => "discard",
             Operation::Ignore { .. } => "ignore",
             Operation::Commit(_) => "commit",
+            Operation::ComposeCommits { .. } => "compose_commits",
             Operation::CreateBranch { .. } => "create_branch",
             Operation::Checkout { .. } | Operation::CheckoutRemote { .. } => "checkout",
             Operation::RenameBranch { .. } => "rename_branch",
@@ -337,6 +344,7 @@ impl Operation {
         matches!(
             self,
             Operation::Commit(_)
+                | Operation::ComposeCommits { .. }
                 | Operation::CreateBranch { .. }
                 | Operation::Checkout { .. }
                 | Operation::CheckoutRemote { .. }
@@ -395,6 +403,9 @@ impl Operation {
             Operation::Discard { tracked, untracked } => done(git.discard(tracked, untracked)),
             Operation::Ignore { pattern, untrack } => git.ignore(pattern, untrack),
             Operation::Commit(options) => git.commit(options).map(|(_, out)| out),
+            Operation::ComposeCommits { groups, options } => git
+                .commit_staged_in_groups(groups, options)
+                .map(|_| CmdOutput::default()),
             Operation::CreateBranch {
                 name,
                 start,

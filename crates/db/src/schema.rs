@@ -10,7 +10,13 @@ diesel::table! {
         missing -> Bool,
         created_at_ms -> BigInt,
         last_opened_at_ms -> Nullable<BigInt>,
-        group_name -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    repository_groups (repository_id, group_name) {
+        repository_id -> Integer,
+        group_name -> Text,
     }
 }
 
@@ -96,12 +102,14 @@ diesel::table! {
 }
 
 diesel::joinable!(repository_accounts -> repositories (repository_id));
+diesel::joinable!(repository_groups -> repositories (repository_id));
 diesel::joinable!(repository_accounts -> accounts (account_id));
 diesel::joinable!(session_tabs -> repositories (repository_id));
 diesel::joinable!(activity_log -> repositories (repository_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     repositories,
+    repository_groups,
     session_tabs,
     activity_log,
     audit_log,
