@@ -740,6 +740,8 @@ issues:
   edit_title: "Edit issue"
   create_title: "New issue"
   new: "New issue"
+  assigned: "Assigned to %{names}"
+  unsupported: "%{provider} has no issues for this repository: the issue tracker is turned off or the service does not offer one."
 
 pulls:
   body: "Description"
@@ -795,6 +797,12 @@ pulls:
   review_commented: "Reviewed with comments"
   ci_unknown: "Check status unknown"
   branch_badge: "PR #%{number} for this branch: %{title}"
+  assignees: "Assignees, comma separated"
+  edit: "Edit title and description"
+  edit_title: "Edit pull request"
+  close_pull: "Close without merging"
+  reopen: "Reopen"
+  updated: "Pull request #%{number} updated"
 
 launchpad:
   title: "Launchpad"

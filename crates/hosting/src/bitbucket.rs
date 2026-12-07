@@ -400,13 +400,14 @@ impl Host for Bitbucket {
         } else {
             vec![("q", query)]
         };
-        // Sin gestor de issues activado, el repo no tiene issues.
+        // Sin gestor de issues activado, Bitbucket responde 404: el repo no
+        // admite issues y la interfaz lo explica.
         match self
             .http
             .get_all(&Self::repo_path(repo, "issues"), &params, Paging::BodyNext)
         {
             Ok(items) => Ok(items.iter().map(issue_of).collect()),
-            Err(HostError::NotFound) => Ok(Vec::new()),
+            Err(HostError::NotFound) => Err(HostError::Unsupported),
             Err(err) => Err(err),
         }
     }

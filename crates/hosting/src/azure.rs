@@ -513,7 +513,12 @@ impl Host for Azure {
     fn issues(&self, repo: &RepoRef, state: ListState) -> Result<Vec<Issue>> {
         let project = Self::project(repo);
         let condition = format!("[System.TeamProject] = @project{}", state_clause(state));
-        let ids = self.wiql(Some(project), &condition)?;
+        // Sin Boards en el proyecto no hay API de work items (404): el repo
+        // no admite issues y la interfaz lo explica.
+        let ids = match self.wiql(Some(project), &condition) {
+            Err(HostError::NotFound) => return Err(HostError::Unsupported),
+            other => other?,
+        };
         Ok(self
             .work_items(&ids)?
             .iter()

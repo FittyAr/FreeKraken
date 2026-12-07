@@ -75,6 +75,9 @@ pub(crate) struct RepoHosting {
     /// La cuenta no tiene token o el proveedor lo rechazó: hay que volver a
     /// conectarla.
     pub auth_failed: bool,
+    /// El proveedor no tiene issues para este repo (gestor desactivado o
+    /// sin API): la sección lo explica en vez de quedar vacía.
+    pub issues_unsupported: bool,
 }
 
 /// Cuentas que sirven para un repo (con su id) y la que usa.
@@ -353,6 +356,7 @@ impl Workspace {
             fetched_ms: None,
             offline: None,
             auth_failed: false,
+            issues_unsupported: false,
         });
         let changed = entry.repo != repo_ref || entry.account != account;
         entry.repo = repo_ref.clone();
@@ -395,10 +399,9 @@ impl Workspace {
         let task = cx.background_spawn(async move {
             let host = host?;
             let prs = host.pull_requests(&repo_ref, ListState::Open);
-            let issues = match host.issues(&repo_ref, ListState::Open) {
-                Err(HostError::Unsupported) => Ok(Vec::new()),
-                other => other,
-            };
+            let issues = host.issues(&repo_ref, ListState::Open);
+            let unsupported = matches!(issues, Err(HostError::Unsupported));
+            let issues = if unsupported { Ok(Vec::new()) } else { issues };
             let people = host.collaborators(&repo_ref);
             if let (Ok(prs), Ok(issues)) = (&prs, &issues) {
                 remember(&db, &keys[0], prs);
@@ -407,7 +410,7 @@ impl Workspace {
             if let Ok(people) = &people {
                 remember(&db, &keys[2], people);
             }
-            Ok::<HostLists, HostError>((prs, issues, people))
+            Ok::<_, HostError>(((prs, issues, people), unsupported))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -416,6 +419,10 @@ impl Workspace {
                     return;
                 };
                 entry.refreshing = false;
+                let result = result.map(|(lists, unsupported)| {
+                    entry.issues_unsupported = unsupported;
+                    lists
+                });
                 entry.apply(result);
                 this.refresh_pull_statuses(cx);
                 cx.notify();
@@ -444,6 +451,7 @@ impl Workspace {
     // ── Panel izquierdo ────────────────────────────────────────────────────
 
     /// Secciones de pull requests e issues.
+    #[allow(clippy::too_many_lines, reason = "vista declarativa")]
     pub(crate) fn hosting_sections(
         &self,
         filter: &str,
@@ -529,7 +537,19 @@ impl Workspace {
         }
         let (expanded, header) = self.section_header("issues", "left.issues", issues.len(), cx);
         rows.push(header);
-        if expanded {
+        if expanded && hosting.issues_unsupported {
+            rows.push(
+                hint_row(
+                    "issues-unsupported",
+                    t_with(
+                        "issues.unsupported",
+                        &[("provider", hosting.repo.kind.name())],
+                    ),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        } else if expanded {
             match &hosting.issues {
                 Remote::Failed(err) => {
                     rows.push(hint_row("issues-error", err.clone(), cx).into_any_element());

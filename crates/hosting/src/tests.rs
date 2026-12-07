@@ -319,7 +319,11 @@ fn gitea_bitbucket_and_azure() {
     let target = repo(ProviderKind::Bitbucket, "eq", "app");
     let prs = bb.pull_requests(&target, ListState::Open).unwrap();
     assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(bb.issues(&target, ListState::Open).unwrap(), []);
+    // Sin gestor de issues, el repo no las admite.
+    assert_eq!(
+        bb.issues(&target, ListState::Open),
+        Err(HostError::Unsupported)
+    );
     let auth = server
         .requests()
         .iter()
@@ -345,10 +349,10 @@ fn gitea_bitbucket_and_azure() {
         prs[0].web_url,
         "https://dev.azure.com/miorg/Proyecto/_git/app/pullrequest/8"
     );
-    // Sin la API de work items (404), no hay issues que mostrar.
+    // Sin la API de work items (404), el repo no admite issues.
     assert_eq!(
         az.issues(&target, ListState::Open),
-        Err(HostError::NotFound)
+        Err(HostError::Unsupported)
     );
 }
 

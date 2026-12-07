@@ -740,6 +740,8 @@ issues:
   edit_title: "Editar el issue"
   create_title: "Nuevo issue"
   new: "Nuevo issue"
+  assigned: "Asignada a %{names}"
+  unsupported: "%{provider} no ofrece issues para este repositorio: el gestor de issues está desactivado o el servicio no lo admite."
 
 pulls:
   body: "Descripción"
@@ -795,6 +797,12 @@ pulls:
   review_commented: "Revisado con comentarios"
   ci_unknown: "Estado de los checks desconocido"
   branch_badge: "PR #%{number} de esta rama: %{title}"
+  assignees: "Asignados, separados por comas"
+  edit: "Editar título y descripción"
+  edit_title: "Editar el pull request"
+  close_pull: "Cerrar sin fusionar"
+  reopen: "Reabrir"
+  updated: "Pull request #%{number} actualizado"
 
 launchpad:
   title: "Launchpad"
