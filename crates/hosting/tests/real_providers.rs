@@ -17,7 +17,7 @@
 
 use freekraken_hosting::{
     Account, Host, HostError, IssueUpdate, ListState, NewIssue, NewPullRequest, ProviderKind,
-    RepoRef, Thread, connect,
+    PullUpdate, RepoRef, Thread, connect,
 };
 
 /// Configuración de un proveedor leída del entorno.
@@ -163,10 +163,21 @@ fn write_flow(config: &Config) {
             .any(|c| c.body == "Comentario de prueba"),
         "el comentario no aparece en el PR"
     );
-    eprintln!(
-        "PR de prueba #{} abierto: ciérralo a mano ({})",
-        pr.number, pr.web_url
-    );
+    let close = PullUpdate {
+        open: Some(false),
+        ..PullUpdate::default()
+    };
+    if optional(
+        "cerrar PR",
+        host.update_pull_request(repo, pr.number, &close),
+    )
+    .is_none()
+    {
+        eprintln!(
+            "PR de prueba #{} abierto: ciérralo a mano ({})",
+            pr.number, pr.web_url
+        );
+    }
 }
 
 fn run(kind: ProviderKind, prefix: &str) {
