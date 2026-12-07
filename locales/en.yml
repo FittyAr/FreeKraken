@@ -684,6 +684,19 @@ hosting:
   connect: "Connect a %{provider} account to see PRs and issues"
   copy_url: "Copy URL"
   open_web: "Open in browser"
+  cached: "Saved data (%{age}). Click to refresh."
+  offline: "Offline, saved data (%{age}): %{error}. Click to retry."
+
+notices:
+  open: "Open"
+  title: "Pull request #%{number}"
+  go_to_pull: "View pull request"
+  rerun: "Re-run checks"
+  checks_failed: "Checks failed on pull request #%{number}"
+  approved: "%{author} approved pull request #%{number}"
+  changes_requested: "%{author} requested changes on pull request #%{number}"
+  reviewed: "%{author} reviewed pull request #%{number}"
+  commented: "%{author} commented on pull request #%{number}"
 
 issues:
   create_branch: "Create branch for issue"
@@ -741,6 +754,9 @@ pulls:
   verdict_commented: "commented"
   merge_changes_requested_one: "Warning: %{reviewers} requested changes and has not approved since."
   merge_changes_requested_other: "Warning: %{reviewers} requested changes and have not approved since."
+  preview: "View the PR's changes"
+  preview_failed: "Couldn't compute the PR's changes"
+  preview_no_target: "The PR's target branch wasn't found: fetch the remote and try again"
 
 launchpad:
   title: "Launchpad"
@@ -750,14 +766,19 @@ launchpad:
   show_snoozed: "Show snoozed"
   refresh: "Refresh"
   close: "Close Launchpad"
-  empty: "Nothing pending in the open repositories."
+  empty: "Nothing pending in the open repositories or the account."
   no_accounts: "Connect an account to see your PRs and issues here."
   pin: "Pin to top"
   unpin: "Unpin"
   snooze: "Snooze for a day"
   unsnooze: "Unsnooze"
-  scope_one: "Open PRs and issues from %{count} open repository with an account"
-  scope_other: "Open PRs and issues from %{count} open repositories with an account"
+  scope_one: "PRs and issues from %{count} open repository with an account, plus yours from the account"
+  scope_other: "PRs and issues from %{count} open repositories with an account, plus yours from the account"
+  wips: "WIPs"
+  no_wips: "No open repository has uncommitted changes."
+  wip_counts: "%{staged} staged · %{unstaged} unstaged"
+  detached: "Detached HEAD"
+  not_open: "From a repository that isn't open: opens in the browser"
 
 publish:
   title: "Publish repository"
@@ -970,6 +991,11 @@ prefs:
     github_client_hint: "Only if you use your own OAuth app. Empty: FreeKraken's."
     gitlab_client: "GitLab OAuth client ID"
     gitlab_client_hint: "Only if you use your own OAuth app. Empty: FreeKraken's."
+    notify: "System notifications"
+    notify_hint: "About your open pull requests, when the account data is refreshed."
+    notify_checks: "Failing checks"
+    notify_reviews: "New reviews"
+    notify_comments: "New comments"
   tools:
     title: "Tools"
     external: "External apps"

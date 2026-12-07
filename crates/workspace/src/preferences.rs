@@ -525,6 +525,32 @@ impl Workspace {
                             |s, v| s.hosting.gitlab_client_id = v,
                         ),
                     )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.hosting.notify"))
+                    .description(t("prefs.hosting.notify_hint"))
+                    .item(item(
+                        "prefs.hosting.notify_checks",
+                        f.switch(
+                            |s| s.hosting.notify_checks,
+                            |s, v| s.hosting.notify_checks = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.hosting.notify_reviews",
+                        f.switch(
+                            |s| s.hosting.notify_reviews,
+                            |s, v| s.hosting.notify_reviews = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.hosting.notify_comments",
+                        f.switch(
+                            |s| s.hosting.notify_comments,
+                            |s, v| s.hosting.notify_comments = v,
+                        ),
+                    )),
             );
 
         let tools = SettingPage::new(t("prefs.tools.title"))

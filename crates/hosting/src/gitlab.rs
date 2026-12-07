@@ -8,10 +8,12 @@ use crate::{
     MergeMethod, NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct GitLab {
     http: Http,
+    host: String,
+    username: String,
 }
 
 fn state_param(state: ListState) -> &'static str {
@@ -66,6 +68,7 @@ fn mr_of(v: &Value) -> PullRequest {
             .iter()
             .map(|r| r.string("/username"))
             .collect(),
+        author_avatar: v.opt_string("/author/avatar_url"),
     }
 }
 
@@ -83,7 +86,29 @@ fn issue_of(v: &Value) -> Issue {
         labels: labels(v),
         web_url: v.string("/web_url"),
         updated: timestamp(v.str_at("/updated_at")),
+        author_avatar: v.opt_string("/author/avatar_url"),
     }
+}
+
+fn user_of(v: &Value) -> User {
+    User {
+        login: v.string("/username"),
+        name: v.opt_string("/name"),
+        avatar_url: v.opt_string("/avatar_url"),
+    }
+}
+
+/// Repo de una MR o issue por su referencia completa (`grupo/app!12`).
+fn repo_of_reference(host: &str, v: &Value) -> Option<RepoRef> {
+    let full = v.str_at("/references/full")?;
+    let path = full.rsplit_once(['!', '#']).map_or(full, |(path, _)| path);
+    let (owner, name) = path.rsplit_once('/')?;
+    Some(RepoRef {
+        kind: ProviderKind::GitLab,
+        host: host.to_owned(),
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+    })
 }
 
 impl GitLab {
@@ -100,6 +125,8 @@ impl GitLab {
         };
         Self {
             http: Http::new(base, auth),
+            host: account.host.clone(),
+            username: account.username.clone(),
         }
     }
 
@@ -129,12 +156,55 @@ impl Host for GitLab {
     }
 
     fn current_user(&self) -> Result<User> {
-        let v = self.http.get("user", &[])?;
-        Ok(User {
-            login: v.string("/username"),
-            name: v.opt_string("/name"),
-            avatar_url: v.opt_string("/avatar_url"),
-        })
+        Ok(user_of(&self.http.get("user", &[])?))
+    }
+
+    fn collaborators(&self, repo: &RepoRef) -> Result<Vec<User>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::project(repo, "users"),
+                &[("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .map(user_of)
+            .collect())
+    }
+
+    fn my_items(&self) -> Result<AccountItems> {
+        let mut items = AccountItems::default();
+        let mine: [&[(&str, &str)]; 2] = [
+            &[("scope", "created_by_me")],
+            &[
+                ("scope", "all"),
+                ("reviewer_username", self.username.as_str()),
+            ],
+        ];
+        for query in mine {
+            let mut params = vec![("state", "opened"), ("per_page", "50")];
+            params.extend_from_slice(query);
+            for v in self.http.get("merge_requests", &params)?.list("") {
+                if let Some(repo) = repo_of_reference(&self.host, v) {
+                    items.pulls.push((repo, mr_of(v)));
+                }
+            }
+        }
+        let issues = self.http.get(
+            "issues",
+            &[
+                ("state", "opened"),
+                ("scope", "assigned_to_me"),
+                ("per_page", "50"),
+            ],
+        )?;
+        for v in issues.list("") {
+            if let Some(repo) = repo_of_reference(&self.host, v) {
+                items.issues.push((repo, issue_of(v)));
+            }
+        }
+        items.dedup();
+        Ok(items)
     }
 
     fn repos(&self) -> Result<Vec<RemoteRepo>> {
@@ -178,6 +248,7 @@ impl Host for GitLab {
                 author: n.string("/author/username"),
                 body: n.string("/body"),
                 created: timestamp(n.str_at("/created_at")),
+                author_avatar: n.opt_string("/author/avatar_url"),
             })
             .collect();
         let checks = self
@@ -290,6 +361,7 @@ impl Host for GitLab {
                 author: n.string("/author/username"),
                 body: n.string("/body"),
                 created: timestamp(n.str_at("/created_at")),
+                author_avatar: n.opt_string("/author/avatar_url"),
             })
             .collect())
     }
@@ -329,6 +401,7 @@ impl Host for GitLab {
                 verdict: ReviewVerdict::Approve,
                 body: String::new(),
                 submitted: 0,
+                author_avatar: a.opt_string("/user/avatar_url"),
             })
             .collect())
     }

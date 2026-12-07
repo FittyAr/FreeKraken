@@ -9,6 +9,7 @@ extern crate gpui_kit as gpui;
 mod about;
 pub mod actions;
 mod ai;
+mod autocomplete;
 mod bulk;
 mod co_authors;
 mod connection;
@@ -17,6 +18,7 @@ mod flow;
 mod git_actions;
 mod home;
 mod hosting;
+mod inbox;
 mod launchpad;
 mod onboarding;
 mod palette;
@@ -39,5 +41,8 @@ pub use bulk::{BulkAction, BulkSummary};
 pub use flow::Prediction;
 pub use palette::PaletteMode;
 pub use sequence::SequenceStep;
-pub use services::{AskpassRequests, Services, UpdateRunner, UpdateSupport};
+pub use services::{
+    AskpassRequests, MemoryNotifier, NoticeClicks, Notifier, Services, SystemNotice, UpdateRunner,
+    UpdateSupport,
+};
 pub use view::Workspace;

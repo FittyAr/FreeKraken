@@ -38,6 +38,9 @@ sign_off = false
 
 [hosting]
 refresh_minutes = 5
+notify_checks = false
+notify_reviews = false
+notify_comments = false
 
 [tools]
 

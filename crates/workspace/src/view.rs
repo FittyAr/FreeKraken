@@ -200,6 +200,14 @@ impl Workspace {
         {
             this.listen_askpass(requests, window, cx);
         }
+        if let Some(clicks) = this
+            .services
+            .notice_clicks
+            .as_ref()
+            .and_then(crate::services::NoticeClicks::take)
+        {
+            Self::listen_notice_clicks(clicks, window, cx);
+        }
         this
     }
 

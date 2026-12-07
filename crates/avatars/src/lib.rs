@@ -1,4 +1,5 @@
-//! Avatares de los autores de commits.
+//! Avatares de los autores de commits y de las personas de los proveedores
+//! de hosting.
 //!
 //! La URL se deriva del correo: las direcciones `noreply` de GitHub usan el
 //! avatar de la cuenta y el resto, Gravatar (con el hash SHA-256 del correo;
@@ -7,6 +8,10 @@
 //!
 //! Las imágenes se guardan en disco con el hash del correo como nombre. Los
 //! correos sin avatar se recuerdan una semana para no volver a preguntar.
+//!
+//! Los avatares de PRs, issues y comentarios vienen con su URL en la
+//! respuesta del proveedor; se guardan con el hash de esa URL y siguen la
+//! misma preferencia de descarga.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -89,6 +94,16 @@ fn github_noreply_id(email: &str) -> Option<&str> {
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
 
+/// Nombre en la caché del avatar que da un proveedor de hosting por URL.
+pub fn url_key(url: &str) -> String {
+    let digest = Sha256::digest(url.trim().as_bytes());
+    digest.iter().fold(String::from("u-"), |mut out, b| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
 /// URL del avatar de `email` con el tamaño pedido.
 pub fn avatar_url(email: &str, size: u32) -> String {
     match github_noreply_id(email) {
@@ -158,13 +173,21 @@ impl AvatarCache {
 
     /// Busca en disco sin usar la red.
     pub fn cached(&self, email: &str) -> Lookup {
-        let key = email_hash(email);
-        if let Ok(bytes) = std::fs::read(self.image_path(&key))
+        self.lookup(&email_hash(email))
+    }
+
+    /// Busca en disco el avatar que un proveedor publica en `url`.
+    pub fn cached_url(&self, url: &str) -> Lookup {
+        self.lookup(&url_key(url))
+    }
+
+    fn lookup(&self, key: &str) -> Lookup {
+        if let Ok(bytes) = std::fs::read(self.image_path(key))
             && let Some(avatar) = Avatar::from_bytes(bytes)
         {
             return Lookup::Hit(avatar);
         }
-        let fresh = std::fs::metadata(self.missing_path(&key))
+        let fresh = std::fs::metadata(self.missing_path(key))
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
@@ -180,16 +203,28 @@ impl AvatarCache {
     pub fn get(&self, email: &str, network: bool) -> Result<Option<Avatar>, AvatarError> {
         match self.cached(email) {
             Lookup::Hit(avatar) => Ok(Some(avatar)),
-            Lookup::Unknown if network => self.download(email),
+            Lookup::Unknown if network => {
+                self.download(&email_hash(email), &avatar_url(email, AVATAR_SIZE))
+            }
+            Lookup::Missing | Lookup::Unknown => Ok(None),
+        }
+    }
+
+    /// Avatar de un proveedor de hosting por su URL: de la caché o, si
+    /// `network`, descargándolo. Solo se aceptan URLs `https`.
+    pub fn get_url(&self, url: &str, network: bool) -> Result<Option<Avatar>, AvatarError> {
+        match self.cached_url(url) {
+            Lookup::Hit(avatar) => Ok(Some(avatar)),
+            Lookup::Unknown if network && url.starts_with("https://") => {
+                self.download(&url_key(url), url)
+            }
             Lookup::Missing | Lookup::Unknown => Ok(None),
         }
     }
 
     /// Descarga el avatar y lo guarda (o anota que no existe).
-    fn download(&self, email: &str) -> Result<Option<Avatar>, AvatarError> {
-        let key = email_hash(email);
-        let url = avatar_url(email, AVATAR_SIZE);
-        let avatar = match self.agent.get(&url).call() {
+    fn download(&self, key: &str, url: &str) -> Result<Option<Avatar>, AvatarError> {
+        let avatar = match self.agent.get(url).call() {
             Ok(mut response) => {
                 let bytes = response
                     .body_mut()
@@ -198,13 +233,14 @@ impl AvatarCache {
                     .read_to_vec()?;
                 Avatar::from_bytes(bytes)
             }
-            Err(ureq::Error::StatusCode(404)) => None,
+            // Sin avatar, o uno que pide sesión (Azure DevOps).
+            Err(ureq::Error::StatusCode(401 | 403 | 404)) => None,
             Err(err) => return Err(err.into()),
         };
         std::fs::create_dir_all(&self.dir)?;
         match &avatar {
-            Some(avatar) => Self::write(&self.image_path(&key), &avatar.bytes)?,
-            None => Self::write(&self.missing_path(&key), b"")?,
+            Some(avatar) => Self::write(&self.image_path(key), &avatar.bytes)?,
+            None => Self::write(&self.missing_path(key), b"")?,
         }
         tracing::debug!(found = avatar.is_some(), "avatar descargado");
         Ok(avatar)
@@ -278,5 +314,23 @@ mod tests {
         AvatarCache::write(&cache.missing_path(&email_hash(other)), b"").unwrap();
         assert_eq!(cache.cached(other), Lookup::Missing);
         assert_eq!(cache.get(other, true).unwrap(), None);
+    }
+
+    #[test]
+    fn provider_avatars_are_cached_by_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = AvatarCache::new(dir.path());
+        let url = "https://avatars.example/u/1";
+        assert!(url_key(url).starts_with("u-"));
+        assert_ne!(url_key(url), url_key("https://avatars.example/u/2"));
+        assert_eq!(cache.cached_url(url), Lookup::Unknown);
+        // Sin red, o con una URL que no es https, no se descarga nada.
+        assert_eq!(cache.get_url(url, false).unwrap(), None);
+        assert_eq!(cache.get_url("http://inseguro/a", true).unwrap(), None);
+        AvatarCache::write(&cache.image_path(&url_key(url)), PNG).unwrap();
+        let avatar = cache.get_url(url, true).unwrap().unwrap();
+        assert_eq!(avatar.format, AvatarFormat::Png);
+        // No se mezcla con los avatares por correo.
+        assert_eq!(cache.cached(url), Lookup::Unknown);
     }
 }

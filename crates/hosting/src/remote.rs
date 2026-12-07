@@ -3,7 +3,7 @@
 use crate::ProviderKind;
 
 /// Un repo en un proveedor, sacado de la URL de un remoto.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RepoRef {
     pub kind: ProviderKind,
     /// Host sin puerto (`github.com`, `dev.azure.com`).

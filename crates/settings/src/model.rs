@@ -265,6 +265,19 @@ pub struct HostingSettings {
     /// Id de una aplicación OAuth de GitLab para el flujo de dispositivo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gitlab_client_id: Option<String>,
+    /// Aviso del sistema cuando fallan los checks de un PR propio.
+    pub notify_checks: bool,
+    /// Aviso del sistema cuando alguien revisa un PR propio.
+    pub notify_reviews: bool,
+    /// Aviso del sistema cuando alguien comenta en un PR propio.
+    pub notify_comments: bool,
+}
+
+impl HostingSettings {
+    /// Hay algún aviso del sistema activado.
+    pub fn notifies(&self) -> bool {
+        self.notify_checks || self.notify_reviews || self.notify_comments
+    }
 }
 
 impl Default for HostingSettings {
@@ -273,6 +286,9 @@ impl Default for HostingSettings {
             refresh_minutes: 5,
             github_client_id: None,
             gitlab_client_id: None,
+            notify_checks: false,
+            notify_reviews: false,
+            notify_comments: false,
         }
     }
 }

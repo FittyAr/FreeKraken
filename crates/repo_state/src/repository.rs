@@ -307,6 +307,17 @@ impl Repository {
         self.start_compare(base, Oid::ZERO, false, cx);
     }
 
+    /// Compara dos commits cualesquiera, estén o no en el grafo (la
+    /// previsualización de un PR: la base común con la rama destino contra
+    /// la punta del PR).
+    pub fn compare_range(&mut self, base: Oid, target: Oid, cx: &mut Context<Self>) {
+        if self.compare.pair() == Some((base, target)) {
+            return;
+        }
+        self.compare_partner = Some(base);
+        self.start_compare(base, target, false, cx);
+    }
+
     /// Calcula la comparación en segundo plano. Con `quiet` (refresco de una
     /// comparación con el árbol de trabajo) no pasa por «cargando».
     fn start_compare(&mut self, base: Oid, target: Oid, quiet: bool, cx: &mut Context<Self>) {

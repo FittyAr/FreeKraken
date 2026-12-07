@@ -12,6 +12,7 @@ dunce.workspace = true
 freekraken-ai.workspace = true
 anyhow.workspace = true
 freekraken-askpass.workspace = true
+freekraken-complete.workspace = true
 freekraken-db.workspace = true
 freekraken-fuzzy.workspace = true
 freekraken-diff-view.workspace = true

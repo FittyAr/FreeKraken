@@ -17,7 +17,7 @@ use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
-use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::input::{Input, InputState, TextareaState};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -43,6 +43,9 @@ pub const COMMIT_CONTEXT: &str = "CommitBox";
 pub(crate) struct CommitBox {
     pub summary: Entity<InputState>,
     pub body: Entity<TextareaState>,
+    /// Resumen y descripción con autocompletado de `@`, `#` y `:`.
+    pub summary_box: Entity<crate::autocomplete::Autocomplete>,
+    pub body_box: Entity<crate::autocomplete::Autocomplete>,
     pub amend: bool,
     pub no_verify: bool,
     pub signoff: bool,
@@ -93,14 +96,29 @@ impl FileRows {
 }
 
 impl CommitBox {
-    pub fn new(signoff: bool, window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(
+        signoff: bool,
+        sources: &crate::autocomplete::SourcesFn,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        use crate::autocomplete::{Autocomplete, Target};
+        let summary = cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.summary")));
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(t("wip.body"))
+                .auto_grow(3, 12)
+        });
+        let target = Target::Line(summary.clone());
+        let summary_box =
+            cx.new(|cx| Autocomplete::new(target, sources.clone(), window, cx).small());
+        let target = Target::Area(body.clone());
+        let body_box = cx.new(|cx| Autocomplete::new(target, sources.clone(), window, cx));
         Self {
-            summary: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.summary"))),
-            body: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .placeholder(t("wip.body"))
-                    .auto_grow(3, 12)
-            }),
+            summary,
+            body,
+            summary_box,
+            body_box,
             amend: false,
             no_verify: false,
             signoff,
@@ -758,8 +776,8 @@ impl Workspace {
                         )
                     }),
             )
-            .child(Input::new(&commit.summary).small())
-            .child(Textarea::new(&commit.body))
+            .child(commit.summary_box.clone())
+            .child(commit.body_box.clone())
             .child(self.render_co_authors(cx))
             .child(
                 Checkbox::new("wip-amend")

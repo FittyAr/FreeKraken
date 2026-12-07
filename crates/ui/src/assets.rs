@@ -33,6 +33,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     Eye,
     EyeOff,
     FileClock,
+    FileDiff,
     FileText,
     Folder,
     FolderGit2,

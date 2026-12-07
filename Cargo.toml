@@ -14,6 +14,7 @@ publish = false
 # Crates internos
 freekraken-askpass = { path = "crates/askpass" }
 freekraken-avatars = { path = "crates/avatars" }
+freekraken-complete = { path = "crates/complete" }
 freekraken-db = { path = "crates/db" }
 freekraken-diff-view = { path = "crates/diff_view" }
 freekraken-editor-view = { path = "crates/editor_view" }
@@ -90,6 +91,8 @@ base64 = "0.22"
 # Llavero del sistema para los tokens de las cuentas.
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 nucleo-matcher = "0.3"
+# Emoji con sus códigos cortos (`:tada:`) para el autocompletado.
+emojis = "0.9"
 trash = "5"
 sys-locale = "0.3"
 futures = "0.3"
@@ -98,6 +101,8 @@ crossbeam-channel = "0.5"
 # Apps externas e instancia única.
 which = "8"
 opener = { version = "0.9", features = ["reveal"] }
+# Avisos del sistema operativo (checks, revisiones y comentarios de los PRs).
+notify-rust = "4.19"
 interprocess = "2"
 shell-words = "1"
 url = "2"

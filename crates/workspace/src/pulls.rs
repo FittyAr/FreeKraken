@@ -28,7 +28,7 @@ use gpui::{
 use std::rc::Rc;
 
 use crate::Workspace;
-use crate::hosting::Remote;
+use crate::hosting::{Remote, cache_key, recall, remember};
 
 /// Qué muestra el panel derecho.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,84 @@ pub(crate) struct ItemView {
     /// Revisiones del PR.
     pub reviews: Remote<Vec<Review>>,
     pub comment: Entity<TextareaState>,
+    /// La caja de comentario con autocompletado de `@`, `#` y `:`.
+    pub comment_box: Entity<crate::autocomplete::Autocomplete>,
     pub busy: bool,
+    /// Sin conexión, lo que se muestra es lo guardado: hora (ms) y error.
+    pub stored: Option<(i64, String)>,
+}
+
+/// Ref local donde se trae la punta de un PR para ver sus cambios sin
+/// crear ninguna rama.
+pub(crate) fn preview_ref(number: u64) -> String {
+    format!("refs/freekraken/pr/{number}")
+}
+
+/// De dónde se trae la punta de un PR: el remoto (o la URL del fork) y la
+/// ref en él.
+pub(crate) fn pull_source(
+    kind: freekraken_hosting::ProviderKind,
+    remote: &str,
+    pr: &PullRequest,
+) -> (String, String) {
+    let branch = format!("refs/heads/{}", pr.source_branch);
+    if !pr.from_fork {
+        return (remote.to_owned(), branch);
+    }
+    match (kind.pull_ref(pr.number), &pr.source_clone_url) {
+        (Some(pull_ref), _) => (remote.to_owned(), pull_ref),
+        (None, Some(url)) => (url.clone(), branch),
+        (None, None) => (remote.to_owned(), branch),
+    }
+}
+
+/// Guarda `fetched` en la caché si llegó bien; si no, devuelve lo guardado
+/// la última vez con su hora y el error. Bloquea.
+pub(crate) fn with_cache<T: serde::Serialize + serde::de::DeserializeOwned>(
+    db: &freekraken_db::Database,
+    key: &str,
+    fetched: Result<T, HostError>,
+) -> Result<(T, Option<(i64, String)>), HostError> {
+    match fetched {
+        Ok(value) => {
+            remember(db, key, &value);
+            Ok((value, None))
+        }
+        Err(err) => match recall::<T>(db, key) {
+            Some(cached) => Ok((cached.value, Some((cached.fetched_at_ms, err.to_string())))),
+            None => Err(err),
+        },
+    }
+}
+
+/// Base común con la rama destino y punta de un PR ya traído. Bloquea.
+pub(crate) fn pull_range(
+    git: &freekraken_git_cli::GitCli,
+    preview: &PullPreview,
+) -> Result<(freekraken_git::Oid, freekraken_git::Oid), String> {
+    let head = git
+        .resolve(&preview_ref(preview.number))
+        .ok_or_else(|| t("pulls.preview_failed"))?;
+    let target = preview
+        .targets
+        .iter()
+        .find(|target| git.resolve(target).is_some())
+        .ok_or_else(|| t("pulls.preview_no_target"))?;
+    let base = git
+        .run(&["merge-base", target.as_str(), &head.to_string()], None)
+        .ok()
+        .and_then(|out| out.stdout.trim().parse().ok())
+        .ok_or_else(|| t("pulls.preview_failed"))?;
+    Ok((base, head))
+}
+
+/// Vista previa pedida: espera a que termine el fetch de la punta del PR.
+pub(crate) struct PullPreview {
+    pub repo: EntityId,
+    pub number: u64,
+    /// La rama destino en el remoto (`refs/remotes/origin/main`) y, si no
+    /// se trajo nunca, la local.
+    pub targets: [String; 2],
 }
 
 /// Nombre de la rama local de un PR traído por su ref.
@@ -143,6 +220,10 @@ impl Workspace {
                 .auto_grow(2, 8)
                 .placeholder(t("pulls.comment_placeholder"))
         });
+        let sources = Self::completion_sources(repo, cx);
+        let target = crate::autocomplete::Target::Area(comment.clone());
+        let comment_box =
+            cx.new(|cx| crate::autocomplete::Autocomplete::new(target, sources, window, cx));
         let issue = match item {
             Item::Issue(number) => self.find_issue(number),
             Item::Pull(_) => None,
@@ -155,7 +236,9 @@ impl Workspace {
             comments: Remote::Idle,
             reviews: Remote::Idle,
             comment,
+            comment_box,
             busy: false,
+            stored: None,
         });
         self.load_item(cx);
     }
@@ -190,6 +273,7 @@ impl Workspace {
         };
         let repo = hosting.repo.clone();
         let host = self.host_for(&account);
+        let db = self.services.db.clone();
         let Some(view) = &mut self.hosting.view else {
             return;
         };
@@ -197,15 +281,18 @@ impl Workspace {
             Item::Pull(number) => {
                 view.detail = Remote::Loading;
                 view.reviews = Remote::Loading;
+                let key = cache_key(&account, Some(&repo), &format!("pr:{number}"));
                 let task = cx.background_spawn(async move {
-                    let host = host?;
-                    let detail = host.pull_request(&repo, number);
-                    let reviews = match host.reviews(&repo, number) {
-                        // Proveedores sin esta API: sin revisiones.
-                        Err(HostError::Unsupported) => Ok(Vec::new()),
-                        other => other,
-                    };
-                    Ok::<_, HostError>((detail, reviews))
+                    let fetched = host.and_then(|host| {
+                        let detail = host.pull_request(&repo, number)?;
+                        let reviews = match host.reviews(&repo, number) {
+                            // Proveedores sin esta API: sin revisiones.
+                            Err(HostError::Unsupported) => Vec::new(),
+                            other => other?,
+                        };
+                        Ok((detail, reviews))
+                    });
+                    with_cache(&db, &key, fetched)
                 });
                 cx.spawn(async move |this, cx| {
                     let result = task.await;
@@ -213,14 +300,17 @@ impl Workspace {
                         if let Some(view) = &mut this.hosting.view
                             && view.item == item
                         {
-                            let (detail, reviews) = match result {
-                                Ok(pair) => pair,
-                                Err(err) => (Err(err.clone()), Err(err)),
-                            };
-                            view.detail = detail
-                                .map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
-                            view.reviews = reviews
-                                .map_or_else(|err| Remote::Failed(err.to_string()), Remote::Ready);
+                            match result {
+                                Ok(((detail, reviews), stored)) => {
+                                    view.detail = Remote::Ready(detail);
+                                    view.reviews = Remote::Ready(reviews);
+                                    view.stored = stored;
+                                }
+                                Err(err) => {
+                                    view.detail = Remote::Failed(err.to_string());
+                                    view.reviews = Remote::Failed(err.to_string());
+                                }
+                            }
                             cx.notify();
                         }
                     });
@@ -229,19 +319,28 @@ impl Workspace {
             }
             Item::Issue(number) => {
                 view.comments = Remote::Loading;
-                let task = cx.background_spawn(async move { host?.issue_comments(&repo, number) });
+                let key = cache_key(&account, Some(&repo), &format!("issue:{number}:comments"));
+                let task = cx.background_spawn(async move {
+                    let fetched = host.and_then(|host| match host.issue_comments(&repo, number) {
+                        // Proveedores sin esta API: sin comentarios.
+                        Err(HostError::Unsupported) => Ok(Vec::new()),
+                        other => other,
+                    });
+                    with_cache(&db, &key, fetched)
+                });
                 cx.spawn(async move |this, cx| {
                     let result = task.await;
                     let _ = this.update(cx, |this, cx| {
                         if let Some(view) = &mut this.hosting.view
                             && view.item == item
                         {
-                            view.comments = match result {
-                                Ok(comments) => Remote::Ready(comments),
-                                // Proveedores sin esta API: sin comentarios.
-                                Err(HostError::Unsupported) => Remote::Ready(Vec::new()),
-                                Err(err) => Remote::Failed(err.to_string()),
-                            };
+                            match result {
+                                Ok((comments, stored)) => {
+                                    view.comments = Remote::Ready(comments);
+                                    view.stored = stored;
+                                }
+                                Err(err) => view.comments = Remote::Failed(err.to_string()),
+                            }
                             cx.notify();
                         }
                     });
@@ -451,17 +550,8 @@ impl Workspace {
         }
         // De un fork: se trae la ref del PR a una rama local `pr/N`.
         let branch = pull_branch(number);
-        let (source, refspec) = match (kind.pull_ref(number), &pr.source_clone_url) {
-            (Some(pull_ref), _) => (remote, format!("+{pull_ref}:refs/heads/{branch}")),
-            (None, Some(url)) => (
-                url.clone(),
-                format!("+refs/heads/{}:refs/heads/{branch}", pr.source_branch),
-            ),
-            (None, None) => (
-                remote,
-                format!("+refs/heads/{}:refs/heads/{branch}", pr.source_branch),
-            ),
-        };
+        let (source, from) = pull_source(kind, &remote, &pr);
+        let refspec = format!("+{from}:refs/heads/{branch}");
         let next = match worktree_path {
             Some(path) => Operation::AddWorktree {
                 path,
@@ -488,6 +578,60 @@ impl Workspace {
         );
     }
 
+    /// Trae la punta del PR a una ref interna y compara su base común con
+    /// la rama destino contra ella, en el panel de comparación.
+    pub(crate) fn preview_pull(&mut self, number: u64, cx: &mut Context<Self>) {
+        let Some(pr) = self.find_pull(number) else {
+            return;
+        };
+        let Some(tab) = self.active_tab() else { return };
+        let Some(hosting) = self.active_hosting() else {
+            return;
+        };
+        let remote = hosting.remote.clone();
+        let (source, from) = pull_source(hosting.repo.kind, &remote, &pr);
+        self.hosting.preview = Some(PullPreview {
+            repo: tab.repo.entity_id(),
+            number,
+            targets: [
+                format!("refs/remotes/{remote}/{}", pr.target_branch),
+                format!("refs/heads/{}", pr.target_branch),
+            ],
+        });
+        self.run_operation(
+            Operation::FetchRefspec {
+                remote: source,
+                refspec: format!("+{from}:{}", preview_ref(number)),
+            },
+            cx,
+        );
+    }
+
+    /// Con la punta del PR ya traída: base común y comparación.
+    fn show_pull_changes(
+        repo: &Entity<Repository>,
+        preview: PullPreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let git = repo.read(cx).git().clone();
+        let task = cx.background_spawn(async move { pull_range(&git, &preview) });
+        let repo = repo.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((base, head)) => {
+                    // El panel derecho muestra la comparación en lugar del PR.
+                    this.hosting.view = None;
+                    let _ = repo.update(cx, |repo, cx| repo.compare_range(base, head, cx));
+                    cx.notify();
+                }
+                Err(err) => crate::view::notify_error(window, err, cx),
+            });
+        })
+        .detach();
+    }
+
     /// Tras una operación: crea el PR que esperaba al push o cambia a la
     /// rama del PR recién traída.
     pub(crate) fn after_hosting_operation(
@@ -506,6 +650,12 @@ impl Workspace {
             && ok
         {
             self.run_on(repo, next.op, cx);
+        }
+        if kind == "fetch_ref"
+            && let Some(preview) = self.hosting.preview.take_if(|p| p.repo == id)
+            && ok
+        {
+            Self::show_pull_changes(repo, preview, window, cx);
         }
         if kind == "push"
             && let Some((_, new)) = self.hosting.pending_pr.take_if(|(r, _)| *r == id)
@@ -746,19 +896,39 @@ impl Workspace {
         if tab.repo.entity_id() != view.repo {
             return None;
         }
-        match view.item {
+        let panel = match view.item {
             Item::Pull(number) => {
                 let pr = match &view.detail {
                     Remote::Ready(detail) => Some(detail.pr.clone()),
                     _ => self.find_pull(number),
                 };
-                Some(self.render_pull(number, pr.as_ref(), view, cx))
+                self.render_pull(number, pr.as_ref(), view, cx)
             }
             Item::Issue(number) => {
                 let issue = view.issue.clone().or_else(|| self.find_issue(number))?;
-                Some(self.render_issue(&issue, view, cx))
+                self.render_issue(&issue, view, cx)
             }
-        }
+        };
+        let hint = view.stored.as_ref().and_then(|(at, error)| {
+            crate::hosting::stored_data_hint(Some(*at), Some(error.as_str()))
+        });
+        Some(match hint {
+            Some(hint) => v_flex()
+                .child(
+                    div()
+                        .id("item-stored")
+                        .px_3()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .cursor_pointer()
+                        .child(hint)
+                        .on_click(cx.listener(|this, _, _, cx| this.load_item(cx))),
+                )
+                .child(panel)
+                .into_any_element(),
+            None => panel,
+        })
     }
 
     #[allow(clippy::too_many_lines, reason = "vista declarativa")]
@@ -844,6 +1014,16 @@ impl Workspace {
                                 })),
                         )
                     })
+                    .child(
+                        Button::new("pull-preview")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(IconName::FileDiff))
+                            .hint(t("pulls.preview"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.preview_pull(number, cx);
+                            })),
+                    )
                     .child(
                         Button::new("pull-web")
                             .small()
@@ -950,6 +1130,7 @@ impl Workspace {
                                             ),
                                             body: r.body.clone(),
                                             created: r.submitted,
+                                            author_avatar: r.author_avatar.clone(),
                                         },
                                         cx,
                                     )
@@ -1346,7 +1527,7 @@ impl Workspace {
                     this.send_review(verdict, window, cx);
                 }))
         };
-        v_flex().gap_1().child(Textarea::new(&view.comment)).child(
+        v_flex().gap_1().child(view.comment_box.clone()).child(
             h_flex()
                 .gap_1()
                 .flex_wrap()
@@ -1790,5 +1971,104 @@ mod tests {
     #[test]
     fn lists_are_split_by_commas() {
         assert_eq!(split_list(" @ana, ,luis "), vec!["ana", "luis"]);
+    }
+
+    fn pull(from_fork: bool, clone_url: Option<&str>) -> PullRequest {
+        PullRequest {
+            number: 9,
+            title: String::new(),
+            body: String::new(),
+            state: freekraken_hosting::PrState::Open,
+            draft: false,
+            author: String::new(),
+            source_branch: "arreglo".into(),
+            target_branch: "main".into(),
+            from_fork,
+            source_clone_url: clone_url.map(Into::into),
+            web_url: String::new(),
+            updated: 0,
+            labels: Vec::new(),
+            reviewers: Vec::new(),
+            author_avatar: None,
+        }
+    }
+
+    #[test]
+    fn pull_tips_come_from_the_branch_or_the_provider_ref() {
+        use freekraken_hosting::ProviderKind;
+        let same = pull(false, None);
+        assert_eq!(
+            pull_source(ProviderKind::GitHub, "origin", &same),
+            ("origin".into(), "refs/heads/arreglo".into())
+        );
+        let fork = pull(true, Some("https://example.invalid/fork.git"));
+        assert_eq!(
+            pull_source(ProviderKind::GitLab, "origin", &fork),
+            ("origin".into(), "merge-requests/9/head".into())
+        );
+        assert_eq!(
+            pull_source(ProviderKind::Bitbucket, "origin", &fork),
+            (
+                "https://example.invalid/fork.git".into(),
+                "refs/heads/arreglo".into()
+            )
+        );
+        assert_eq!(preview_ref(9), "refs/freekraken/pr/9");
+    }
+
+    #[test]
+    fn offline_loads_fall_back_to_the_last_saved_copy() {
+        let db = freekraken_db::Database::open_in_memory().unwrap();
+        let offline = || Err::<Vec<u64>, _>(HostError::Network("sin red".into()));
+        assert!(with_cache(&db, "k", offline()).is_err());
+        let (fresh, stored) = with_cache(&db, "k", Ok(vec![1, 2])).unwrap();
+        assert_eq!((fresh, stored), (vec![1, 2], None));
+        let (value, stored) = with_cache(&db, "k", offline()).unwrap();
+        assert_eq!(value, vec![1, 2]);
+        let (_, error) = stored.unwrap();
+        assert!(error.contains("sin red"));
+    }
+
+    #[test]
+    fn pull_changes_start_at_the_merge_base_with_the_target() {
+        use freekraken_git_cli::GitCli;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let base = GitCli::new(path)
+            .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .with_env("GIT_CONFIG_NOSYSTEM", "1")
+            .with_env("GIT_AUTHOR_NAME", "Test")
+            .with_env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .with_env("GIT_COMMITTER_NAME", "Test")
+            .with_env("GIT_COMMITTER_EMAIL", "test@example.invalid");
+        freekraken_git_cli::init(path, Some("main"), &base).unwrap();
+        let git = base.at(path.to_path_buf());
+        let commit = |file: &str| {
+            std::fs::write(path.join(file), file).unwrap();
+            git.run(&["add", file], None).unwrap();
+            git.run(&["commit", "-qm", file], None).unwrap();
+            git.head().unwrap()
+        };
+        let fork_point = commit("a");
+        git.run(&["checkout", "-qb", "arreglo"], None).unwrap();
+        let tip = commit("b");
+        git.run(&["update-ref", &preview_ref(9), &tip.to_string()], None)
+            .unwrap();
+        git.run(&["checkout", "-q", "main"], None).unwrap();
+        commit("c");
+        let preview = PullPreview {
+            repo: EntityId::from(1u64),
+            number: 9,
+            targets: ["refs/remotes/origin/main".into(), "refs/heads/main".into()],
+        };
+        assert_eq!(pull_range(&git, &preview), Ok((fork_point, tip)));
+        let missing = PullPreview {
+            targets: ["refs/remotes/origin/x".into(), "refs/heads/x".into()],
+            ..preview
+        };
+        assert_eq!(
+            pull_range(&git, &missing),
+            Err(t("pulls.preview_no_target"))
+        );
     }
 }

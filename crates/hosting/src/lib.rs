@@ -15,7 +15,10 @@ mod gitlab;
 mod http;
 mod remote;
 mod store;
+mod watch;
 
+#[cfg(test)]
+mod e2e;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
@@ -25,11 +28,14 @@ pub use credentials::GitPrompt;
 pub use device::{DeviceCode, DeviceFlow, DevicePoll};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
+pub use watch::{PullFilter, WatchEvent, Watched, watch_events};
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 /// Proveedor de hosting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
     GitHub,
     GitLab,
@@ -175,7 +181,7 @@ pub enum HostError {
 pub type Result<T, E = HostError> = std::result::Result<T, E>;
 
 /// Usuario autenticado.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct User {
     pub login: String,
     pub name: Option<String>,
@@ -197,7 +203,7 @@ pub struct RemoteRepo {
 }
 
 /// Estado de un PR.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrState {
     Open,
     Closed,
@@ -205,7 +211,7 @@ pub enum PrState {
 }
 
 /// Estado de un check o pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CheckStatus {
     Pending,
     Success,
@@ -233,7 +239,7 @@ impl CheckStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRun {
     pub name: String,
     pub status: CheckStatus,
@@ -241,7 +247,7 @@ pub struct CheckRun {
 }
 
 /// Pull request (merge request en GitLab).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
     pub number: u64,
     pub title: String,
@@ -260,17 +266,23 @@ pub struct PullRequest {
     pub updated: i64,
     pub labels: Vec<String>,
     pub reviewers: Vec<String>,
+    /// Avatar del autor en el proveedor.
+    #[serde(default)]
+    pub author_avatar: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub author: String,
     pub body: String,
     pub created: i64,
+    /// Avatar del autor en el proveedor.
+    #[serde(default)]
+    pub author_avatar: Option<String>,
 }
 
 /// PR con sus comentarios y checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestDetail {
     pub pr: PullRequest,
     pub comments: Vec<Comment>,
@@ -279,13 +291,13 @@ pub struct PullRequestDetail {
     pub head_sha: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IssueState {
     Open,
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     pub number: u64,
     pub title: String,
@@ -295,6 +307,9 @@ pub struct Issue {
     pub labels: Vec<String>,
     pub web_url: String,
     pub updated: i64,
+    /// Avatar del autor en el proveedor.
+    #[serde(default)]
+    pub author_avatar: Option<String>,
 }
 
 /// Datos para crear un PR.
@@ -371,6 +386,15 @@ pub trait Host: Send + Sync {
     fn reviews(&self, _repo: &RepoRef, _number: u64) -> Result<Vec<Review>> {
         Err(HostError::Unsupported)
     }
+    /// Personas que se pueden mencionar o asignar en el repo.
+    fn collaborators(&self, _repo: &RepoRef) -> Result<Vec<User>> {
+        Err(HostError::Unsupported)
+    }
+    /// PRs e issues abiertos de la cuenta en todos sus repos: PRs propios o
+    /// con revisión pedida e issues asignadas.
+    fn my_items(&self) -> Result<AccountItems> {
+        Err(HostError::Unsupported)
+    }
     /// Publica una revisión: aprobar, pedir cambios o solo comentar.
     fn submit_review(
         &self,
@@ -383,8 +407,27 @@ pub trait Host: Send + Sync {
     }
 }
 
+/// PRs e issues abiertos de una cuenta, con el repo de cada uno.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountItems {
+    pub pulls: Vec<(RepoRef, PullRequest)>,
+    pub issues: Vec<(RepoRef, Issue)>,
+}
+
+impl AccountItems {
+    /// Quita los repetidos (un PR propio con revisión pedida a uno mismo).
+    pub fn dedup(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.pulls
+            .retain(|(repo, pr)| seen.insert((repo.clone(), pr.number)));
+        seen.clear();
+        self.issues
+            .retain(|(repo, issue)| seen.insert((repo.clone(), issue.number)));
+    }
+}
+
 /// Veredicto de una revisión de PR.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewVerdict {
     Approve,
     RequestChanges,
@@ -393,13 +436,16 @@ pub enum ReviewVerdict {
 }
 
 /// Revisión publicada en un PR.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
     pub author: String,
     pub verdict: ReviewVerdict,
     pub body: String,
     /// Segundos desde la época Unix (0 si el proveedor no lo da).
     pub submitted: i64,
+    /// Avatar del autor en el proveedor.
+    #[serde(default)]
+    pub author_avatar: Option<String>,
 }
 
 /// Último veredicto de cada revisor, en el orden en que revisaron. Los

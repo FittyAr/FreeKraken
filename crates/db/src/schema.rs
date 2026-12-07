@@ -87,6 +87,14 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    hosting_cache (cache_key) {
+        cache_key -> Text,
+        payload -> Text,
+        fetched_at_ms -> BigInt,
+    }
+}
+
 diesel::joinable!(repository_accounts -> repositories (repository_id));
 diesel::joinable!(repository_accounts -> accounts (account_id));
 diesel::joinable!(session_tabs -> repositories (repository_id));
@@ -101,4 +109,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     accounts,
     repository_accounts,
     launchpad_items,
+    hosting_cache,
 );

@@ -77,6 +77,31 @@ impl AvatarStore {
         }
     }
 
+    /// Imagen ya cargada del avatar de proveedor en `url`.
+    pub fn image_url(&self, url: &str) -> Option<Arc<Image>> {
+        if !self.enabled {
+            return None;
+        }
+        match self.slots.get(&url_slot(url))? {
+            Slot::Ready(image) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
+    /// Pide el avatar de proveedor en `url` si todavía no se pidió.
+    pub fn request_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if !self.enabled || url.is_empty() {
+            return;
+        }
+        let key = url_slot(url);
+        if self.slots.contains_key(&key) {
+            return;
+        }
+        self.slots.insert(key.clone(), Slot::Queued);
+        self.queue.push_back(key);
+        self.pump(cx);
+    }
+
     /// Pide el avatar de `email` si todavía no se pidió.
     pub fn request(&mut self, email: &str, cx: &mut Context<Self>) {
         if !self.enabled || email.is_empty() {
@@ -101,7 +126,12 @@ impl AvatarStore {
             let cache = self.cache.clone();
             let network = self.network;
             let lookup = email.clone();
-            let task = cx.background_spawn(async move { cache.get(&lookup, network) });
+            let task = cx.background_spawn(async move {
+                match lookup.strip_prefix(URL_PREFIX) {
+                    Some(url) => cache.get_url(url, network),
+                    None => cache.get(&lookup, network),
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| {
@@ -130,8 +160,16 @@ impl AvatarStore {
     }
 }
 
+/// Prefijo de las claves de avatares de proveedor (un correo no empieza
+/// así).
+const URL_PREFIX: &str = "url:";
+
 fn key(email: &str) -> String {
     email.trim().to_lowercase()
+}
+
+fn url_slot(url: &str) -> String {
+    format!("{URL_PREFIX}{}", url.trim())
 }
 
 fn image_format(format: AvatarFormat) -> ImageFormat {
@@ -171,5 +209,24 @@ mod tests {
         // Con los avatares desactivados se usan las iniciales.
         store.update(cx, |s, cx| s.configure(false, false, cx));
         store.read_with(cx, |s, _| assert!(s.image(email).is_none()));
+    }
+
+    #[gpui::test]
+    fn provider_avatars_load_from_the_cache_by_url(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://avatars.example/ana";
+        std::fs::write(dir.path().join(freekraken_avatars::url_key(url)), PNG).unwrap();
+        let store = cx.new(|_| AvatarStore::new(dir.path().to_path_buf(), true, false));
+        store.update(cx, |s, cx| {
+            s.request_url(url, cx);
+            s.request_url("https://avatars.example/otro", cx);
+        });
+        cx.run_until_parked();
+        store.read_with(cx, |s, _| {
+            assert!(s.image_url(url).is_some());
+            assert!(s.image_url("https://avatars.example/otro").is_none());
+            // Una URL no es un correo.
+            assert!(s.image(url).is_none());
+        });
     }
 }

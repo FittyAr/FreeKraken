@@ -2,16 +2,17 @@
 
 use serde_json::{Value, json};
 
-use crate::github::{comment_of, issue_of, issue_patch, pull_of, repo_of, review_of};
+use crate::github::{comment_of, issue_of, issue_patch, pull_of, repo_of, review_of, user_of};
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Host, Issue, ListState, MergeMethod, NewIssue, NewPullRequest,
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
-use crate::{Comment, IssueUpdate, Review, ReviewVerdict};
+use crate::{AccountItems, Comment, IssueUpdate, Review, ReviewVerdict};
 
 pub(crate) struct Gitea {
     http: Http,
+    host: String,
 }
 
 fn state_param(state: ListState) -> &'static str {
@@ -30,6 +31,7 @@ impl Gitea {
             .unwrap_or_else(|| format!("https://{}/api/v1", account.host));
         Self {
             http: Http::new(base, Auth::Token(token.to_owned())),
+            host: account.host.clone(),
         }
     }
 
@@ -44,12 +46,52 @@ impl Host for Gitea {
     }
 
     fn current_user(&self) -> Result<User> {
-        let v = self.http.get("user", &[])?;
-        Ok(User {
-            login: v.string("/login"),
-            name: v.opt_string("/full_name"),
-            avatar_url: v.opt_string("/avatar_url"),
-        })
+        Ok(user_of(&self.http.get("user", &[])?))
+    }
+
+    fn collaborators(&self, repo: &RepoRef) -> Result<Vec<User>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, "assignees"),
+                &[("limit", "50")],
+                Paging::Link,
+            )?
+            .iter()
+            .map(user_of)
+            .collect())
+    }
+
+    fn my_items(&self) -> Result<AccountItems> {
+        let search = |query: &[(&str, &str)]| -> Result<Vec<Value>> {
+            let mut params = vec![("state", "open"), ("limit", "50")];
+            params.extend_from_slice(query);
+            self.http
+                .get_all("repos/issues/search", &params, Paging::Link)
+        };
+        let repo = |v: &Value| {
+            Some(RepoRef {
+                kind: ProviderKind::Gitea,
+                host: self.host.clone(),
+                owner: v.str_at("/repository/owner")?.to_owned(),
+                name: v.str_at("/repository/name")?.to_owned(),
+            })
+        };
+        let mut items = AccountItems::default();
+        for flag in ["created", "review_requested"] {
+            for v in search(&[("type", "pulls"), (flag, "true")])? {
+                if let Some(repo) = repo(&v) {
+                    items.pulls.push((repo, pull_of(&v)));
+                }
+            }
+        }
+        for v in search(&[("type", "issues"), ("assigned", "true")])? {
+            if let Some(repo) = repo(&v) {
+                items.issues.push((repo, issue_of(&v)));
+            }
+        }
+        items.dedup();
+        Ok(items)
     }
 
     fn repos(&self) -> Result<Vec<RemoteRepo>> {

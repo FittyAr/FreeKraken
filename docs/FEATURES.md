@@ -98,7 +98,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | STAGE-09 | Aviso de finales de línea (CRLF/autocrlf) y de cambios solo de espacios | 2 |
 | STAGE-10 | Vista sin cambios con acciones sugeridas: abrir en editor o gestor de archivos, publicar rama, crear PR, ver stash | 2 |
 | COMMIT-01 | Mensaje con resumen y descripción, contador de longitud y aviso configurable | 2 |
-| COMMIT-02 | Autocompletado: `@` usuarios, `#` issues/PRs, `:` emoji | 2/4 |
+| COMMIT-02 | Autocompletado: `@` usuarios, `#` issues/PRs, `:` emoji (también en los comentarios de PRs e issues) | 4 |
 | COMMIT-03 | Co-autores como campo propio (trailers `Co-authored-by`): selector del historial y del `.mailmap`, entrada manual de autores desconocidos y recuperación al enmendar; avatares pendientes | 2 |
 | COMMIT-04 | Opciones: amend, push tras el commit (recordado por repo), saltar hooks (`--no-verify`), signoff, commit vacío, corrector ortográfico | 2 |
 | COMMIT-05 | Plantilla de mensaje de commit por repo | 2 |
@@ -261,10 +261,10 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | HOST-06 | «Ver en el proveedor»: repo, rama, commit, archivo, comparar; crear issue en el proveedor | 4 |
 | FORK-01 | Crear fork (también al hacer push sin permisos); añadir el remoto `upstream` automáticamente | 4 |
 | FORK-02 | Comportamiento del fork: contribuir al padre o uso propio (afecta a la base de los PRs, al autocompletado de issues y a «actualizar desde») | 4 |
-| PR-01 | Sección Pull Requests en el panel izquierdo: «mis PRs», «todos», filtros personalizados; iconos de CI y review; borrador | 4 |
+| PR-01 | Sección Pull Requests en el panel izquierdo: «mis PRs», «todos», filtros personalizados (texto, `autor:` y `revisor:`); iconos de CI y review; borrador | 4 |
 | PR-02 | Crear PR: título y descripción (plantillas; IA opcional), revisores, asignados, etiquetas, borrador, aviso de conflictos; PRs apilados | 4 |
 | PR-03 | Vista del PR: editar metadatos, comentarios, estado de los checks, sugerencias de código, merge del PR (merge, squash o rebase) | 4 |
-| PR-04 | Previsualizar el PR dentro de la app (diff de la rama contra la base) | 4 |
+| PR-04 | Previsualizar el PR dentro de la app (diff de la punta del PR contra su base común con la rama destino) | 4 |
 | PR-05 | Checkout de un PR (también desde forks, con remotos temporales que se podan cuando el PR se cierra) o en un worktree nuevo | 4 |
 | PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos | 4 |
 | PR-07 | «Ver cambios de #N» y navegación por la pila de PRs, con «rebasear la pila» | 4 |
@@ -272,7 +272,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar | 4 |
 | ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |
 | LP-01 | **Launchpad**: pestañas PRs, Issues, WIPs, Todo y Pospuestos; columnas (actualizado, estado, título, autor, repo y rama, acciones); fijar y posponer; vistas filtradas guardadas | 4 |
-| NOTIF-01 | Notificaciones del SO: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en PRs o issues; al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |
+| NOTIF-01 | Notificaciones del SO, opcionales por tipo: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en mis PRs; al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |
 | NOTIF-02 | Notificaciones dentro de la app (toasts) con posición configurable | 2 |
 
 ## 16. Productividad
