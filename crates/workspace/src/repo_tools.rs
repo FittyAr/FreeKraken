@@ -44,6 +44,9 @@ pub(crate) struct CloneForm {
     shallow: bool,
     blobless: bool,
     submodules: bool,
+    /// Rama pedida desde fuera (`freekraken clone -b`); sin valor, la
+    /// predeterminada del remoto.
+    branch: Option<String>,
     /// Repos de las cuentas conectadas, para elegir en lugar de pegar la URL.
     pub(crate) repos: crate::hosting::Remote<Vec<freekraken_hosting::RemoteRepo>>,
 }
@@ -73,6 +76,7 @@ impl CloneForm {
             shallow: false,
             blobless: false,
             submodules: true,
+            branch: None,
             repos: crate::hosting::Remote::Idle,
         }
     }
@@ -84,7 +88,7 @@ impl CloneForm {
         Some(CloneOptions {
             url,
             dest: parent.join(name),
-            branch: None,
+            branch: self.branch.clone(),
             depth: self.shallow.then_some(1),
             blobless: self.blobless,
             recurse_submodules: self.submodules,
@@ -163,6 +167,14 @@ impl Render for CloneForm {
                 )
             })
             .child(Input::new(&self.parent))
+            .when_some(self.branch.clone(), |this, branch| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t_with("clone.branch", &[("branch", &branch)])),
+                )
+            })
             .when_some(dest, |this, dest| {
                 this.child(
                     div()
@@ -214,13 +226,15 @@ impl Workspace {
 
     /// Diálogo para clonar un repo.
     pub fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_clone_dialog_with(None, window, cx);
+        self.open_clone_dialog_with(None, None, window, cx);
     }
 
-    /// Diálogo de clonado con la URL ya escrita (enlaces `freekraken://`).
+    /// Diálogo de clonado con la URL ya escrita y, si se da, la rama
+    /// (línea de comandos y enlaces `freekraken://`).
     pub fn open_clone_dialog_with(
         &mut self,
         url: Option<String>,
+        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -228,6 +242,7 @@ impl Workspace {
             return;
         }
         let form = cx.new(|cx| CloneForm::new(window, cx));
+        form.update(cx, |form, _| form.branch = branch);
         if let Some(url) = url {
             let input = form.read(cx).url.clone();
             input.update(cx, |input, cx| input.set_value(url, window, cx));

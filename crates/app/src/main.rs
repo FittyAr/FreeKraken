@@ -6,7 +6,7 @@
 
 extern crate gpui_kit as gpui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -62,6 +62,41 @@ struct Cli {
     /// abierta).
     #[arg(value_name = "RUTA|ENLACE")]
     paths: Vec<String>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// Subcomandos (lo mismo que las rutas y los enlaces, más explícito).
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Abre repos en pestañas.
+    Open {
+        #[arg(value_name = "RUTA", required = true)]
+        paths: Vec<String>,
+    },
+    /// Abre el diálogo de clonado con la URL (u `owner/nombre`, que se
+    /// busca en las cuentas conectadas) y la rama. No clona sin confirmar.
+    Clone {
+        /// Rama que se clona.
+        #[arg(short = 'b', long, value_name = "RAMA")]
+        branch: Option<String>,
+        #[arg(value_name = "URL|OWNER/NOMBRE")]
+        target: String,
+    },
+}
+
+/// Lo que piden los argumentos.
+fn requests_of(cli: &Cli, cwd: &Path) -> anyhow::Result<Vec<freekraken_launcher::Request>> {
+    match &cli.command {
+        Some(Command::Open { paths }) => Ok(freekraken_launcher::parse_args(paths, cwd)),
+        Some(Command::Clone { branch, target }) => {
+            freekraken_launcher::clone_request(target, branch.clone())
+                .map(|request| vec![request])
+                .ok_or_else(|| anyhow::anyhow!("destino de clonado o rama no válidos: {target}"))
+        }
+        None => Ok(freekraken_launcher::parse_args(&cli.paths, cwd)),
+    }
 }
 
 /// Valor de una opción que se enciende o se apaga.
@@ -166,7 +201,7 @@ fn main() -> anyhow::Result<()> {
         return set_auto_update(&paths, switch == Switch::On);
     }
     let cwd = std::env::current_dir().unwrap_or_default();
-    let requests = freekraken_launcher::parse_args(&cli.paths, &cwd);
+    let requests = requests_of(&cli, &cwd)?;
     // Instancia única: si ya hay una ventana para estos datos, se le pasan
     // las peticiones y esta ejecución termina.
     let (incoming_tx, mut incoming) = futures::channel::mpsc::unbounded();
@@ -534,6 +569,38 @@ mod tests {
     fn cli_is_well_formed() {
         use clap::CommandFactory as _;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn open_and_clone_subcommands_become_requests() {
+        use freekraken_launcher::Request;
+        let cwd = Path::new("/trabajo");
+        let parse = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from(std::iter::once("freekraken").chain(args.iter().copied()))
+                    .unwrap();
+            requests_of(&cli, cwd)
+        };
+        assert_eq!(
+            parse(&["open", "web", "/abs"]).unwrap(),
+            vec![
+                Request::Open("/trabajo/web".into()),
+                Request::Open("/abs".into())
+            ]
+        );
+        assert_eq!(
+            parse(&["--profile", "trabajo", "clone", "-b", "dev", "ana/web"]).unwrap(),
+            vec![Request::Clone {
+                url: "ana/web".into(),
+                branch: Some("dev".into()),
+            }]
+        );
+        assert!(parse(&["clone", "file:///etc"]).is_err());
+        // Sin subcomando, las rutas de siempre.
+        assert_eq!(
+            parse(&["web"]).unwrap(),
+            vec![Request::Open("/trabajo/web".into())]
+        );
     }
 
     #[test]

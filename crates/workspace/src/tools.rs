@@ -422,8 +422,8 @@ impl Workspace {
         for request in requests {
             match request {
                 freekraken_launcher::Request::Open(path) => paths.push(path),
-                freekraken_launcher::Request::Clone(url) => {
-                    self.open_clone_dialog_with(Some(url), window, cx);
+                freekraken_launcher::Request::Clone { url, branch } => {
+                    self.open_clone_dialog_with(Some(url), branch, window, cx);
                 }
                 freekraken_launcher::Request::Focus => {}
             }

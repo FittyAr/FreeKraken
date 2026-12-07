@@ -679,6 +679,7 @@ clone:
   failed: "Could not clone"
   loading_repos: "Loading your accounts' repositories…"
   private: "private"
+  branch: "Branch: %{branch}"
 
 init:
   prompt: "Create repository here"

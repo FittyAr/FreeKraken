@@ -679,6 +679,7 @@ clone:
   failed: "No se pudo clonar"
   loading_repos: "Cargando los repos de tus cuentas…"
   private: "privado"
+  branch: "Rama: %{branch}"
 
 init:
   prompt: "Crear repositorio aquí"
