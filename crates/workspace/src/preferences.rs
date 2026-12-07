@@ -208,6 +208,96 @@ fn dropdown(
     })
 }
 
+/// Agentes de código de `[tools]`: nombre y comando de cada uno, con
+/// botones para quitarlo y para añadir otro.
+fn agents_group(ws: &Entity<Workspace>, count: usize) -> SettingGroup {
+    let field = |ix: usize, command: bool| {
+        let (read, write) = (ws.clone(), ws.clone());
+        SettingField::input(
+            move |cx| {
+                read.read(cx)
+                    .settings
+                    .tools
+                    .agents
+                    .get(ix)
+                    .map(|a| if command { &a.command } else { &a.name })
+                    .cloned()
+                    .unwrap_or_default()
+                    .into()
+            },
+            move |value: SharedString, cx| {
+                write.update(cx, |ws, cx| {
+                    ws.update_settings(cx, |s| {
+                        if let Some(agent) = s.tools.agents.get_mut(ix) {
+                            let value = value.trim().to_owned();
+                            if command {
+                                agent.command = value;
+                            } else {
+                                agent.name = value;
+                            }
+                        }
+                    });
+                });
+            },
+        )
+    };
+    let mut group = SettingGroup::new()
+        .title(t("prefs.tools.agents"))
+        .description(t("prefs.tools.agents_hint"));
+    for ix in 0..count {
+        let number = ix + 1;
+        let remove = ws.clone();
+        group = group
+            .item(SettingItem::new(
+                format!("{} {number}", t("prefs.tools.agent_name")),
+                field(ix, false),
+            ))
+            .item(SettingItem::new(
+                format!("{} {number}", t("prefs.tools.agent_command")),
+                field(ix, true),
+            ))
+            .item(SettingItem::render(move |_, _, _| {
+                let remove = remove.clone();
+                h_flex().w_full().justify_end().child(
+                    Button::new(("prefs-agent-remove", ix))
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Trash))
+                        .label(t("prefs.tools.remove_agent"))
+                        .on_click(move |_, _, cx| {
+                            remove.update(cx, |ws, cx| {
+                                ws.update_settings(cx, |s| {
+                                    if ix < s.tools.agents.len() {
+                                        s.tools.agents.remove(ix);
+                                    }
+                                });
+                            });
+                        }),
+                )
+            }));
+    }
+    let add = ws.clone();
+    group.item(SettingItem::render(move |_, _, _| {
+        let add = add.clone();
+        h_flex().w_full().child(
+            Button::new("prefs-agent-add")
+                .outline()
+                .small()
+                .icon(Icon::new(IconName::Plus))
+                .label(t("prefs.tools.add_agent"))
+                .on_click(move |_, _, cx| {
+                    add.update(cx, |ws, cx| {
+                        ws.update_settings(cx, |s| {
+                            s.tools
+                                .agents
+                                .push(freekraken_settings::AgentTool::default());
+                        });
+                    });
+                }),
+        )
+    }))
+}
+
 /// Lista de apps para elegir: la automática y las detectadas.
 fn app_options(found: &[(String, String)]) -> Vec<(SharedString, SharedString)> {
     let mut list = vec![(SharedString::default(), t("prefs.tools.auto").into())];
@@ -633,6 +723,7 @@ impl Workspace {
                         f.text(|s| s.tools.terminal.clone(), |s, v| s.tools.terminal = v),
                     )),
             )
+            .group(agents_group(&cx.entity(), self.settings.tools.agents.len()))
             .group(
                 SettingGroup::new()
                     .title(t("prefs.terminal.title"))

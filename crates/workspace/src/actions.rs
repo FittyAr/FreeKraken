@@ -72,6 +72,8 @@ actions!(
         AiStashChanges,
         ComposeCommits,
         AiResolveConflict,
+        ToggleAgents,
+        NewAgentTask,
     ]
 );
 
@@ -140,6 +142,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("shift-k"), Push, ctx),
         KeyBinding::new(primary!("b"), NewBranch, ctx),
         KeyBinding::new(primary!(","), OpenPreferences, ctx),
+        KeyBinding::new(primary!("alt-a"), ToggleAgents, ctx),
+        KeyBinding::new(primary!("alt-n"), NewAgentTask, ctx),
     ]);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);

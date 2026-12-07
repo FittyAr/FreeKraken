@@ -50,7 +50,7 @@ pub struct Workspace {
     pub(crate) services: Services,
     pub(crate) settings: Settings,
     left_open: bool,
-    right_open: bool,
+    pub(crate) right_open: bool,
     activity_open: bool,
     pub(crate) home: crate::home::HomeState,
     pub(crate) palette: Option<crate::palette::Palette>,
@@ -81,6 +81,8 @@ pub struct Workspace {
     pub(crate) hosting: crate::hosting::HostingState,
     /// Terminal integrada visible bajo el área central.
     pub(crate) terminal_open: bool,
+    /// Vista de worktrees y agentes de código.
+    pub(crate) agents: crate::agents::AgentsState,
     /// Hay una petición de IA en curso.
     pub(crate) ai_busy: bool,
     /// Propuestas de la IA abiertas para revisar.
@@ -170,6 +172,7 @@ impl Workspace {
             cloning: None,
             hosting: crate::hosting::HostingState::default(),
             terminal_open: false,
+            agents: crate::agents::AgentsState::default(),
             ai_busy: false,
             ai_reviews: crate::ai_review::AiReviews::default(),
             tutorial: None,
@@ -768,6 +771,17 @@ impl Workspace {
             .children(self.render_prediction(cx))
             .child(div().flex_1())
             .child(
+                Button::new("agents")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Bot))
+                    .label(t("toolbar.agents"))
+                    .disabled(!has_repo)
+                    .selected(self.agents.open)
+                    .tooltip(t("toolbar.agents_tip"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_agents(cx))),
+            )
+            .child(
                 Button::new("launchpad")
                     .ghost()
                     .small()
@@ -817,6 +831,9 @@ impl Workspace {
         }
         if self.hosting.launchpad.open {
             return center.child(div().flex_1().min_h_0().child(self.render_launchpad(cx)));
+        }
+        if self.agents.open && self.active_tab().is_some() {
+            return center.child(div().flex_1().min_h_0().child(self.render_agents(cx)));
         }
         match self.active_tab() {
             Some(tab) if !self.home.open => {
@@ -1375,6 +1392,18 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::actions::ToggleLaunchpad, _, cx| {
                     this.toggle_launchpad(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleAgents, _, cx| {
+                    if this.active_tab().is_some() {
+                        this.toggle_agents(cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::NewAgentTask, window, cx| {
+                    this.new_task_dialog(window, cx);
                 }),
             )
             .on_action(
