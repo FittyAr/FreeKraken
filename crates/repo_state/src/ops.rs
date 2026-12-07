@@ -8,8 +8,9 @@ use std::sync::atomic::AtomicBool;
 
 use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
-    CmdOutput, CommitOptions, ConflictSide, GitCli, LocalChanges, MergeMode, Progress, PullMode,
-    PushOptions, RebaseStep, RefState, ResetMode, Sequence,
+    CmdOutput, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli, GitflowConfig,
+    LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseStep, RefState, ResetMode,
+    Sequence,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -166,6 +167,18 @@ pub enum Operation {
         remote: String,
         refspec: String,
     },
+    /// Sparse checkout en modo cone con estos directorios; `None` lo quita.
+    SparseCheckout(Option<Vec<String>>),
+    GitflowInit(GitflowConfig),
+    GitflowStart {
+        kind: FlowKind,
+        name: String,
+    },
+    GitflowFinish {
+        kind: FlowKind,
+        name: String,
+        options: FinishOptions,
+    },
 }
 
 impl Operation {
@@ -256,6 +269,11 @@ impl Operation {
             Operation::Maintenance => t("ops.maintenance"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
             Operation::FetchRefspec { remote, .. } => one("ops.fetch_ref", remote),
+            Operation::SparseCheckout(Some(_)) => t("ops.sparse"),
+            Operation::SparseCheckout(None) => t("ops.sparse_off"),
+            Operation::GitflowInit(_) => t("ops.gitflow_init"),
+            Operation::GitflowStart { name, .. } => one("ops.gitflow_start", name),
+            Operation::GitflowFinish { name, .. } => one("ops.gitflow_finish", name),
         }
     }
 
@@ -307,6 +325,10 @@ impl Operation {
             Operation::Maintenance => "maintenance",
             Operation::AddRemote { .. } => "add_remote",
             Operation::FetchRefspec { .. } => "fetch_ref",
+            Operation::SparseCheckout(_) => "sparse_checkout",
+            Operation::GitflowInit(_) => "gitflow_init",
+            Operation::GitflowStart { .. } => "gitflow_start",
+            Operation::GitflowFinish { .. } => "gitflow_finish",
         }
     }
 
@@ -329,6 +351,9 @@ impl Operation {
                 | Operation::Revert { .. }
                 | Operation::Reset { .. }
                 | Operation::Continue(Sequence::Merge | Sequence::CherryPick | Sequence::Revert)
+                | Operation::GitflowInit(_)
+                | Operation::GitflowStart { .. }
+                | Operation::GitflowFinish { .. }
         )
     }
 
@@ -349,6 +374,7 @@ impl Operation {
     }
 
     /// Ejecuta la operación (bloqueante: llamar desde un hilo de fondo).
+    #[allow(clippy::too_many_lines, reason = "un brazo por operación")]
     pub fn execute(
         &self,
         git: &GitCli,
@@ -453,6 +479,15 @@ impl Operation {
             Operation::FetchRefspec { remote, refspec } => {
                 git.fetch_refspec(remote, refspec, cancel, on_progress)
             }
+            Operation::SparseCheckout(Some(dirs)) => git.sparse_checkout_set(dirs),
+            Operation::SparseCheckout(None) => git.sparse_checkout_disable(),
+            Operation::GitflowInit(config) => git.gitflow_init(config),
+            Operation::GitflowStart { kind, name } => git.gitflow_start(*kind, name),
+            Operation::GitflowFinish {
+                kind,
+                name,
+                options,
+            } => git.gitflow_finish(*kind, name, options),
         }
     }
 }

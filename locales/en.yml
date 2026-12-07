@@ -348,6 +348,11 @@ ops:
   add_remote: "Add remote %{name}"
   fetch_ref: "Fetch ref from %{name}"
   maintenance: "Repository maintenance"
+  sparse: "Sparse checkout"
+  sparse_off: "Disable sparse checkout"
+  gitflow_init: "Initialize gitflow"
+  gitflow_start: "Start %{name}"
+  gitflow_finish: "Finish %{name}"
 wip:
   filter: "Filter files"
   and_more_one: "and %{count} more"

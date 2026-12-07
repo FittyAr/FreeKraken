@@ -348,6 +348,11 @@ ops:
   add_remote: "Añadir remoto %{name}"
   fetch_ref: "Traer ref de %{name}"
   maintenance: "Mantenimiento del repositorio"
+  sparse: "Sparse checkout"
+  sparse_off: "Desactivar el sparse checkout"
+  gitflow_init: "Inicializar gitflow"
+  gitflow_start: "Empezar %{name}"
+  gitflow_finish: "Terminar %{name}"
 wip:
   filter: "Filtrar archivos"
   and_more_one: "y %{count} más"
