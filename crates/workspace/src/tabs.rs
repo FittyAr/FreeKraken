@@ -47,6 +47,8 @@ pub(crate) struct RepoTab {
     pub alias: Option<String>,
     /// Mensaje y opciones del próximo commit.
     pub commit: crate::wip::CommitBox,
+    /// Vista Jujutsu, si el repo es un repo jj colocado.
+    pub jj: crate::jj::JjTab,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -54,7 +56,9 @@ impl RepoTab {
     /// Vista que ocupa el centro: la más alta de la pila blame › historial ›
     /// editor › conflictos › diff › grafo, con su foco.
     pub fn center(&self, cx: &gpui::App) -> (AnyView, FocusHandle) {
-        if self.blame.read(cx).is_open() {
+        if let Some(jj) = self.jj.active_view() {
+            (jj.clone().into(), jj.focus_handle(cx))
+        } else if self.blame.read(cx).is_open() {
             (self.blame.clone().into(), self.blame.focus_handle(cx))
         } else if self.history.read(cx).is_open() {
             (self.history.clone().into(), self.history.focus_handle(cx))
@@ -296,10 +300,13 @@ impl Workspace {
             db_id,
             alias,
             commit,
+            jj: crate::jj::JjTab::default(),
             _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
         self.watch_tutorial_tab(cx);
+        let opened = self.tabs[self.tabs.len() - 1].repo.clone();
+        Self::detect_jj(&opened, window, cx);
         self.services.usage.record(&UsageEvent::RepoOpened);
         // Un worktree se abre junto a las demás pestañas de su repo.
         let mut ix = self.tabs.len() - 1;
@@ -413,6 +420,7 @@ impl Workspace {
                 }
             }
             RepoEvent::SnapshotChanged => {
+                self.refresh_jj(repo, window, cx);
                 self.refresh_extras(repo, cx);
                 self.sync_hosting(repo, false, cx);
                 self.sync_wip_diff(repo, window, cx);
@@ -925,7 +933,10 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn on_refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_refresh(&mut self, _: &Refresh, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_jj_view() {
+            view.update(cx, |view, cx| view.refresh(window, cx));
+        }
         if let Some(tab) = self.active_tab() {
             tab.repo.update(cx, Repository::reload);
         }

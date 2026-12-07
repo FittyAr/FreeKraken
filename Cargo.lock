@@ -2924,6 +2924,8 @@ dependencies = [
  "freekraken-history-view",
  "freekraken-hosting",
  "freekraken-i18n",
+ "freekraken-jj-cli",
+ "freekraken-jj-view",
  "freekraken-launcher",
  "freekraken-repo-state",
  "freekraken-settings",

@@ -637,8 +637,13 @@ impl Workspace {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab().map(|tab| tab.repo.read(cx));
         let has_repo = active.is_some();
-        let undo = active.and_then(|r| r.undo_label()).map(str::to_owned);
-        let redo = active.and_then(|r| r.redo_label()).map(str::to_owned);
+        // Con la vista jj a la vista, Deshacer y Rehacer usan su operation log.
+        let (undo, redo) = self.jj_undo_labels(cx).unwrap_or_else(|| {
+            (
+                active.and_then(|r| r.undo_label()).map(str::to_owned),
+                active.and_then(|r| r.redo_label()).map(str::to_owned),
+            )
+        });
         let has_stash = active
             .and_then(|r| r.snapshot())
             .is_some_and(|s| !s.refs.stashes.is_empty());
@@ -765,6 +770,20 @@ impl Workspace {
                     .tooltip(t("toolbar.terminal_tip"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
+            .when(self.active_is_jj(), |this| {
+                this.child(
+                    Button::new("jj-view")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::GitCommitHorizontal))
+                        .label(t("jj.switch"))
+                        .selected(self.active_jj_view().is_some())
+                        .tooltip(t("jj.switch_hint"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_jj_view(window, cx)),
+                        ),
+                )
+            })
             .children(self.render_prediction(cx))
             .child(div().flex_1())
             .child(
@@ -1464,6 +1483,7 @@ impl Render for Workspace {
                 }),
             )
             .map(|el| crate::extra_actions::register(el, cx))
+            .map(|el| crate::jj::register(el, cx))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))
