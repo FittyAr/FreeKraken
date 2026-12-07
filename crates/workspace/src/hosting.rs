@@ -781,7 +781,31 @@ impl Workspace {
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
         let accounts = self.hosting.accounts.clone();
+        let hosts: Vec<Option<Arc<dyn Host>>> = accounts
+            .iter()
+            .map(|(_, account)| self.host_for(account).ok())
+            .collect();
         let form = cx.new(|cx| PublishForm::new(accounts, &name, window, cx));
+        // Dónde más puede crearlo cada cuenta (organizaciones, grupos…).
+        let owners = cx.background_spawn(async move {
+            hosts
+                .iter()
+                .map(|host| {
+                    host.as_ref()
+                        .and_then(|h| h.owners().ok())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+        });
+        let weak = form.downgrade();
+        cx.spawn(async move |_, cx| {
+            let owners = owners.await;
+            let _ = weak.update(cx, |form, cx| {
+                form.owners = owners;
+                cx.notify();
+            });
+        })
+        .detach();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let publish = {
@@ -790,12 +814,12 @@ impl Workspace {
                     .primary()
                     .label(t("publish.start"))
                     .on_click(move |_, window, cx| {
-                        let (account, name, private) = form.read(cx).values(cx);
-                        if name.is_empty() {
+                        let (account, new) = form.read(cx).values(cx);
+                        if new.name.is_empty() {
                             return;
                         }
                         let _ = this.update(cx, |this, cx| {
-                            this.publish(&repo, &account, name, private, window, cx);
+                            this.publish(&repo, &account, new, window, cx);
                         });
                         window.close_dialog(cx);
                     })
@@ -825,17 +849,11 @@ impl Workspace {
         &mut self,
         repo: &Entity<Repository>,
         account: &Account,
-        name: String,
-        private: bool,
+        new: freekraken_hosting::NewRepo,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let host = self.host_for(account);
-        let new = freekraken_hosting::NewRepo {
-            name,
-            private,
-            ..freekraken_hosting::NewRepo::default()
-        };
         let task = cx.background_spawn(async move { host?.create_repo(&new) });
         let branch = self.current_branch(cx);
         let repo = repo.clone();
@@ -1630,7 +1648,13 @@ pub(crate) struct PublishForm {
     accounts: Vec<(i32, Account)>,
     selected: usize,
     name: Entity<InputState>,
+    description: Entity<InputState>,
     private: bool,
+    /// Organizaciones, grupos o workspaces de cada cuenta (mismo orden que
+    /// `accounts`), cuando llegan.
+    owners: Vec<Vec<String>>,
+    /// Dónde crearlo; `None` en la cuenta del usuario.
+    owner: Option<String>,
 }
 
 impl PublishForm {
@@ -1643,20 +1667,28 @@ impl PublishForm {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("publish.name")));
         let name = name.to_owned();
         input.update(cx, |input, cx| input.set_value(name, window, cx));
+        let description =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("publish.description")));
         Self {
             accounts,
             selected: 0,
             name: input,
+            description,
             private: true,
+            owners: Vec::new(),
+            owner: None,
         }
     }
 
-    fn values(&self, cx: &App) -> (Account, String, bool) {
-        (
-            self.accounts[self.selected].1.clone(),
-            self.name.read(cx).value().trim().to_owned(),
-            self.private,
-        )
+    fn values(&self, cx: &App) -> (Account, freekraken_hosting::NewRepo) {
+        let description = self.description.read(cx).value().trim().to_owned();
+        let new = freekraken_hosting::NewRepo {
+            name: self.name.read(cx).value().trim().to_owned(),
+            description: (!description.is_empty()).then_some(description),
+            private: self.private,
+            owner: self.owner.clone(),
+        };
+        (self.accounts[self.selected].1.clone(), new)
     }
 }
 
@@ -1675,11 +1707,36 @@ impl Render for PublishForm {
                             .selected(self.selected == ix)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = ix;
+                                this.owner = None;
                                 cx.notify();
                             }))
                     })),
             )
+            .when_some(
+                self.owners.get(self.selected).filter(|o| !o.is_empty()),
+                |this, owners| {
+                    let user = self.accounts[self.selected].1.username.clone();
+                    let choices = std::iter::once(None).chain(owners.iter().cloned().map(Some));
+                    this.child(
+                        h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .children(choices.enumerate().map(|(ix, owner)| {
+                                Button::new(("publish-owner", ix))
+                                    .xsmall()
+                                    .ghost()
+                                    .label(owner.clone().unwrap_or_else(|| user.clone()))
+                                    .selected(self.owner == owner)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.owner.clone_from(&owner);
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                },
+            )
             .child(Input::new(&self.name))
+            .child(Input::new(&self.description))
             .child(
                 gpui::component::checkbox::Checkbox::new("publish-private")
                     .label(t("publish.private"))

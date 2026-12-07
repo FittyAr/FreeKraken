@@ -661,6 +661,8 @@ clone:
   failed: "Could not clone"
   loading_repos: "Loading your accounts' repositories…"
   private: "private"
+  fork: "fork"
+  archived: "archived"
 
 init:
   prompt: "Create repository here"
@@ -839,6 +841,7 @@ launchpad:
   branch: "Branch: %{branch}"
 
 publish:
+  description: "Description (optional)"
   title: "Publish repository"
   name: "Repository name"
   private: "Private"

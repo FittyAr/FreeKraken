@@ -46,6 +46,26 @@ pub(crate) struct CloneForm {
     submodules: bool,
     /// Repos de las cuentas conectadas, para elegir en lugar de pegar la URL.
     pub(crate) repos: crate::hosting::Remote<Vec<freekraken_hosting::RemoteRepo>>,
+    /// URL del repo original cuando se eligió un fork de la lista: se añade
+    /// como `upstream` tras clonar.
+    upstream: Option<(String, String)>,
+}
+
+/// Repos de la lista con la cabecera de su propietario delante del primero
+/// de cada uno (la lista llega ordenada por nombre completo).
+fn with_owner_headers(
+    repos: &[freekraken_hosting::RemoteRepo],
+) -> Vec<(Option<&str>, &freekraken_hosting::RemoteRepo)> {
+    let mut last = None;
+    repos
+        .iter()
+        .map(|repo| {
+            let owner = repo.owner();
+            let header = (last != Some(owner)).then_some(owner);
+            last = Some(owner);
+            (header, repo)
+        })
+        .collect()
 }
 
 /// Carpeta que `git clone` crearía para `url`.
@@ -74,7 +94,16 @@ impl CloneForm {
             blobless: false,
             submodules: true,
             repos: crate::hosting::Remote::Idle,
+            upstream: None,
         }
+    }
+
+    /// `upstream` que añadir tras clonar, si la URL sigue siendo la del fork
+    /// elegido.
+    fn upstream(&self, cx: &gpui::App) -> Option<String> {
+        let url = self.url.read(cx).value();
+        let (fork, parent) = self.upstream.as_ref()?;
+        (url.trim() == fork).then(|| parent.clone())
     }
 
     fn options(&self, cx: &gpui::App) -> Option<CloneOptions> {
@@ -133,33 +162,52 @@ impl Render for CloneForm {
                         .border_1()
                         .border_color(theme.border)
                         .rounded(theme.radius)
-                        .children(repos.into_iter().enumerate().map(|(ix, repo)| {
-                            let url = repo.clone_url.clone();
-                            h_flex()
-                                .id(("clone-repo", ix))
-                                .px_2()
-                                .py_0p5()
-                                .gap_2()
-                                .text_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.list_hover))
-                                .child(div().flex_1().truncate().child(repo.full_name))
-                                .when(repo.private, |this| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(t("clone.private")),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let url = url.clone();
-                                    this.url.update(cx, |input, cx| {
-                                        input.set_value(url, window, cx);
-                                    });
-                                    cx.notify();
-                                }))
-                        })),
+                        .children(with_owner_headers(&repos).into_iter().enumerate().map(
+                            |(ix, (header, repo))| {
+                                let url = repo.clone_url.clone();
+                                let parent = repo.parent_clone_url.clone();
+                                let tag = |key: &str| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(t(key))
+                                };
+                                let row = h_flex()
+                                    .id(("clone-repo", ix))
+                                    .px_2()
+                                    .py_0p5()
+                                    .gap_2()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.list_hover))
+                                    .child(div().flex_1().truncate().child(repo.full_name.clone()))
+                                    .when(repo.fork, |this| this.child(tag("clone.fork")))
+                                    .when(repo.archived, |this| this.child(tag("clone.archived")))
+                                    .when(repo.private, |this| this.child(tag("clone.private")))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let url = url.clone();
+                                        this.upstream =
+                                            parent.clone().map(|parent| (url.clone(), parent));
+                                        this.url.update(cx, |input, cx| {
+                                            input.set_value(url, window, cx);
+                                        });
+                                        cx.notify();
+                                    }));
+                                v_flex()
+                                    .when_some(header, |this, owner| {
+                                        this.child(
+                                            div()
+                                                .px_2()
+                                                .pt_1()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(theme.muted_foreground)
+                                                .child(owner.to_owned()),
+                                        )
+                                    })
+                                    .child(row)
+                            },
+                        )),
                 )
             })
             .child(Input::new(&self.parent))
@@ -252,7 +300,10 @@ impl Workspace {
                         let Some(options) = form.read(cx).options(cx) else {
                             return;
                         };
-                        let _ = this.update(cx, |this, cx| this.start_clone(options, window, cx));
+                        let upstream = form.read(cx).upstream(cx);
+                        let _ = this.update(cx, |this, cx| {
+                            this.start_clone(options, upstream, window, cx);
+                        });
                         window.close_dialog(cx);
                     })
             };
@@ -276,9 +327,11 @@ impl Workspace {
     }
 
     /// Clona en segundo plano y abre el repo al terminar.
+    /// Con `upstream` (al clonar un fork), lo añade como remoto `upstream`.
     pub fn start_clone(
         &mut self,
         options: CloneOptions,
+        upstream: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -294,9 +347,16 @@ impl Workspace {
         let task = cx.background_spawn({
             let cancel = cancel.clone();
             async move {
-                freekraken_git_cli::clone(&options, &base, &cancel, &mut |p| {
+                let cloned = freekraken_git_cli::clone(&options, &base, &cancel, &mut |p| {
                     let _ = tx.unbounded_send(p);
-                })
+                })?;
+                if let Some(url) = upstream {
+                    // Sin `upstream` el clon sigue sirviendo: solo se avisa.
+                    if let Err(err) = base.at(options.dest.clone()).remote_add("upstream", &url) {
+                        tracing::warn!(%err, "no se pudo añadir upstream al fork clonado");
+                    }
+                }
+                Ok::<_, freekraken_git::GitError>(cloned)
             }
         });
         let job_task = cx.spawn_in(window, async move |this, cx| {
@@ -957,7 +1017,7 @@ pub(crate) fn check_init_target(path: &Path, home: &Path) -> InitCheck {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use super::{InitCheck, check_init_target, repo_name_from_url};
+    use super::{InitCheck, check_init_target, repo_name_from_url, with_owner_headers};
 
     #[test]
     fn init_targets_are_checked() {
@@ -994,6 +1054,20 @@ mod tests {
 
         let root = home.ancestors().last().unwrap();
         assert_eq!(check_init_target(root, &home), InitCheck::Refused);
+    }
+
+    #[test]
+    fn account_repos_are_grouped_by_owner() {
+        let repo = |name: &str| freekraken_hosting::RemoteRepo {
+            full_name: name.into(),
+            ..freekraken_hosting::RemoteRepo::default()
+        };
+        let repos = [repo("ana/a"), repo("ana/b"), repo("equipo/c")];
+        let headers: Vec<Option<&str>> = with_owner_headers(&repos)
+            .into_iter()
+            .map(|(header, _)| header)
+            .collect();
+        assert_eq!(headers, [Some("ana"), None, Some("equipo")]);
     }
 
     #[test]
