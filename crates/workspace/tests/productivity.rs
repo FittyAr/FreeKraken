@@ -385,3 +385,28 @@ fn profiles_switch_without_restarting(cx: &mut TestAppContext) {
         assert!((w.settings().appearance.zoom - 1.0).abs() < 1e-6);
     });
 }
+
+// ── Tags ─────────────────────────────────────────────────────────────────
+
+/// El diálogo de tag nuevo propone el siguiente según los tags de versión.
+#[gpui::test]
+fn the_next_tag_is_suggested_from_the_version_tags(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Primero");
+    let dir = tempfile::tempdir().unwrap();
+    let (ws, cx) = open_repo(cx, &repo, &dir);
+    assert_eq!(ws.read_with(cx, Workspace::next_tag_suggestion), None);
+
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("a.txt", "b\n", "Segundo");
+    repo.git(&["tag", "-a", "v1.2.0", "-m", "Versión 1.2"]);
+    repo.git(&["tag", "borrador"]);
+    let active = ws.read_with(cx, |w, _| w.active_repo()).unwrap();
+    active.update(cx, freekraken_repo_state::Repository::reload);
+    cx.run_until_parked();
+    let next = ws.read_with(cx, Workspace::next_tag_suggestion).unwrap();
+    assert_eq!(next.latest, "v1.2.0");
+    assert_eq!(next.patch, "v1.2.1");
+    assert_eq!(next.minor, "v1.3.0");
+    assert_eq!(next.major, "v2.0.0");
+}

@@ -380,6 +380,7 @@ ops:
   new_branch_title: "Nueva rama"
   new_branch_placeholder: "nombre-de-la-rama"
   new_tag_title: "Nuevo tag"
+  new_tag_title_next: "Nuevo tag (el último es %{latest}; siguientes: %{patch}, %{minor} o %{major})"
   new_tag_placeholder: "v1.0.0"
   merge: "Fusionar %{name}"
   squash: "Squash de %{name}"

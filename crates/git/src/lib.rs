@@ -12,6 +12,7 @@ mod lfs;
 mod oid;
 mod progress_state;
 mod refs;
+mod tag_version;
 mod trailers;
 mod whitespace;
 mod worktree;
@@ -30,6 +31,7 @@ pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
     Worktree, sanitize_branch_name,
 };
+pub use tag_version::{NextTags, next_tags};
 pub use trailers::{Person, take_co_authors, with_co_authors};
 pub use worktree::{
     LineSide, WipFile, WipSide, WorkingStatus, change_blocks, changes_between, partial_patch,

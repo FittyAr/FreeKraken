@@ -380,6 +380,7 @@ ops:
   new_branch_title: "New branch"
   new_branch_placeholder: "branch-name"
   new_tag_title: "New tag"
+  new_tag_title_next: "New tag (the latest is %{latest}; next: %{patch}, %{minor} or %{major})"
   new_tag_placeholder: "v1.0.0"
   merge: "Merge %{name}"
   squash: "Squash %{name}"
