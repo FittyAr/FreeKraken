@@ -29,17 +29,34 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, name: &str) -> Result<(), KeyringError>;
 }
 
-/// Llavero del sistema.
-#[derive(Debug, Default)]
-pub struct KeyringSecrets;
+/// Llavero del sistema, bajo el servicio del perfil.
+#[derive(Debug)]
+pub struct KeyringSecrets {
+    service: String,
+}
 
-fn entry(name: &str) -> Result<keyring::Entry, KeyringError> {
-    keyring::Entry::new(SERVICE, name).map_err(|err| KeyringError(err.to_string()))
+impl Default for KeyringSecrets {
+    fn default() -> Self {
+        Self::new(SERVICE)
+    }
+}
+
+impl KeyringSecrets {
+    /// Llavero bajo `service` (uno por perfil).
+    pub fn new(service: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+        }
+    }
+
+    fn entry(&self, name: &str) -> Result<keyring::Entry, KeyringError> {
+        keyring::Entry::new(&self.service, name).map_err(|err| KeyringError(err.to_string()))
+    }
 }
 
 impl SecretStore for KeyringSecrets {
     fn get(&self, name: &str) -> Result<Option<String>, KeyringError> {
-        match entry(name)?.get_password() {
+        match self.entry(name)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(KeyringError(err.to_string())),
@@ -47,13 +64,13 @@ impl SecretStore for KeyringSecrets {
     }
 
     fn set(&self, name: &str, secret: &str) -> Result<(), KeyringError> {
-        entry(name)?
+        self.entry(name)?
             .set_password(secret)
             .map_err(|err| KeyringError(err.to_string()))
     }
 
     fn delete(&self, name: &str) -> Result<(), KeyringError> {
-        match entry(name)?.delete_credential() {
+        match self.entry(name)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(KeyringError(err.to_string())),
         }

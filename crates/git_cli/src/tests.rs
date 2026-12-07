@@ -1671,3 +1671,54 @@ fn gc_packs_the_loose_objects() {
     // Sigue siendo el mismo historial.
     assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2");
 }
+
+/// El mantenimiento programado se registra en la configuración global del
+/// usuario aunque git tenga otra (la de un perfil). El programador del
+/// sistema se sustituye por `true` con la variable de test de git.
+#[test]
+fn maintenance_can_be_scheduled_and_unregistered() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let profile = repo.path().join("perfil.gitconfig");
+    std::fs::write(&profile, "").unwrap();
+    let git = cli(&repo)
+        .without_env("GIT_CONFIG_GLOBAL")
+        .with_env("GIT_CONFIG_GLOBAL", &profile)
+        .with_env(
+            "GIT_TEST_MAINT_SCHEDULER",
+            "crontab:true,systemd-timer:true,launchctl:true,schtasks:true",
+        );
+    assert!(!git.maintenance_scheduled());
+    git.schedule_maintenance(true).unwrap();
+    assert!(git.maintenance_scheduled());
+    // Quedó en la global del usuario (HOME), no en la del perfil.
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), "");
+    let global = std::fs::read_to_string(repo.path().join(".gitconfig")).unwrap();
+    assert!(global.contains("[maintenance]"), "{global}");
+    git.schedule_maintenance(false).unwrap();
+    assert!(!git.maintenance_scheduled());
+}
+
+#[test]
+fn files_are_created_and_deleted_inside_the_repo_only() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let git = cli(&repo);
+    let created = git.create_file(Path::new("docs/nuevo.md")).unwrap();
+    assert_eq!(created, repo.path().join("docs/nuevo.md"));
+    assert_eq!(std::fs::read_to_string(&created).unwrap(), "");
+    // Ya existe, o se sale del repo: no.
+    assert!(git.create_file(Path::new("docs/nuevo.md")).is_err());
+    assert!(git.create_file(Path::new("../fuera.txt")).is_err());
+    assert!(git.create_file(Path::new(".git/config")).is_err());
+    assert!(git.delete_file(Path::new("../a.txt")).is_err());
+    assert!(git.delete_file(Path::new("docs")).is_err());
+
+    git.delete_file(Path::new("a.txt")).unwrap();
+    assert!(!repo.path().join("a.txt").exists());
+    let (_, unstaged) = status_of(&repo);
+    assert!(
+        unstaged.contains(&("a.txt".to_owned(), 'D')),
+        "{unstaged:?}"
+    );
+}

@@ -3,6 +3,9 @@
 //! con el ratón (doble clic: palabra; triple: línea) y se copia con
 //! Ctrl+Mayús+C (⌘C en macOS).
 //!
+//! Ctrl+Espacio completa órdenes `git` (subórdenes, ramas, etiquetas y
+//! remotos del repo) sin depender de la configuración del shell.
+//!
 //! Con el lector de pantalla activo, la terminal expone también el historial
 //! fuera de pantalla y anuncia sola la salida nueva cuando tiene el foco (ver
 //! [`a11y`]).
@@ -19,6 +22,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -31,6 +35,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
+use freekraken_complete::git::{self as git_complete, GitWords};
 use freekraken_i18n::{t, t_with};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -69,7 +74,22 @@ pub struct TerminalOptions {
     /// Programa y argumentos que se lanzan en lugar del shell (un agente de
     /// código). La terminal termina cuando termina el programa.
     pub command: Option<Vec<String>>,
+    /// Familia de la fuente; sin valor, la monoespaciada del tema.
+    pub font_family: Option<String>,
+    pub cursor: CursorShape,
 }
+
+/// Forma del cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+/// De dónde salen las ramas, etiquetas y remotos para completar.
+pub type WordsSource = Rc<dyn Fn(&App) -> GitWords>;
 
 /// Puente de los eventos del hilo del PTY al hilo de la interfaz.
 #[derive(Clone)]
@@ -131,6 +151,12 @@ pub struct TerminalView {
     /// Se está arrastrando una selección.
     selecting: bool,
     speech: Speech,
+    font_family: Option<String>,
+    cursor_shape: CursorShape,
+    words: Option<WordsSource>,
+    /// Candidatos de la última vez que se completó, mientras no se teclee
+    /// otra cosa.
+    completions: Vec<String>,
 }
 
 /// Lo del lector de pantalla: anuncios de la salida nueva (ver
@@ -204,6 +230,10 @@ impl TerminalView {
                 enabled: options.announce_output,
                 ..Speech::default()
             },
+            font_family: options.font_family.clone().filter(|f| !f.trim().is_empty()),
+            cursor_shape: options.cursor,
+            words: None,
+            completions: Vec::new(),
         }
     }
 
@@ -227,6 +257,10 @@ impl TerminalView {
                 enabled: options.announce_output,
                 ..Speech::default()
             },
+            font_family: options.font_family.clone().filter(|f| !f.trim().is_empty()),
+            cursor_shape: options.cursor,
+            words: None,
+            completions: Vec::new(),
         }
     }
 
@@ -284,6 +318,58 @@ impl TerminalView {
             sender,
             _events: events,
         })
+    }
+
+    /// Ramas, etiquetas y remotos que ofrece Ctrl+Espacio tras `git`.
+    pub fn set_words_source(&mut self, source: WordsSource) {
+        self.words = Some(source);
+    }
+
+    /// Candidatos que se muestran tras completar.
+    pub fn completions(&self) -> &[String] {
+        &self.completions
+    }
+
+    /// Completa la orden `git` de la línea del cursor: escribe lo común a
+    /// los candidatos y, si hay varios, los muestra.
+    pub fn complete_git(&mut self, cx: &mut Context<Self>) {
+        let line = self
+            .with_term(|t| {
+                let cursor = t.grid().cursor.point;
+                line_before(t.grid(), cursor)
+            })
+            .unwrap_or_default();
+        let words = self.words.as_ref().map_or_default(|f| f(cx));
+        match git_complete::complete(&line, &words) {
+            Some(done) => {
+                if !done.insert.is_empty() {
+                    self.write(done.insert.into_bytes());
+                }
+                self.completions = if done.candidates.len() > 1 {
+                    done.candidates
+                } else {
+                    Vec::new()
+                };
+            }
+            None => self.completions.clear(),
+        }
+        cx.notify();
+    }
+
+    /// Fila y columna de la barra del cursor, si se pinta como barra.
+    fn cursor_bar(&self, focused: bool) -> Option<(usize, usize)> {
+        if !focused || self.cursor_shape != CursorShape::Bar {
+            return None;
+        }
+        let (line, column) = self
+            .with_term(|t| {
+                let content = t.renderable_content();
+                let point = content.cursor.point;
+                (content.mode.contains(TermMode::SHOW_CURSOR) && content.display_offset == 0)
+                    .then_some((point.line.0, point.column.0))
+            })
+            .flatten()?;
+        Some((usize::try_from(line).ok()?, column))
     }
 
     /// Por qué no arrancó el shell.
@@ -465,6 +551,15 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        if m.control && !m.shift && !m.alt && keystroke.key == "space" {
+            self.complete_git(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !self.completions.is_empty() {
+            self.completions.clear();
+            cx.notify();
+        }
         let paste = shortcut && keystroke.key == "v";
         if paste {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -584,6 +679,7 @@ impl TerminalView {
         let Some(session) = &self.session else {
             return (Vec::new(), None);
         };
+        let shape = self.cursor_shape;
         let term = session.term.lock();
         let content = term.renderable_content();
         let offset = i32::try_from(content.display_offset).unwrap_or(0);
@@ -624,25 +720,33 @@ impl TerminalView {
             if is_cursor {
                 cursor_cell = Some((row, text.chars().count()));
             }
-            if is_cursor && focused {
+            // Bloque: se invierte la celda. Barra: el borde izquierdo se
+            // pinta aparte (ver `render`). Subrayado: una raya gruesa.
+            let block = is_cursor && focused && shape == CursorShape::Block;
+            if block {
                 std::mem::swap(&mut fg, &mut bg);
                 bg = base.cursor;
             }
+            let cursor_line = is_cursor && (!focused || shape == CursorShape::Underline);
             let style = HighlightStyle {
                 color: Some(fg),
-                background_color: (bg != base.background || is_cursor).then_some(bg),
+                background_color: (bg != base.background || block).then_some(bg),
                 font_weight: cell.flags.contains(Flags::BOLD).then_some(FontWeight::BOLD),
                 font_style: cell
                     .flags
                     .contains(Flags::ITALIC)
                     .then_some(FontStyle::Italic),
-                underline: (cell.flags.intersects(Flags::ALL_UNDERLINES)
-                    || (is_cursor && !focused))
-                    .then(|| UnderlineStyle {
-                        thickness: px(1.),
-                        color: Some(fg),
-                        wavy: cell.flags.contains(Flags::UNDERCURL),
-                    }),
+                underline: (cell.flags.intersects(Flags::ALL_UNDERLINES) || cursor_line).then(
+                    || UnderlineStyle {
+                        thickness: px(if cursor_line && focused { 2. } else { 1. }),
+                        color: Some(if cursor_line && focused {
+                            base.cursor
+                        } else {
+                            fg
+                        }),
+                        wavy: cell.flags.contains(Flags::UNDERCURL) && !cursor_line,
+                    },
+                ),
                 strikethrough: cell
                     .flags
                     .contains(Flags::STRIKEOUT)
@@ -669,6 +773,28 @@ impl TerminalView {
         }
         (rows, cursor_cell)
     }
+}
+
+/// Texto de la línea de `point` hasta su columna, sin quitar los espacios
+/// del final (cuentan para saber si se empieza una palabra nueva).
+fn line_before(grid: &Grid<Cell>, point: GridPoint) -> String {
+    let row = &grid[point.line];
+    let mut text = String::new();
+    for column in 0..point.column.0.min(grid.columns()) {
+        let cell = &row[Column(column)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        text.push(if cell.c == '\0' || cell.c == '\t' {
+            ' '
+        } else {
+            cell.c
+        });
+    }
+    text
 }
 
 /// Texto de una línea de la rejilla, sin el relleno del final.
@@ -794,9 +920,16 @@ fn window_size(size: GridSize, font_size: f32) -> WindowSize {
 }
 
 impl Render for TerminalView {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "la rejilla, sus capas y los eventos se montan juntos"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let family = theme.mono_font_family.clone();
+        let family: gpui::SharedString = self
+            .font_family
+            .clone()
+            .map_or_else(|| theme.mono_font_family.clone(), Into::into);
         let font_size = px(self.font_size);
         let font_id = window.text_system().resolve_font(&font(family.clone()));
         let cell_width = window
@@ -813,6 +946,8 @@ impl Render for TerminalView {
             dark: theme.is_dark(),
         };
         let (rows, cursor) = self.rows(focused, base);
+        let bar = self.cursor_bar(focused);
+        let completions = self.completions.join("  ");
         let (a11y_lines, a11y_cursor) = self.a11y_lines(&rows, cursor, focused, window);
         let announcement = self.speech.announcement.clone().filter(|_| focused);
         let view = cx.entity().downgrade();
@@ -887,6 +1022,14 @@ impl Render for TerminalView {
                     .whitespace_nowrap()
                     .child(StyledText::new(text).with_highlights(styles))
             }))
+            .children(overlays(
+                bar,
+                &completions,
+                padding,
+                cell_width,
+                line_height,
+                &theme,
+            ))
             .when(exited, |this| {
                 let text = match &error {
                     Some(err) => t_with("terminal.failed", &[("error", err)]),
@@ -895,6 +1038,55 @@ impl Render for TerminalView {
                 this.child(div().text_color(theme.muted_foreground).child(text))
             })
     }
+}
+
+/// Lo que se pinta encima de la rejilla: la barra del cursor y la lista de
+/// candidatos de la última vez que se completó.
+fn overlays(
+    bar: Option<(usize, usize)>,
+    completions: &str,
+    padding: f32,
+    cell_width: f32,
+    line_height: f32,
+    theme: &gpui::component::Theme,
+) -> Vec<gpui::AnyElement> {
+    let mut elements = Vec::new();
+    if let Some((line, column)) = bar {
+        #[allow(clippy::cast_precision_loss, reason = "columnas y filas pequeñas")]
+        let (left, top) = (
+            padding + column as f32 * cell_width,
+            padding + line as f32 * line_height,
+        );
+        elements.push(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(2.))
+                .h(px(line_height))
+                .bg(theme.primary)
+                .into_any_element(),
+        );
+    }
+    if !completions.is_empty() {
+        elements.push(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .px(px(padding))
+                .bg(theme.secondary)
+                .text_color(theme.secondary_foreground)
+                .border_t_1()
+                .border_color(theme.border)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(completions.to_owned())
+                .into_any_element(),
+        );
+    }
+    elements
 }
 
 #[cfg(test)]

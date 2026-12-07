@@ -78,6 +78,10 @@ requiere = "requiere"
 posible = "posible"
 importan = "importan"
 frase = "frase"
+confirme = "confirme"
+pase = "pase"
+ser = "ser"
+Patrones = "Patrones"
 
 [files]
 # La prosa en español (Markdown) no se revisa; solo código y configuración.

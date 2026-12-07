@@ -36,13 +36,19 @@ impl Workspace {
     pub(crate) fn intercept_window_close(window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |this, cx| !this.hide_instead_of_closing(window, cx))
-                .unwrap_or(true)
+            this.update(cx, |this, cx| {
+                // Cambios sin guardar en el editor: no se cierra todavía.
+                !this.warn_unsaved_edits(window, cx) && !this.hide_instead_of_closing(window, cx)
+            })
+            .unwrap_or(true)
         });
     }
 
     /// Cierra la ventana (botón de la barra de título propia).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.warn_unsaved_edits(window, cx) {
+            return;
+        }
         if !self.hide_instead_of_closing(window, cx) {
             window.remove_window();
         }

@@ -356,6 +356,7 @@ impl WelcomeForm {
 }
 
 impl Render for WelcomeForm {
+    #[allow(clippy::too_many_lines, reason = "el formulario se monta de una vez")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let workspace = self.workspace.clone();
@@ -432,9 +433,22 @@ impl Render for WelcomeForm {
                     ),
             )
             .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .whitespace_normal()
+                    .child(t("welcome.accounts_hint")),
+            )
+            .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
+                    .child(action(
+                        "welcome-accounts",
+                        IconName::User,
+                        "welcome.accounts",
+                        Workspace::open_accounts,
+                    ))
                     .child(action(
                         "welcome-tutorial",
                         IconName::Star,

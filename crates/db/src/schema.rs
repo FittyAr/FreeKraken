@@ -126,6 +126,20 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    ai_usage (id) {
+        id -> Integer,
+        at_ms -> BigInt,
+        feature -> Text,
+        provider -> Text,
+        model -> Text,
+        sent_bytes -> BigInt,
+        received_bytes -> BigInt,
+        redacted -> Integer,
+        ok -> Bool,
+    }
+}
+
 diesel::joinable!(repository_accounts -> repositories (repository_id));
 diesel::joinable!(repo_settings -> repositories (repository_id));
 diesel::joinable!(repository_groups -> repositories (repository_id));
@@ -147,4 +161,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     hosting_cache,
     app_state,
     repo_settings,
+    ai_usage,
 );

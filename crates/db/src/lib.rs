@@ -6,6 +6,7 @@
 
 pub mod accounts;
 pub mod activity;
+pub mod ai_usage;
 pub mod app_state;
 pub mod audit;
 pub mod hosting_cache;

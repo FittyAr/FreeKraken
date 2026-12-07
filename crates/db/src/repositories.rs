@@ -239,6 +239,69 @@ pub fn remove(db: &Database, id: i32) -> Result<()> {
     })
 }
 
+/// Cambia la carpeta de un repo (se movió de sitio) y lo da por presente.
+pub fn set_path(db: &Database, id: i32, path: &Path) -> Result<()> {
+    let path = path.to_string_lossy().into_owned();
+    db.with(|conn| {
+        diesel::update(repositories::table.find(id))
+            .set((repositories::path.eq(path), repositories::missing.eq(false)))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+/// Renombra un grupo en todos sus repos. Si ya existía `new`, se juntan.
+pub fn rename_group(db: &Database, old: &str, new: &str) -> Result<()> {
+    let new = new.trim();
+    if new.is_empty() || new == old {
+        return Ok(());
+    }
+    db.transaction(|conn| {
+        let ids: Vec<i32> = repository_groups::table
+            .filter(repository_groups::group_name.eq(old))
+            .select(repository_groups::repository_id)
+            .load(conn)?;
+        for id in ids {
+            diesel::insert_or_ignore_into(repository_groups::table)
+                .values((
+                    repository_groups::repository_id.eq(id),
+                    repository_groups::group_name.eq(new),
+                ))
+                .execute(conn)?;
+        }
+        diesel::delete(repository_groups::table.filter(repository_groups::group_name.eq(old)))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+/// Borra un grupo: sus repos siguen en el gestor.
+pub fn delete_group(db: &Database, group: &str) -> Result<()> {
+    db.with(|conn| {
+        diesel::delete(repository_groups::table.filter(repository_groups::group_name.eq(group)))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+/// Quita del gestor (no del disco) todos los repos de un grupo. Devuelve
+/// cuántos.
+pub fn remove_group_repos(db: &Database, group: &str) -> Result<usize> {
+    db.transaction(|conn| {
+        let ids: Vec<i32> = repository_groups::table
+            .filter(repository_groups::group_name.eq(group))
+            .select(repository_groups::repository_id)
+            .load(conn)?;
+        diesel::delete(
+            repository_groups::table.filter(repository_groups::repository_id.eq_any(&ids)),
+        )
+        .execute(conn)?;
+        let removed = diesel::delete(repositories::table.filter(repositories::id.eq_any(&ids)))
+            .execute(conn)?;
+        Ok(removed)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +405,37 @@ mod tests {
 
         remove(&db, repo.id).unwrap();
         assert!(recent(&db, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn groups_can_be_renamed_deleted_and_emptied() {
+        let db = Database::open_in_memory().unwrap();
+        let a = touch(&db, Path::new("/code/a")).unwrap();
+        let b = touch(&db, Path::new("/code/b")).unwrap();
+        let c = touch(&db, Path::new("/code/c")).unwrap();
+        add_to_group(&db, a.id, "trabajo").unwrap();
+        add_to_group(&db, b.id, "trabajo").unwrap();
+        add_to_group(&db, b.id, "empleo").unwrap();
+        add_to_group(&db, c.id, "otros").unwrap();
+
+        rename_group(&db, "trabajo", "empleo").unwrap();
+        assert_eq!(groups(&db).unwrap(), ["empleo", "otros"]);
+        let in_empleo = all(&db)
+            .unwrap()
+            .iter()
+            .filter(|r| r.in_group("empleo"))
+            .count();
+        assert_eq!(in_empleo, 2);
+
+        delete_group(&db, "otros").unwrap();
+        assert_eq!(groups(&db).unwrap(), ["empleo"]);
+        assert_eq!(all(&db).unwrap().len(), 3);
+
+        assert_eq!(remove_group_repos(&db, "empleo").unwrap(), 2);
+        let left: Vec<_> = all(&db).unwrap().into_iter().map(|r| r.path).collect();
+        assert_eq!(left, ["/code/c"]);
+
+        set_path(&db, c.id, Path::new("/nuevo/c")).unwrap();
+        assert_eq!(all(&db).unwrap()[0].path, "/nuevo/c");
     }
 }

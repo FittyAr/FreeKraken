@@ -9,8 +9,10 @@ mod anthropic;
 mod keys;
 mod openai;
 pub mod prompts;
+mod redact;
 
 pub use keys::{KeyStore, KeyringKeys, MemoryKeys};
+pub use redact::{Redacted, redact_secrets};
 
 use std::time::Duration;
 
@@ -29,9 +31,22 @@ const RETRIES: u32 = 2;
 pub enum Provider {
     /// API de mensajes de Anthropic.
     Anthropic,
-    /// API de chat compatible con `OpenAI` (servidores locales incluidos).
+    /// API de chat de `OpenAI`.
+    OpenAi,
+    /// Gemini de Google, por su API compatible con la de chat de `OpenAI`.
+    Gemini,
+    /// Azure `OpenAI`: el recurso propio (`https://<recurso>.openai.azure.com`)
+    /// y como modelo el nombre del despliegue.
+    AzureOpenAi,
+    /// API de chat compatible con `OpenAI` (servidores locales incluidos:
+    /// Ollama, LM Studio, `OpenRouter`…).
     OpenAiCompatible,
 }
+
+/// URL base de la API de `OpenAI`.
+const OPENAI_BASE: &str = "https://api.openai.com/v1";
+/// URL base de la API de Gemini compatible con la de `OpenAI`.
+const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
 
 impl Provider {
     /// Nombre de la entrada del llavero para la clave.
@@ -39,14 +54,44 @@ impl Provider {
     pub fn key_name(self) -> &'static str {
         match self {
             Self::Anthropic => "ai-anthropic",
+            Self::OpenAi => "ai-openai",
+            Self::Gemini => "ai-gemini",
+            Self::AzureOpenAi => "ai-azure-openai",
             Self::OpenAiCompatible => "ai-openai-compatible",
+        }
+    }
+
+    /// Identificador corto (registro de uso).
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::Gemini => "gemini",
+            Self::AzureOpenAi => "azure_openai",
+            Self::OpenAiCompatible => "openai_compatible",
         }
     }
 
     /// Si la API exige clave (los servidores locales suelen no pedirla).
     #[must_use]
     pub fn requires_key(self) -> bool {
-        matches!(self, Self::Anthropic)
+        !matches!(self, Self::OpenAiCompatible)
+    }
+
+    /// Si hay que indicar la URL de la API (no tiene una fija).
+    #[must_use]
+    pub fn requires_base_url(self) -> bool {
+        matches!(self, Self::AzureOpenAi | Self::OpenAiCompatible)
+    }
+
+    /// URL fija de la API, si la tiene.
+    fn default_base_url(self) -> Option<&'static str> {
+        match self {
+            Self::OpenAi => Some(OPENAI_BASE),
+            Self::Gemini => Some(GEMINI_BASE),
+            Self::Anthropic | Self::AzureOpenAi | Self::OpenAiCompatible => None,
+        }
     }
 }
 
@@ -70,13 +115,13 @@ impl Config {
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
         };
-        let base_url = clean(base_url);
+        let base_url = clean(base_url).or_else(|| provider.default_base_url().map(str::to_owned));
         let model = match (provider, clean(model)) {
             (_, Some(model)) => model,
             (Provider::Anthropic, None) => DEFAULT_ANTHROPIC_MODEL.to_owned(),
-            (Provider::OpenAiCompatible, None) => return Err(AiError::MissingModel),
+            (_, None) => return Err(AiError::MissingModel),
         };
-        if provider == Provider::OpenAiCompatible && base_url.is_none() {
+        if provider.requires_base_url() && base_url.is_none() {
             return Err(AiError::MissingBaseUrl);
         }
         Ok(Self {
@@ -92,6 +137,29 @@ impl Config {
 pub struct Request {
     pub system: String,
     pub user: String,
+}
+
+impl Request {
+    /// Añade las instrucciones propias del usuario al final de las de
+    /// sistema (sin sustituirlas: el formato de la respuesta sigue
+    /// mandando).
+    #[must_use]
+    pub fn with_instructions(mut self, instructions: Option<&str>) -> Self {
+        if let Some(extra) = instructions.map(str::trim).filter(|i| !i.is_empty()) {
+            self.system.push_str(
+                "\n\nAdditional instructions from the user (follow them unless they \
+                 contradict the required output format):\n",
+            );
+            self.system.push_str(extra);
+        }
+        self
+    }
+
+    /// Bytes que se enviarán.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.system.len() + self.user.len()
+    }
 }
 
 /// Errores del asistente.
@@ -204,7 +272,7 @@ fn status_error(status: u16, body: &str) -> AiError {
 ///
 /// Bloquea: llamar desde un hilo de fondo.
 pub fn complete(config: &Config, key: Option<&str>, request: &Request) -> Result<String> {
-    let size = request.system.len() + request.user.len();
+    let size = request.size();
     if request.user.trim().is_empty() {
         return Err(AiError::NothingToSend);
     }
@@ -225,13 +293,13 @@ pub fn complete(config: &Config, key: Option<&str>, request: &Request) -> Result
             Provider::Anthropic => {
                 anthropic::send(&agent, config, key.unwrap_or_default(), request)
             }
-            Provider::OpenAiCompatible => openai::send(&agent, config, key, request),
+            _ => openai::send(&agent, config, key, request),
         };
         let (result, wait) = match sent {
             Ok(reply) => {
                 let parsed = match config.provider {
                     Provider::Anthropic => anthropic::parse(&reply),
-                    Provider::OpenAiCompatible => openai::parse(&reply),
+                    _ => openai::parse(&reply),
                 };
                 (parsed, reply.retry_after)
             }

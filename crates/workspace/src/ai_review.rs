@@ -12,7 +12,6 @@ use freekraken_diff_view::{BlockSuggestion, SuggestionConfidence};
 use freekraken_git_cli::{CommitGroup, CommitOptions, HunkRef, StagedFile, check_groups};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{Operation, Repository};
-use freekraken_settings::AiProvider;
 use freekraken_ui::{ButtonHint as _, IconName};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
@@ -344,14 +343,7 @@ impl Workspace {
 
     /// Nombre del destino de los datos para los avisos.
     pub(crate) fn ai_destination(&self) -> String {
-        let ai = &self.settings.ai;
-        match ai.provider {
-            AiProvider::Anthropic => "Anthropic".to_owned(),
-            AiProvider::OpenAiCompatible => ai
-                .base_url
-                .clone()
-                .unwrap_or_else(|| t("ai.compatible_server")),
-        }
+        crate::ai::destination(&self.settings.ai)
     }
 
     /// Explica los commits entre los dos de la comparación abierta.

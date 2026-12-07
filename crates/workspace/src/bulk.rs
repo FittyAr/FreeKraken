@@ -1,16 +1,20 @@
 //! Espacios de trabajo locales: los grupos del gestor de repos con acciones
-//! sobre todos sus repos a la vez (abrirlos, fetch o pull).
+//! sobre todos sus repos a la vez (abrirlos, fetch, pull, clonar varios en
+//! el grupo, localizar los que se movieron y quitarlos del gestor), además de
+//! renombrar y eliminar el grupo.
 //!
 //! Fetch y pull corren uno tras otro en segundo plano con el `git` de la app
 //! (askpass incluido), estén o no abiertos; al terminar se recargan las
 //! pestañas afectadas y el resumen va al Activity Log.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
+use freekraken_db::repositories;
 use freekraken_i18n::{t, t_with};
 use freekraken_telemetry::ACTIVITY_TARGET;
-use gpui::{AppContext as _, Context, Window};
+use gpui::{AppContext as _, Context, PathPromptOptions, Window};
 
 use crate::Workspace;
 
@@ -20,6 +24,7 @@ pub enum BulkAction {
     Open,
     Fetch,
     Pull,
+    Clone,
 }
 
 /// Acción en lote en curso.
@@ -73,7 +78,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.bulk.is_some() {
+        // Clonar necesita las URLs: va por `run_bulk_clone`.
+        if self.bulk.is_some() || action == BulkAction::Clone {
             return;
         }
         let repos = self.group_repos(group);
@@ -144,6 +150,266 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Pide un nombre nuevo para el grupo.
+    pub(crate) fn prompt_rename_group(
+        &mut self,
+        group: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_text(
+            t("bulk.rename_title"),
+            t("home.group_placeholder"),
+            group.clone(),
+            Rc::new(move |this, value, _, cx| {
+                let (old, new) = (group.clone(), value.trim().to_owned());
+                this.update_repo(move |db| repositories::rename_group(db, &old, &new), cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Confirma y borra el grupo (sus repos siguen en el gestor).
+    pub(crate) fn confirm_delete_group(
+        &mut self,
+        group: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm(
+            t("bulk.delete_group_title"),
+            t_with("bulk.delete_group_body", &[("group", &group)]),
+            t("bulk.delete_group_ok"),
+            true,
+            Rc::new(
+                move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    let group = group.clone();
+                    this.update_repo(move |db| repositories::delete_group(db, &group), cx);
+                },
+            ),
+            window,
+            cx,
+        );
+    }
+
+    /// Confirma y quita del gestor todos los repos del grupo (no los borra
+    /// del disco).
+    pub(crate) fn confirm_remove_group_repos(
+        &mut self,
+        group: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self
+            .home
+            .repos
+            .iter()
+            .filter(|r| r.in_group(&group))
+            .count();
+        self.confirm(
+            t("bulk.remove_title"),
+            freekraken_i18n::t_count("bulk.remove_body", count, &[("group", &group)]),
+            t("bulk.remove_ok"),
+            true,
+            Rc::new(
+                move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    let group = group.clone();
+                    this.update_repo(
+                        move |db| repositories::remove_group_repos(db, &group).map(|_| ()),
+                        cx,
+                    );
+                },
+            ),
+            window,
+            cx,
+        );
+    }
+
+    /// Pide una carpeta y busca en ella (y en sus subcarpetas directas) los
+    /// repos del grupo que ya no están donde estaban, por el nombre de su
+    /// carpeta.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "misma firma que las demás acciones del menú del grupo"
+    )]
+    pub(crate) fn locate_group(
+        &mut self,
+        group: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let missing: Vec<(i32, PathBuf)> = self
+            .home
+            .repos
+            .iter()
+            .filter(|r| r.in_group(&group) && r.missing)
+            .map(|r| (r.id, PathBuf::from(&r.path)))
+            .collect();
+        if missing.is_empty() {
+            crate::view::notify_info(window, t("bulk.locate_none_missing"), cx);
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("bulk.locate_prompt").into()),
+        });
+        let db = self.services.db.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(root) = paths.into_iter().next() else {
+                return;
+            };
+            let total = missing.len();
+            let found = cx
+                .background_spawn(async move {
+                    let mut found = 0;
+                    for (id, old) in missing {
+                        let Some(name) = old.file_name() else {
+                            continue;
+                        };
+                        if let Some(path) = locate_in(&root, name) {
+                            match repositories::set_path(&db, id, &path) {
+                                Ok(()) => found += 1,
+                                Err(err) => tracing::warn!(%err, "no se pudo mover el repo"),
+                            }
+                        }
+                    }
+                    found
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let message = t_with(
+                    "bulk.locate_done",
+                    &[("found", &found.to_string()), ("total", &total.to_string())],
+                );
+                tracing::info!(target: ACTIVITY_TARGET, "{message}");
+                crate::view::notify_info(window, message, cx);
+                this.reload_repos(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Pide las URLs y la carpeta, y clona los repos uno tras otro dentro
+    /// del grupo.
+    pub(crate) fn prompt_bulk_clone(
+        &mut self,
+        group: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_text(
+            t_with("bulk.clone_title", &[("group", &group)]),
+            t("bulk.clone_placeholder"),
+            String::new(),
+            Rc::new(move |_, value, window, cx| {
+                let urls = parse_urls(&value);
+                if urls.is_empty() {
+                    return;
+                }
+                let paths = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(t("bulk.clone_prompt").into()),
+                });
+                let group = group.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = paths.await else {
+                        return;
+                    };
+                    let Some(parent) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.run_bulk_clone(group, urls, parent, window, cx);
+                    });
+                })
+                .detach();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Clona `urls` en `parent`, los añade al gestor y al grupo.
+    pub fn run_bulk_clone(
+        &mut self,
+        group: String,
+        urls: Vec<String>,
+        parent: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bulk.is_some() || urls.is_empty() {
+            return;
+        }
+        let label = action_label(BulkAction::Clone);
+        tracing::info!(
+            target: ACTIVITY_TARGET,
+            "{}",
+            freekraken_i18n::t_count("bulk.started", urls.len(), &[("action", &label), ("group", &group)])
+        );
+        self.bulk = Some(BulkJob {
+            group: group.clone(),
+            action: BulkAction::Clone,
+            done: 0,
+            total: urls.len(),
+            failures: Vec::new(),
+        });
+        let base = self.base_git(&parent);
+        let db = self.services.db.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            for input in urls {
+                let name =
+                    crate::repo_tools::repo_name_from_url(&input).unwrap_or_else(|| input.clone());
+                let dest = parent.join(&name);
+                let (base, db, group) = (base.clone(), db.clone(), group.clone());
+                let result = cx
+                    .background_spawn(async move {
+                        // Las mismas reglas que el diálogo de clonado:
+                        // `dueño/repo` y nada que git tome por una opción.
+                        let url = crate::repo_tools::clone_url(&input)?;
+                        let options = freekraken_git_cli::CloneOptions {
+                            url,
+                            dest: dest.clone(),
+                            ..Default::default()
+                        };
+                        let cancel = AtomicBool::new(false);
+                        freekraken_git_cli::clone(&options, &base, &cancel, &mut |_| {})
+                            .map_err(|e| e.to_string())?;
+                        let repo = repositories::touch(&db, &dest).map_err(|e| e.to_string())?;
+                        repositories::add_to_group(&db, repo.id, &group).map_err(|e| e.to_string())
+                    })
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    if let Some(job) = &mut this.bulk {
+                        job.done += 1;
+                        if let Err(message) = result {
+                            tracing::warn!(target: ACTIVITY_TARGET, "{name}: {message}");
+                            job.failures.push((name, message));
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_bulk(&[], window, cx);
+                this.reload_repos(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn finish_bulk(&mut self, touched: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(job) = self.bulk.take() else { return };
         // Las pestañas abiertas de esos repos ven las ramas nuevas.
@@ -190,5 +456,63 @@ fn action_label(action: BulkAction) -> String {
         BulkAction::Open => t("bulk.open"),
         BulkAction::Fetch => t("bulk.fetch"),
         BulkAction::Pull => t("bulk.pull"),
+        BulkAction::Clone => t("bulk.clone"),
+    }
+}
+
+/// Busca el repo `name` en `root` o en una de sus subcarpetas directas.
+pub(crate) fn locate_in(root: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
+    let direct = root.join(name);
+    if crate::home::looks_like_repo(&direct) {
+        return Some(direct);
+    }
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path().join(name))
+        .filter(|p| crate::home::looks_like_repo(p))
+        .collect();
+    dirs.sort();
+    dirs.into_iter().next()
+}
+
+/// URLs de una lista escrita a mano (separadas por espacios, comas o
+/// saltos de línea), sin repetir.
+pub(crate) fn parse_urls(text: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for url in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let url = url.trim();
+        if !url.is_empty() && !urls.iter().any(|u| u == url) {
+            urls.push(url.to_owned());
+        }
+    }
+    urls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn moved_repos_are_found_by_folder_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a/.git")).unwrap();
+        std::fs::create_dir_all(dir.path().join("grupo/b/.git")).unwrap();
+        std::fs::create_dir_all(dir.path().join("c")).unwrap();
+        let find = |name: &str| locate_in(dir.path(), std::ffi::OsStr::new(name));
+        assert_eq!(find("a"), Some(dir.path().join("a")));
+        assert_eq!(find("b"), Some(dir.path().join("grupo/b")));
+        assert_eq!(find("c"), None);
+        assert_eq!(find("d"), None);
+    }
+
+    #[test]
+    fn url_lists_are_split_and_deduplicated() {
+        assert_eq!(
+            parse_urls("https://x/a.git, git@x:b.git\nhttps://x/a.git  ;"),
+            ["https://x/a.git", "git@x:b.git"]
+        );
     }
 }

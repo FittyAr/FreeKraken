@@ -1,8 +1,27 @@
-//! API de chat compatible con `OpenAI` (`POST {base}/chat/completions`).
+//! API de chat compatible con `OpenAI` (`POST {base}/chat/completions`):
+//! `OpenAI`, Gemini, Azure `OpenAI` (API v1 del recurso, con la clave en
+//! `api-key`) y servidores compatibles.
 
 use serde_json::{Value, json};
 
-use crate::{AiError, Config, Reply, Request, Result, read_reply, status_error};
+use crate::{AiError, Config, Provider, Reply, Request, Result, read_reply, status_error};
+
+/// URL de la petición. En Azure se usa la API v1 del recurso
+/// (`<recurso>/openai/v1/chat/completions`), que lleva el despliegue como
+/// modelo.
+pub(crate) fn endpoint(config: &Config) -> Result<String> {
+    let base = config
+        .base_url
+        .as_deref()
+        .ok_or(AiError::MissingBaseUrl)?
+        .trim_end_matches('/');
+    Ok(match config.provider {
+        Provider::AzureOpenAi if !base.ends_with("/openai/v1") => {
+            format!("{base}/openai/v1/chat/completions")
+        }
+        _ => format!("{base}/chat/completions"),
+    })
+}
 
 pub(crate) fn body(config: &Config, request: &Request) -> Value {
     json!({
@@ -20,16 +39,13 @@ pub(crate) fn send(
     key: Option<&str>,
     request: &Request,
 ) -> Result<Reply> {
-    let base = config
-        .base_url
-        .as_deref()
-        .ok_or(AiError::MissingBaseUrl)?
-        .trim_end_matches('/');
     let mut req = agent
-        .post(format!("{base}/chat/completions"))
+        .post(endpoint(config)?)
         .header("content-type", "application/json");
-    if let Some(key) = key {
-        req = req.header("authorization", format!("Bearer {key}"));
+    match (config.provider, key) {
+        (Provider::AzureOpenAi, Some(key)) => req = req.header("api-key", key),
+        (_, Some(key)) => req = req.header("authorization", format!("Bearer {key}")),
+        (_, None) => {}
     }
     read_reply(req.send(body(config, request).to_string()))
 }

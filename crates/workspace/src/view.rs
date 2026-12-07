@@ -101,6 +101,11 @@ pub struct Workspace {
     pub(crate) extras: std::collections::HashMap<EntityId, crate::flow::RepoExtras>,
     /// Plugins instalados y su registro.
     pub(crate) plugins: crate::plugins::PluginsState,
+    /// Enlaces `freekraken://open` con rama, PR o archivo que esperan a que
+    /// su repo termine de cargar.
+    pub(crate) pending_links: Vec<(PathBuf, freekraken_launcher::LinkTarget)>,
+    /// Versión que el actualizador instaló y espera un reinicio.
+    pub(crate) installed_update: Option<String>,
     _settings_watcher: Option<SettingsWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
@@ -203,6 +208,8 @@ impl Workspace {
             collapsed: HashSet::from(["section:tags".to_owned()]),
             filter,
             logged_loads: HashSet::new(),
+            pending_links: Vec::new(),
+            installed_update: None,
             _settings_watcher: watcher,
             placeholder_locale: freekraken_i18n::locale(),
             _subscriptions: subscriptions,
@@ -231,6 +238,9 @@ impl Workspace {
             .and_then(crate::services::NoticeClicks::take)
         {
             Self::listen_notice_clicks(clicks, window, cx);
+        }
+        if let Some(events) = this.services.update_events.clone() {
+            Self::listen_updates(events, window, cx);
         }
         this
     }
@@ -1233,6 +1243,7 @@ fn tab_menu(
     move |menu, _, cx| {
         let sparse = view.read(cx).sparse_dirs(ix, cx);
         let shallow = view.read(cx).is_shallow(ix);
+        let scheduled = view.read(cx).maintenance_scheduled(ix, cx);
         let item =
             |key: &str, action: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
                 let view = view.clone();
@@ -1288,6 +1299,23 @@ fn tab_menu(
                     view.update(cx, |this, cx| {
                         this.activate_tab(ix, window, cx);
                         this.run_maintenance(cx);
+                    });
+                })
+            })
+            .item({
+                let view = view.clone();
+                let key = if scheduled {
+                    "tabs.menu.unschedule_maintenance"
+                } else {
+                    "tabs.menu.schedule_maintenance"
+                };
+                PopupMenuItem::new(t(key)).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.run_operation(
+                            freekraken_repo_state::Operation::ScheduleMaintenance(!scheduled),
+                            cx,
+                        );
                     });
                 })
             })
@@ -1647,6 +1675,18 @@ impl Render for Workspace {
                     this.run_maintenance(cx);
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::NewFile, window, cx| {
+                    this.prompt_new_file(None, window, cx);
+                }),
+            )
+            // Salir con cambios sin guardar en el editor: primero se pregunta
+            // (el manejador global de `Quit` solo actúa si este no lo hace).
+            .on_action(cx.listener(|this, _: &crate::actions::Quit, window, cx| {
+                if !this.warn_unsaved_edits(window, cx) {
+                    cx.quit();
+                }
+            }))
             .map(|el| crate::extra_actions::register(el, cx))
             .map(|el| crate::jj::register(el, cx))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {

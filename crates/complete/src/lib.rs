@@ -10,6 +10,8 @@
 //! «Nota: …». Todo trabaja con desplazamientos en bytes, como las cajas de
 //! texto de la UI.
 
+pub mod git;
+
 use freekraken_fuzzy::Fuzzy;
 
 /// Sugerencias que se muestran como máximo.

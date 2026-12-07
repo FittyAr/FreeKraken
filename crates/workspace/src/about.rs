@@ -423,6 +423,14 @@ impl AboutDialog {
         let auto = settings.check;
         let workspace = self.workspace.clone();
         let checking = self.update == UpdateStatus::Checking;
+        // Instalada aquí o por la búsqueda del arranque: se puede reiniciar.
+        let restart = {
+            let ws = self.workspace.read(cx);
+            ws.can_restart()
+                && (matches!(self.update, UpdateStatus::Installed(_))
+                    || ws.installed_update().is_some())
+        };
+        let restart_target = self.workspace.clone();
         v_flex()
             .gap_2()
             .pt_3()
@@ -463,6 +471,17 @@ impl AboutDialog {
                                 .loading(checking)
                                 .disabled(checking)
                                 .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+                        )
+                    })
+                    .when(restart, |this| {
+                        this.child(
+                            Button::new("about-restart")
+                                .small()
+                                .icon(Icon::new(IconName::RefreshCw))
+                                .label(t("updates.restart_now"))
+                                .on_click(move |_, window, cx| {
+                                    restart_target.update(cx, |ws, cx| ws.restart_now(window, cx));
+                                }),
                         )
                     })
                     .child(

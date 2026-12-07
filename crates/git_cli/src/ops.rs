@@ -264,6 +264,59 @@ impl GitCli {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Ruta absoluta de `relative` dentro del árbol de trabajo, o `None` si
+    /// se sale de él (`..`, raíz, prefijo de unidad).
+    pub fn inside_workdir(&self, relative: &Path) -> Option<PathBuf> {
+        use std::path::Component;
+        let relative = relative.strip_prefix(self.workdir()).unwrap_or(relative);
+        let inside = relative.components().next().is_some()
+            && relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        let in_git_dir = relative
+            .components()
+            .next()
+            .is_some_and(|c| c.as_os_str() == ".git");
+        (inside && !in_git_dir).then(|| self.workdir().join(relative))
+    }
+
+    /// Crea un archivo vacío (y sus carpetas) en el árbol de trabajo.
+    /// Falla si ya existe o si la ruta se sale del repo.
+    pub fn create_file(&self, relative: &Path) -> Result<PathBuf> {
+        let path = self.inside_workdir(relative).ok_or_else(|| {
+            GitError::Backend(format!(
+                "ruta fuera del repositorio: {}",
+                relative.display()
+            ))
+        })?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(path)
+    }
+
+    /// Borra un archivo del árbol de trabajo (a la papelera si está
+    /// activada). Si estaba en el índice, el borrado queda como cambio.
+    pub fn delete_file(&self, relative: &Path) -> Result<()> {
+        let path = self.inside_workdir(relative).ok_or_else(|| {
+            GitError::Backend(format!(
+                "ruta fuera del repositorio: {}",
+                relative.display()
+            ))
+        })?;
+        if !path.is_file() {
+            return Err(GitError::Backend(format!(
+                "no es un archivo: {}",
+                relative.display()
+            )));
+        }
+        self.remove(&path)
+    }
+
     fn remove(&self, path: &Path) -> Result<()> {
         if self.use_trash {
             trash::delete(path).map_err(|err| GitError::Backend(err.to_string()))

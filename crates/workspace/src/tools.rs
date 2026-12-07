@@ -9,7 +9,7 @@ use freekraken_i18n::{t, t_with};
 use freekraken_launcher::{AppKind, ExternalApp, custom_app, detect};
 use freekraken_repo_state::Operation;
 use freekraken_telemetry::ACTIVITY_TARGET;
-use freekraken_terminal_view::{TerminalEvent, TerminalOptions, TerminalView};
+use freekraken_terminal_view::{CursorShape, TerminalEvent, TerminalOptions, TerminalView};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
@@ -172,6 +172,12 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            EditorEvent::NewFileRequested(dir) => {
+                self.prompt_new_file(dir.as_deref(), window, cx);
+            }
+            EditorEvent::DeleteRequested(path) => {
+                self.confirm_delete_file(path.clone(), window, cx);
+            }
             EditorEvent::Saved(path) | EditorEvent::SaveAndStage(path) => {
                 tracing::info!(
                     target: ACTIVITY_TARGET,
@@ -189,6 +195,139 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Pide la ruta de un archivo nuevo (relativa al repo; con `dir`, se
+    /// propone esa carpeta), lo crea vacío y lo abre en el editor.
+    pub fn prompt_new_file(
+        &mut self,
+        dir: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.active_root(cx) else {
+            return;
+        };
+        let initial = dir
+            .and_then(|dir| dir.strip_prefix(&root).ok())
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map_or_default(|rel| format!("{}/", rel.to_string_lossy().replace('\\', "/")));
+        self.prompt_text(
+            t("editor.new_file_title"),
+            t("editor.new_file_placeholder"),
+            initial,
+            Rc::new(|this, value, window, cx| {
+                this.create_file(Path::new(value.trim()), window, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Crea `relative` (vacío) en el repo activo y lo abre en el editor.
+    pub fn create_file(&mut self, relative: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.clone();
+        let git = repo.read(cx).git().clone();
+        match git.create_file(relative) {
+            Ok(path) => {
+                tracing::info!(
+                    target: ACTIVITY_TARGET,
+                    "{}",
+                    t_with("editor.created", &[("path", &relative.display().to_string())])
+                );
+                repo.update(cx, freekraken_repo_state::Repository::refresh_status);
+                self.edit_file(&path, window, cx);
+            }
+            Err(err) => crate::view::notify_error(
+                window,
+                t_with("editor.create_failed", &[("error", &err.to_string())]),
+                cx,
+            ),
+        }
+    }
+
+    /// Pide confirmación y borra `path` (a la papelera si está activada).
+    pub(crate) fn confirm_delete_file(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let body = if self.services.git_trash {
+            t_with("editor.delete_body_trash", &[("file", &name)])
+        } else {
+            t_with("editor.delete_body", &[("file", &name)])
+        };
+        self.confirm(
+            t("editor.delete_title"),
+            body,
+            t("editor.delete_ok"),
+            true,
+            Rc::new(
+                move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.delete_file(&path, window, cx);
+                },
+            ),
+            window,
+            cx,
+        );
+    }
+
+    /// Borra `path` del repo activo; si estaba abierto en el editor, lo
+    /// cierra sin guardar.
+    pub fn delete_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let (repo, editor) = (tab.repo.clone(), tab.editor.clone());
+        let root = repo.read(cx).path().to_path_buf();
+        let relative = path.strip_prefix(&root).unwrap_or(path).to_path_buf();
+        let mut git = repo.read(cx).git().clone();
+        if !self.services.git_trash {
+            git = git.without_trash();
+        }
+        match git.delete_file(&relative) {
+            Ok(()) => {
+                let absolute = root.join(&relative);
+                if editor.read(cx).path() == Some(absolute.as_path()) {
+                    editor.update(cx, freekraken_editor_view::FileEditor::discard);
+                }
+                tracing::info!(
+                    target: ACTIVITY_TARGET,
+                    "{}",
+                    t_with("editor.deleted", &[("path", &relative.display().to_string())])
+                );
+                repo.update(cx, freekraken_repo_state::Repository::refresh_status);
+            }
+            Err(err) => crate::view::notify_error(
+                window,
+                t_with("editor.delete_failed", &[("error", &err.to_string())]),
+                cx,
+            ),
+        }
+    }
+
+    /// Si algún editor tiene cambios sin guardar, lo muestra, pregunta qué
+    /// hacer con ellos y devuelve `true` (quien llama no debe seguir).
+    pub fn warn_unsaved_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.editor.read(cx).is_dirty(cx))
+        else {
+            return false;
+        };
+        if self.active != Some(ix) {
+            self.activate_tab(ix, window, cx);
+        }
+        self.home.open = false;
+        let editor = self.tabs[ix].editor.clone();
+        editor.update(cx, freekraken_editor_view::FileEditor::close);
+        crate::view::notify_warning(window, t("editor.unsaved_warning"), cx);
+        cx.notify();
+        true
     }
 
     // ── Terminal integrada ─────────────────────────────────────────────────
@@ -248,14 +387,23 @@ impl Workspace {
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
             announce_output: self.settings.terminal.announce_output,
             command,
+            font_family: self.settings.terminal.font_family.clone(),
+            cursor: match self.settings.terminal.cursor {
+                freekraken_settings::TerminalCursor::Block => CursorShape::Block,
+                freekraken_settings::TerminalCursor::Bar => CursorShape::Bar,
+                freekraken_settings::TerminalCursor::Underline => CursorShape::Underline,
+            },
         };
         let spawn = self.services.spawn_shells;
+        let repo = tab.repo.downgrade();
         let view = cx.new(|cx| {
-            if spawn {
+            let mut view = if spawn {
                 TerminalView::new(&options, cx)
             } else {
                 TerminalView::without_shell(&options, cx)
-            }
+            };
+            view.set_words_source(Rc::new(move |cx: &gpui::App| git_words(&repo, cx)));
+            view
         });
         if let Some(err) = view.read(cx).error() {
             tracing::warn!(%err, "no se pudo lanzar el shell");
@@ -311,6 +459,19 @@ impl Workspace {
         } else {
             self.ensure_terminal(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Cierra todas las terminales de la pestaña activa (y sus shells).
+    pub fn close_all_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|ix| self.tabs.get_mut(ix)) else {
+            return;
+        };
+        tab.terminals.clear();
+        tab.active_terminal = 0;
+        self.terminal_open = false;
+        let (_, focus) = tab.center(cx);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -408,6 +569,29 @@ impl Workspace {
                             })),
                     )
                     .child(div().flex_1())
+                    .child({
+                        let terminal = terminal.clone();
+                        Button::new("terminal-complete")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Sparkles))
+                            .hint(t("terminal.complete_hint"))
+                            .on_click(move |_, window, cx| {
+                                terminal.update(cx, TerminalView::complete_git);
+                                let focus = terminal.focus_handle(cx);
+                                window.focus(&focus, cx);
+                            })
+                    })
+                    .child(
+                        Button::new("terminal-kill-all")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Trash))
+                            .hint(t("terminal.kill_all"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_all_terminals(window, cx);
+                            })),
+                    )
                     .child(
                         Button::new("terminal-hide")
                             .ghost()
@@ -443,6 +627,22 @@ impl Workspace {
         for request in requests {
             match request {
                 freekraken_launcher::Request::Open(path) => paths.push(path),
+                freekraken_launcher::Request::Show { path, target } => {
+                    let loaded = self.tabs.iter().position(|tab| {
+                        let repo = tab.repo.read(cx);
+                        repo.snapshot().is_some()
+                            && crate::tabs::normalize(&path)
+                                .starts_with(crate::tabs::normalize(repo.path()))
+                    });
+                    if let Some(ix) = loaded {
+                        self.activate_tab(ix, window, cx);
+                        let repo = self.tabs[ix].repo.clone();
+                        self.show_link_target(&repo, &target, window, cx);
+                    } else {
+                        self.pending_links.push((path.clone(), target));
+                        paths.push(path);
+                    }
+                }
                 freekraken_launcher::Request::Clone { url, branch } => {
                     self.open_clone_dialog_with(Some(url), branch, window, cx);
                 }
@@ -455,9 +655,90 @@ impl Workspace {
         window.activate_window();
     }
 
+    /// El repo `repo` ya cargó: aplica los enlaces que lo esperaban.
+    pub(crate) fn apply_pending_links(
+        &mut self,
+        repo: &Entity<freekraken_repo_state::Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_links.is_empty() || repo.read(cx).snapshot().is_none() {
+            return;
+        }
+        let root = crate::tabs::normalize(repo.read(cx).path());
+        let (ready, waiting) = std::mem::take(&mut self.pending_links)
+            .into_iter()
+            .partition(|(path, _)| crate::tabs::normalize(path).starts_with(&root));
+        self.pending_links = waiting;
+        let ready: Vec<(PathBuf, freekraken_launcher::LinkTarget)> = ready;
+        if ready.is_empty() {
+            return;
+        }
+        if let Some(ix) = self.tabs.iter().position(|tab| tab.repo == *repo)
+            && self.active != Some(ix)
+        {
+            self.activate_tab(ix, window, cx);
+        }
+        for (_, target) in ready {
+            self.show_link_target(repo, &target, window, cx);
+        }
+    }
+
+    /// Muestra lo que pide un enlace en el repo `repo` (que es el activo):
+    /// selecciona la rama en el grafo, abre el PR o el archivo.
+    fn show_link_target(
+        &mut self,
+        repo: &Entity<freekraken_repo_state::Repository>,
+        target: &freekraken_launcher::LinkTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.home.open = false;
+        if let Some(branch) = &target.branch {
+            let tip = repo.read(cx).snapshot().and_then(|snapshot| {
+                let refs = &snapshot.refs;
+                refs.branches
+                    .iter()
+                    .find(|b| b.name == *branch)
+                    .map(|b| b.target)
+                    .or_else(|| {
+                        refs.remote_branches
+                            .iter()
+                            .find(|b| b.short_name() == *branch || b.name == *branch)
+                            .map(|b| b.target)
+                    })
+            });
+            match tip {
+                Some(oid) => repo.update(cx, |repo, cx| {
+                    repo.select(freekraken_repo_state::NodeId::Commit(oid), cx);
+                }),
+                None => crate::view::notify_error(
+                    window,
+                    t_with("tools.link_branch_missing", &[("branch", branch)]),
+                    cx,
+                ),
+            }
+        }
+        if let Some(number) = target.pr {
+            self.right_open = true;
+            self.open_pull(number, window, cx);
+        }
+        if let Some(file) = &target.file {
+            self.edit_file(file, window, cx);
+        }
+        cx.notify();
+    }
+
     /// Mantenimiento del repo activo.
     pub(crate) fn run_maintenance(&mut self, cx: &mut Context<Self>) {
         self.run_operation(Operation::Maintenance, cx);
+    }
+
+    /// Si el repo de la pestaña `ix` tiene el mantenimiento programado.
+    pub(crate) fn maintenance_scheduled(&self, ix: usize, cx: &gpui::App) -> bool {
+        self.tabs
+            .get(ix)
+            .is_some_and(|tab| tab.repo.read(cx).git().maintenance_scheduled())
     }
 
     /// `git gc` en el repo activo.
@@ -475,5 +756,30 @@ impl Workspace {
         ) {
             cx.notify();
         }
+    }
+}
+
+/// Ramas, etiquetas y remotos del repo para completar órdenes `git` en la
+/// terminal.
+fn git_words(
+    repo: &gpui::WeakEntity<freekraken_repo_state::Repository>,
+    cx: &gpui::App,
+) -> freekraken_complete::git::GitWords {
+    let Some(snapshot) = repo
+        .upgrade()
+        .and_then(|repo| repo.read(cx).snapshot().cloned())
+    else {
+        return freekraken_complete::git::GitWords::default();
+    };
+    let refs = &snapshot.refs;
+    freekraken_complete::git::GitWords {
+        branches: refs.branches.iter().map(|b| b.name.clone()).collect(),
+        remote_branches: refs
+            .remote_branches
+            .iter()
+            .map(freekraken_git::RemoteBranch::short_name)
+            .collect(),
+        tags: refs.tags.iter().map(|t| t.name.clone()).collect(),
+        remotes: refs.remotes.iter().map(|r| r.name.clone()).collect(),
     }
 }

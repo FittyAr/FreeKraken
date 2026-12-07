@@ -1,6 +1,8 @@
 //! Editor de archivos integrado: abrir un archivo del repo, editarlo,
 //! guardarlo (en su codificación) y, si se quiere, stagearlo. Los archivos
-//! Markdown tienen vista previa.
+//! Markdown tienen vista previa. Cerrar el archivo o abrir otro con cambios
+//! sin guardar pide antes guardarlos o descartarlos. Crear y borrar archivos
+//! lo hace el workspace (el editor solo lo pide con sus eventos).
 
 extern crate gpui_kit as gpui;
 
@@ -63,6 +65,29 @@ pub enum EditorEvent {
     Saved(PathBuf),
     /// Guardado y hay que stagearlo (ruta absoluta).
     SaveAndStage(PathBuf),
+    /// Se pidió crear un archivo nuevo (junto al abierto, si lo hay).
+    NewFileRequested(Option<PathBuf>),
+    /// Se pidió borrar el archivo abierto (ruta absoluta).
+    DeleteRequested(PathBuf),
+}
+
+/// Lo que espera a que el usuario decida qué hacer con los cambios sin
+/// guardar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pending {
+    Close,
+    Open(PathBuf),
+}
+
+/// Qué hacer con los cambios sin guardar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsavedChoice {
+    /// Guardarlos y seguir.
+    Save,
+    /// Descartarlos y seguir.
+    Discard,
+    /// No seguir.
+    Cancel,
 }
 
 /// Archivo abierto en el editor.
@@ -95,6 +120,8 @@ pub struct FileEditor {
     file: Option<OpenFile>,
     preview: bool,
     error: Option<String>,
+    /// Cierre o apertura que espera a que se decida sobre los cambios.
+    pending: Option<Pending>,
     focus: FocusHandle,
 }
 
@@ -115,6 +142,7 @@ impl FileEditor {
             file: None,
             preview: false,
             error: None,
+            pending: None,
             focus: cx.focus_handle(),
         }
     }
@@ -157,7 +185,26 @@ impl FileEditor {
     }
 
     /// Abre `path`. Los binarios y los archivos de más de 4 MB no se abren.
+    /// Con cambios sin guardar en otro archivo, antes pregunta qué hacer con
+    /// ellos (ver [`FileEditor::resolve_unsaved`]); el mismo archivo solo
+    /// recupera el foco.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path() == Some(path.as_path()) {
+            if let Some(file) = &self.file {
+                file.state.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        if self.is_dirty(cx) {
+            self.pending = Some(Pending::Open(path));
+            cx.notify();
+            return;
+        }
+        self.open_now(path, window, cx);
+    }
+
+    fn open_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
         let bytes = match Self::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -299,12 +346,61 @@ impl FileEditor {
         }
     }
 
-    /// Cierra el archivo (descartando lo no guardado).
+    /// Cierra el archivo. Con cambios sin guardar, antes pregunta qué hacer
+    /// con ellos (ver [`FileEditor::resolve_unsaved`]).
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.is_dirty(cx) {
+            self.pending = Some(Pending::Close);
+            cx.notify();
+            return;
+        }
+        self.discard(cx);
+    }
+
+    /// Cierra el archivo sin guardar (ya se decidió, o se borró).
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
         self.file = None;
         self.error = None;
+        self.pending = None;
         cx.emit(EditorEvent::Closed);
         cx.notify();
+    }
+
+    /// Si espera a que se decida sobre los cambios sin guardar.
+    pub fn is_asking(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Decide qué hacer con los cambios sin guardar y sigue con el cierre o
+    /// la apertura que esperaba. Si guardar falla, no sigue.
+    pub fn resolve_unsaved(
+        &mut self,
+        choice: UnsavedChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        match choice {
+            UnsavedChoice::Cancel => {
+                cx.notify();
+                return;
+            }
+            UnsavedChoice::Save => match self.save(cx) {
+                Ok(path) => cx.emit(EditorEvent::Saved(path)),
+                Err(err) => {
+                    self.error = Some(err);
+                    cx.notify();
+                    return;
+                }
+            },
+            UnsavedChoice::Discard => {}
+        }
+        match pending {
+            Pending::Close => self.discard(cx),
+            Pending::Open(path) => self.open_now(path, window, cx),
+        }
     }
 
     fn on_save(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -317,6 +413,59 @@ impl FileEditor {
 
     fn on_close(&mut self, _: &CloseEditor, _: &mut Window, cx: &mut Context<Self>) {
         self.close(cx);
+    }
+
+    /// Barra que pregunta qué hacer con los cambios sin guardar.
+    fn unsaved_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let pending = self.pending.as_ref()?;
+        let theme = cx.theme();
+        let message = match pending {
+            Pending::Close => t("editor.unsaved_close"),
+            Pending::Open(path) => t_with(
+                "editor.unsaved_open",
+                &[(
+                    "file",
+                    &path
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                )],
+            ),
+        };
+        let choose = |choice: UnsavedChoice| {
+            cx.listener(move |this: &mut Self, _, window, cx| {
+                this.resolve_unsaved(choice, window, cx);
+            })
+        };
+        Some(
+            h_flex()
+                .id("editor-unsaved")
+                .px_2()
+                .py_1()
+                .gap_2()
+                .bg(theme.warning.opacity(0.2))
+                .child(div().flex_1().text_sm().whitespace_normal().child(message))
+                .child(
+                    Button::new("editor-unsaved-save")
+                        .xsmall()
+                        .primary()
+                        .label(t("editor.unsaved_save"))
+                        .on_click(choose(UnsavedChoice::Save)),
+                )
+                .child(
+                    Button::new("editor-unsaved-discard")
+                        .xsmall()
+                        .danger()
+                        .label(t("editor.unsaved_discard"))
+                        .on_click(choose(UnsavedChoice::Discard)),
+                )
+                .child(
+                    Button::new("editor-unsaved-cancel")
+                        .xsmall()
+                        .ghost()
+                        .label(t("editor.unsaved_cancel"))
+                        .on_click(choose(UnsavedChoice::Cancel)),
+                ),
+        )
     }
 }
 
@@ -424,6 +573,29 @@ impl Render for FileEditor {
                     .child(if dirty { format!("● {name}") } else { name }),
             )
             .child(Self::encoding_menu(encoding, dirty, cx))
+            .child(
+                Button::new("editor-new-file")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::FilePlus))
+                    .hint(t("editor.new_file"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let dir = this.path().and_then(Path::parent).map(Path::to_path_buf);
+                        cx.emit(EditorEvent::NewFileRequested(dir));
+                    })),
+            )
+            .child(
+                Button::new("editor-delete-file")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Trash))
+                    .hint(t("editor.delete_file"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(path) = this.path().map(Path::to_path_buf) {
+                            cx.emit(EditorEvent::DeleteRequested(path));
+                        }
+                    })),
+            )
             .when(markdown, |this| {
                 this.child(
                     Button::new("editor-preview")
@@ -461,6 +633,7 @@ impl Render for FileEditor {
                     .hint(t("editor.close"))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             );
+        let unsaved = self.unsaved_bar(cx);
         let notice = self.error.clone().or_else(|| {
             file.lossy
                 .then(|| t_with("editor.lossy", &[("encoding", file.encoding.name())]))
@@ -491,6 +664,7 @@ impl Render for FileEditor {
             .size_full()
             .bg(theme.background)
             .child(toolbar)
+            .children(unsaved)
             .when_some(notice, |this, notice| {
                 this.child(
                     div()
@@ -535,6 +709,61 @@ mod tests {
         assert_eq!(saved, path);
         assert_eq!(std::fs::read(&path).unwrap(), b"ma\xf1ana, ya");
         assert!(!editor.read_with(cx, super::FileEditor::is_dirty));
+    }
+
+    #[gpui::test]
+    fn unsaved_changes_are_not_lost_by_closing_or_opening_another_file(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        cx.update(|cx| {
+            freekraken_ui::init(cx);
+            init(cx);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(cx));
+        let edit = |editor: &Entity<FileEditor>, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                let state = editor.file.as_ref().unwrap().state.clone();
+                state.update(cx, |s, cx| s.set_value("cambiado", window, cx));
+            });
+        };
+        editor.update_in(cx, |e, window, cx| e.open(a.clone(), window, cx));
+        edit(&editor, cx);
+
+        // Abrir otro: pregunta; cancelar deja todo como estaba.
+        editor.update_in(cx, |e, window, cx| e.open(b.clone(), window, cx));
+        assert!(editor.read_with(cx, |e, _| e.is_asking()));
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.path().map(Path::to_path_buf)),
+            Some(a.clone())
+        );
+        editor.update_in(cx, |e, window, cx| {
+            e.resolve_unsaved(UnsavedChoice::Cancel, window, cx);
+        });
+        assert!(!editor.read_with(cx, |e, _| e.is_asking()));
+        assert!(editor.read_with(cx, super::FileEditor::is_dirty));
+
+        // Guardar y seguir: se escribe y se abre el otro.
+        editor.update_in(cx, |e, window, cx| e.open(b.clone(), window, cx));
+        editor.update_in(cx, |e, window, cx| {
+            e.resolve_unsaved(UnsavedChoice::Save, window, cx);
+        });
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "cambiado");
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.path().map(Path::to_path_buf)),
+            Some(b.clone())
+        );
+
+        // Cerrar con cambios: pregunta; descartar no toca el disco.
+        edit(&editor, cx);
+        editor.update(cx, super::FileEditor::close);
+        assert!(editor.read_with(cx, |e, _| e.is_open() && e.is_asking()));
+        editor.update_in(cx, |e, window, cx| {
+            e.resolve_unsaved(UnsavedChoice::Discard, window, cx);
+        });
+        assert!(!editor.read_with(cx, |e, _| e.is_open()));
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
     }
 
     #[gpui::test]
