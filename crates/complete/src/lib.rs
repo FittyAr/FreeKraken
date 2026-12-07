@@ -212,7 +212,7 @@ pub fn suggest(trigger: &Trigger, sources: &Sources, limit: usize) -> Vec<Candid
             let mut refs: Vec<&Reference> = if query.is_empty() {
                 // Sin consulta: los más recientes (número más alto) primero.
                 let mut all: Vec<&Reference> = sources.references.iter().collect();
-                all.sort_by(|a, b| b.number.cmp(&a.number));
+                all.sort_by_key(|r| std::cmp::Reverse(r.number));
                 all
             } else if query.chars().all(|c| c.is_ascii_digit()) {
                 let mut found: Vec<&Reference> = sources

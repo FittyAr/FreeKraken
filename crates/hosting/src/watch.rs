@@ -49,13 +49,17 @@ impl WatchEvent {
 
 /// Novedades de `next` respecto de `prev`. Sin estado anterior no hay
 /// novedades: la primera consulta solo sirve de referencia, para no avisar
-/// de todo lo que ya existía. Lo que hace `me` no se avisa.
-pub fn watch_events(prev: Option<&Watched>, next: &Watched, me: &str) -> Vec<WatchEvent> {
+/// de todo lo que ya existía. Lo que hace uno mismo (`is_me`) no se avisa.
+pub fn watch_events(
+    prev: Option<&Watched>,
+    next: &Watched,
+    is_me: impl Fn(&str) -> bool,
+) -> Vec<WatchEvent> {
     let Some(prev) = prev else {
         return Vec::new();
     };
     let pr = &next.detail.pr;
-    let mine = |author: &str| author.eq_ignore_ascii_case(me);
+    let mine = |author: &str| is_me(author);
     let mut events = Vec::new();
 
     let was_failing = |name: &str| {
@@ -237,6 +241,10 @@ mod tests {
         }
     }
 
+    fn yo(author: &str) -> bool {
+        author.eq_ignore_ascii_case("yo")
+    }
+
     fn comment(author: &str, created: i64) -> Comment {
         Comment {
             author: author.to_owned(),
@@ -249,7 +257,7 @@ mod tests {
     #[test]
     fn the_first_look_is_only_a_baseline() {
         let next = watched("a", &[("ci", CheckStatus::Failure)]);
-        assert_eq!(watch_events(None, &next, "yo"), []);
+        assert_eq!(watch_events(None, &next, yo), []);
     }
 
     #[test]
@@ -260,7 +268,7 @@ mod tests {
             &[("ci", CheckStatus::Failure), ("lint", CheckStatus::Success)],
         );
         assert_eq!(
-            watch_events(Some(&prev), &next, "yo"),
+            watch_events(Some(&prev), &next, yo),
             [WatchEvent::ChecksFailed {
                 number: 4,
                 title: "Cambio 4".into(),
@@ -268,10 +276,10 @@ mod tests {
             }]
         );
         // Sigue fallando en el mismo commit: nada nuevo.
-        assert_eq!(watch_events(Some(&next), &next, "yo"), []);
+        assert_eq!(watch_events(Some(&next), &next, yo), []);
         // Falla otra vez tras un commit nuevo: se avisa.
         let again = watched("b", &[("ci", CheckStatus::Failure)]);
-        assert_eq!(watch_events(Some(&next), &again, "yo").len(), 1);
+        assert_eq!(watch_events(Some(&next), &again, yo).len(), 1);
     }
 
     #[test]
@@ -290,7 +298,7 @@ mod tests {
             review("YO", ReviewVerdict::Comment),
         ];
         next.detail.comments = vec![comment("bruno", 5), comment("yo", 6)];
-        let events = watch_events(Some(&prev), &next, "yo");
+        let events = watch_events(Some(&prev), &next, yo);
         assert_eq!(
             events,
             [
@@ -310,7 +318,7 @@ mod tests {
         );
         assert_eq!(events[1].number(), 4);
         // Ya vistos: nada.
-        assert_eq!(watch_events(Some(&next), &next, "yo"), []);
+        assert_eq!(watch_events(Some(&next), &next, yo), []);
     }
 
     #[test]

@@ -41,7 +41,7 @@ struct Flow {
     detail: crate::PullRequestDetail,
     verdicts: Vec<(String, ReviewVerdict)>,
     issues: crate::Result<usize>,
-    issue_flow: crate::Result<()>,
+    issue_edits: crate::Result<()>,
     people: crate::Result<Vec<String>>,
     mine: crate::Result<AccountItems>,
     rerun: crate::Result<()>,
@@ -60,7 +60,7 @@ fn run(host: &dyn Host, repo: &RepoRef, pr: u64, issue: u64) -> Flow {
         .unwrap();
     let rerun = host.rerun_checks(repo, pr);
     let issues = host.issues(repo, ListState::Open).map(|i| i.len());
-    let issue_flow = (|| {
+    let issue_edits = (|| {
         let created = host.create_issue(
             repo,
             &NewIssue {
@@ -93,7 +93,7 @@ fn run(host: &dyn Host, repo: &RepoRef, pr: u64, issue: u64) -> Flow {
         detail,
         verdicts: crate::latest_verdicts(&reviews),
         issues,
-        issue_flow,
+        issue_edits,
         people,
         mine,
         rerun,
@@ -123,6 +123,10 @@ fn assert_called(server: &MockServer, expected: &[(&str, &str)]) {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "rutas simuladas y llamadas esperadas"
+)]
 fn github_full_flow() {
     let s = MockServer::start();
     let pull = r#"{"number":7,"title":"Tema","state":"open","user":{"login":"ana",
@@ -217,7 +221,7 @@ fn github_full_flow() {
     );
     assert_eq!(flow.verdicts, [("luis".into(), ReviewVerdict::Approve)]);
     assert_eq!(flow.issues, Ok(1));
-    assert_eq!(flow.issue_flow, Ok(()));
+    assert_eq!(flow.issue_edits, Ok(()));
     assert_eq!(flow.rerun, Ok(()));
     assert_eq!(flow.people.unwrap(), ["ana", "luis"]);
     let mine = flow.mine.unwrap();
@@ -320,7 +324,7 @@ fn gitlab_full_flow() {
         Some(CheckStatus::Failure)
     );
     assert_eq!(flow.verdicts, [("luis".into(), ReviewVerdict::Approve)]);
-    assert_eq!(flow.issue_flow, Ok(()));
+    assert_eq!(flow.issue_edits, Ok(()));
     // GitLab no relanza checks desde la app.
     assert_eq!(flow.rerun, Err(HostError::Unsupported));
     assert_eq!(flow.people.unwrap(), ["ana"]);
@@ -403,7 +407,7 @@ fn gitea_full_flow() {
         flow.verdicts,
         [("luis".into(), ReviewVerdict::RequestChanges)]
     );
-    assert_eq!(flow.issue_flow, Ok(()));
+    assert_eq!(flow.issue_edits, Ok(()));
     assert_eq!(flow.rerun, Err(HostError::Unsupported));
     assert_eq!(flow.people.unwrap(), ["ana"]);
     let mine = flow.mine.unwrap();
@@ -500,7 +504,7 @@ fn bitbucket_full_flow() {
         Some(CheckStatus::Pending)
     );
     assert_eq!(flow.verdicts, [("Luis".into(), ReviewVerdict::Approve)]);
-    assert_eq!(flow.issue_flow, Ok(()));
+    assert_eq!(flow.issue_edits, Ok(()));
     // Bitbucket no tiene lista de colaboradores por repo: `@` usa los
     // autores ya vistos.
     assert_eq!(flow.people, Err(HostError::Unsupported));
