@@ -99,7 +99,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | STAGE-10 | Vista sin cambios con acciones sugeridas: abrir en editor o gestor de archivos, publicar rama, crear PR, ver stash | 2 |
 | COMMIT-01 | Mensaje con resumen y descripción, contador de longitud y aviso configurable | 2 |
 | COMMIT-02 | Autocompletado: `@` usuarios, `#` issues/PRs, `:` emoji | 2/4 |
-| COMMIT-03 | Co-autores con avatares (trailers `Co-authored-by`); diálogo de autores desconocidos | 2 |
+| COMMIT-03 | Co-autores como campo propio (trailers `Co-authored-by`): selector del historial y del `.mailmap`, entrada manual de autores desconocidos y recuperación al enmendar; avatares pendientes | 2 |
 | COMMIT-04 | Opciones: amend, push tras el commit (recordado por repo), saltar hooks (`--no-verify`), signoff, commit vacío, corrector ortográfico | 2 |
 | COMMIT-05 | Plantilla de mensaje de commit por repo | 2 |
 | COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge») | 2 |
@@ -225,10 +225,10 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ID | Función | F |
 |---|---|---|
 | AUTH-01 | Shim askpass y credential helper propios; respuestas desde el llavero o con un diálogo; nunca prompts en operaciones en segundo plano | 2 |
-| AUTH-02 | Credenciales HTTPS genéricas por host (usuario + contraseña o token) guardadas en el llavero; «olvidar todas» | 2 |
+| AUTH-02 | Credenciales HTTPS genéricas por host (usuario + contraseña o token) guardadas en el llavero cuando git no tiene credential helper, solo si la operación sale bien; «olvidar todas» | 2 |
 | AUTH-03 | SSH: passphrases de claves (opcionalmente guardadas), hosts desconocidos con huella, uso del ssh-agent del sistema | 2 |
 | AUTH-04 | Gestión de claves SSH: generar ed25519, copiar la clave pública, subirla al proveedor conectado | 4 |
-| AUTH-05 | Certificados autofirmados: confiar por sesión o de forma persistente | 2 |
+| AUTH-05 | Certificados autofirmados: confiar por sesión o de forma persistente (por servidor, con aviso), CA propia global o por repo (`http.sslCAInfo`); fijar la huella del certificado concreto pendiente | 2 |
 | AUTH-06 | Proxy del sistema (incluido PAC) exportado a git | 2 |
 | AUTH-07 | Opción de usar Git Credential Manager | 2 |
 | AUTH-08 | Firma GPG, SSH y X.509: selector de clave, firmar commits y tags por defecto, ruta del programa GPG, allowed-signers, generar clave GPG | 3 |
