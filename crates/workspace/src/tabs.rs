@@ -193,6 +193,7 @@ impl Workspace {
                     .into_iter()
                     .fold(git, |git, (key, value)| git.with_env(key, value))
             });
+            self.apply_session_trust(&mut repo);
             repo
         });
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
@@ -267,7 +268,13 @@ impl Workspace {
             }
         });
         subscriptions.push(filter_changed);
+        subscriptions.push(cx.subscribe_in(
+            &commit.co_authors.picker,
+            window,
+            Self::on_co_author_picked,
+        ));
         self.load_commit_template(&repo, window, cx);
+        self.load_co_author_candidates(&repo, window, cx);
         self.tabs.push(RepoTab {
             repo,
             graph,

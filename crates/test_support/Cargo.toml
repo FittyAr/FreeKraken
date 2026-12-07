@@ -1,6 +1,6 @@
 [package]
 name = "freekraken-test-support"
-description = "Utilidades de test de FreeKraken: repos Git deterministas en directorios temporales."
+description = "Utilidades de test de FreeKraken: repos Git deterministas en directorios temporales y remotos HTTP, HTTPS y SSH locales."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile.workspace = true
 
 [dev-dependencies]

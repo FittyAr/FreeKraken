@@ -34,6 +34,8 @@ pub struct Services {
     pub tokens: Arc<dyn freekraken_hosting::TokenStore>,
     /// Claves de API del asistente de IA (llavero del sistema).
     pub ai_keys: Arc<dyn freekraken_ai::KeyStore>,
+    /// Credenciales de git y ssh que el usuario pidió guardar (llavero).
+    pub git_credentials: freekraken_askpass::SavedCredentials,
     /// Cómo se actualiza esta compilación (lo muestra «Acerca de»).
     pub updates: UpdateSupport,
 }
@@ -98,6 +100,7 @@ impl Services {
             askpass: None,
             tokens: Arc::new(freekraken_hosting::MemoryStore::default()),
             ai_keys: Arc::new(freekraken_ai::MemoryKeys::default()),
+            git_credentials: freekraken_askpass::SavedCredentials::in_memory(),
             updates: UpdateSupport::Unavailable,
         })
     }

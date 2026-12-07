@@ -793,3 +793,94 @@ fn reports_the_git_version_without_the_prefix() {
         "{version}"
     );
 }
+
+/// Ejecutor con una configuración global propia (en un archivo temporal).
+fn cli_with_global(repo: &TestRepo) -> (GitCli, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("gitconfig");
+    std::fs::write(&global, "").unwrap();
+    (cli(repo).with_env("GIT_CONFIG_GLOBAL", &global), dir)
+}
+
+#[test]
+fn credential_helper_follows_url_sections() {
+    let repo = TestRepo::new();
+    let (git, _dir) = cli_with_global(&repo);
+    assert_eq!(git.credential_helper("https://git.test"), None);
+    repo.git(&["config", "credential.https://git.test.helper", "store"]);
+    assert_eq!(
+        git.credential_helper("https://git.test").as_deref(),
+        Some("store")
+    );
+    assert_eq!(git.credential_helper("https://otro.test"), None);
+    // Un valor vacío anula los helpers anteriores.
+    repo.git(&["config", "--add", "credential.https://git.test.helper", ""]);
+    assert_eq!(git.credential_helper("https://git.test"), None);
+}
+
+#[test]
+fn custom_ca_and_unverified_servers_are_configured() {
+    use crate::ConfigScope;
+
+    let repo = TestRepo::new();
+    let (git, dir) = cli_with_global(&repo);
+    let ca = dir.path().join("ca.pem");
+    std::fs::write(&ca, "-----BEGIN CERTIFICATE-----\n").unwrap();
+
+    assert!(
+        git.set_ssl_ca_info(ConfigScope::Repo, Some(&dir.path().join("no-existe.pem")))
+            .is_err()
+    );
+    git.set_ssl_ca_info(ConfigScope::Repo, Some(&ca)).unwrap();
+    git.set_ssl_ca_info(ConfigScope::Global, Some(&ca)).unwrap();
+    let ca_text = ca.display().to_string();
+    assert_eq!(
+        git.ssl_ca_info(ConfigScope::Repo).as_deref(),
+        Some(ca_text.as_str())
+    );
+    assert_eq!(
+        repo.git(&["config", "--local", "--get", "http.sslCAInfo"]),
+        ca_text
+    );
+    git.set_ssl_ca_info(ConfigScope::Repo, None).unwrap();
+    // Quitar lo que no está tampoco falla.
+    git.set_ssl_ca_info(ConfigScope::Repo, None).unwrap();
+    assert_eq!(git.ssl_ca_info(ConfigScope::Repo), None);
+    assert_eq!(
+        git.ssl_ca_info(ConfigScope::Global).as_deref(),
+        Some(ca_text.as_str())
+    );
+
+    assert!(git.unverified_servers().is_empty());
+    git.set_server_verification("https://git.casa.test:8443/", false)
+        .unwrap();
+    git.set_server_verification("https://otro.test/", false)
+        .unwrap();
+    assert_eq!(
+        git.unverified_servers(),
+        ["https://git.casa.test:8443/", "https://otro.test/"]
+    );
+    git.set_server_verification("https://otro.test/", true)
+        .unwrap();
+    assert_eq!(git.unverified_servers(), ["https://git.casa.test:8443/"]);
+}
+
+#[test]
+fn per_command_config_is_passed_with_dash_c() {
+    let repo = TestRepo::new();
+    let git = cli(&repo)
+        .with_config("http.https://git.test/.sslVerify", "true")
+        .with_config("http.https://git.test/.sslVerify", "false");
+    let out = git
+        .run(
+            &[
+                "config",
+                "--get-urlmatch",
+                "http.sslVerify",
+                "https://git.test/x",
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.stdout.trim(), "false");
+}

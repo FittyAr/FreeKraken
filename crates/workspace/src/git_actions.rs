@@ -15,14 +15,14 @@ use gpui::component::input::{Input, InputState};
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, Window, div,
 };
 
 use crate::Workspace;
 use crate::actions::{Fetch, NewBranch, PopStash, Pull, Push, Redo, StashChanges, Undo};
 
-/// Credenciales de git por HTTPS durante la sesión.
+/// Credenciales de git (HTTPS y passphrases de ssh) durante la sesión.
 #[derive(Default)]
 pub(crate) struct GitCredentials {
     /// Respuestas que el usuario pidió recordar, por pregunta.
@@ -31,17 +31,44 @@ pub(crate) struct GitCredentials {
     answered: Vec<String>,
     /// Preguntas cuya respuesta automática no sirvió: se hacen al usuario.
     rejected: std::collections::HashSet<String>,
+    /// Respuestas que el usuario pidió guardar en el llavero: se guardan
+    /// cuando la operación sale bien, para no guardar una contraseña mala.
+    to_save: Vec<(String, String)>,
+    /// Preguntas respondidas desde el llavero en esta operación.
+    from_keyring: Vec<String>,
+    /// Servidores cuyo certificado se acepta sin verificar en esta sesión.
+    pub(crate) trusted_servers: Vec<String>,
+    /// Configuración de red que muestran las preferencias.
+    pub(crate) connection: crate::connection::ConnectionInfo,
 }
 
 impl GitCredentials {
-    /// Al terminar una operación de red: si falló por autenticación, lo
-    /// recordado deja de usarse y el token de la cuenta deja de ofrecerse
-    /// para esas preguntas, así el usuario puede corregirlo.
-    pub(crate) fn operation_finished(&mut self, auth_failed: bool) {
+    /// Al terminar una operación de red: si salió bien, guarda en el
+    /// llavero lo que el usuario pidió. Si falló por autenticación, lo
+    /// recordado deja de usarse (y se borra del llavero) y el token de la
+    /// cuenta deja de ofrecerse para esas preguntas, así el usuario puede
+    /// corregirlo.
+    pub(crate) fn operation_finished(
+        &mut self,
+        auth_failed: bool,
+        saved: &freekraken_askpass::SavedCredentials,
+    ) {
         for key in std::mem::take(&mut self.answered) {
             if auth_failed && self.remembered.remove(&key).is_none() {
                 self.rejected.insert(key);
             }
+        }
+        let to_save = std::mem::take(&mut self.to_save);
+        let from_keyring = std::mem::take(&mut self.from_keyring);
+        let result = if auth_failed {
+            from_keyring.iter().try_for_each(|key| saved.forget(key))
+        } else {
+            to_save
+                .iter()
+                .try_for_each(|(key, answer)| saved.save(key, answer))
+        };
+        if let Err(err) = result {
+            tracing::warn!(%err, "no se pudo actualizar el llavero");
         }
     }
 }
@@ -49,7 +76,7 @@ impl GitCredentials {
 /// El error de git parece de autenticación (en cualquier idioma de git).
 pub(crate) fn is_auth_error(error: &str) -> bool {
     let lower = error.to_lowercase();
-    ["auth", "401", "403", "credential", "password"]
+    ["auth", "401", "403", "credential", "password", "publickey"]
         .iter()
         .any(|word| lower.contains(word))
 }
@@ -358,15 +385,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Respuesta sin preguntar: lo recordado en la sesión o el token de la
-    /// cuenta del proveedor de ese servidor.
-    fn automatic_answer(&self, prompt: &str) -> Option<String> {
-        let credentials = &self.credentials;
+    /// Respuesta sin preguntar: lo recordado en la sesión, lo guardado en
+    /// el llavero o el token de la cuenta del proveedor de ese servidor.
+    fn automatic_answer(&mut self, prompt: &str) -> Option<String> {
+        let credentials = &mut self.credentials;
         if credentials.rejected.contains(prompt) {
             return None;
         }
         if let Some(answer) = credentials.remembered.get(prompt) {
             return Some(answer.clone());
+        }
+        if let Some(answer) = self.services.git_credentials.get(prompt) {
+            credentials.from_keyring.push(prompt.to_owned());
+            return Some(answer);
         }
         let parsed = freekraken_hosting::GitPrompt::parse(prompt)?;
         let host = freekraken_hosting::hostname(parsed.host());
@@ -400,10 +431,21 @@ impl Workspace {
             return;
         }
         let kind = request.kind;
-        // Las preguntas de HTTPS se pueden recordar durante la sesión, y se
-        // muestran traducidas en vez del texto en inglés de git.
+        // Las preguntas de HTTPS y las passphrases se pueden recordar
+        // durante la sesión; las de HTTPS se muestran traducidas en vez del
+        // texto en inglés de git.
         let parsed = freekraken_hosting::GitPrompt::parse(&key);
-        let can_remember = kind != PromptKind::Confirm && parsed.is_some();
+        let saved_kind = freekraken_askpass::SavedKind::of(&key);
+        let can_remember = kind != PromptKind::Confirm && saved_kind.is_some();
+        // Guardarlas en el llavero se ofrece si git no tiene ya un credential
+        // helper que lo haga (las passphrases, siempre).
+        let can_save = can_remember
+            && saved_kind.as_ref().is_some_and(|saved| {
+                saved
+                    .https_url()
+                    .is_none_or(|url| self.git_for_config(cx).credential_helper(&url).is_none())
+            });
+        let save = Rc::new(std::cell::Cell::new(false));
         let prompt = match &parsed {
             Some(freekraken_hosting::GitPrompt::Password { host, user }) => {
                 t_with("askpass.password", &[("host", host), ("user", user)])
@@ -422,6 +464,7 @@ impl Workspace {
         let respond = {
             let pending = pending.clone();
             let remember = remember.clone();
+            let save = save.clone();
             let key = key.clone();
             Rc::new(move |answer: Option<String>, cx: &mut App| {
                 let Some(request) = pending.borrow_mut().take() else {
@@ -433,6 +476,9 @@ impl Workspace {
                             this.credentials
                                 .remembered
                                 .insert(key.clone(), answer.clone());
+                        }
+                        if can_save && save.get() {
+                            this.credentials.to_save.push((key.clone(), answer.clone()));
                         }
                         this.credentials.answered.push(key.clone());
                         this.credentials.rejected.remove(&key);
@@ -519,6 +565,26 @@ impl Workspace {
                                         remember.set(*checked);
                                         window.refresh();
                                     }),
+                            )
+                        })
+                        .when(can_save, |this| {
+                            let save = save.clone();
+                            this.child(
+                                div().debug_selector(|| "askpass-save".into()).child(
+                                    gpui::component::checkbox::Checkbox::new("askpass-save")
+                                        .label(t("askpass.save"))
+                                        .checked(save.get())
+                                        .on_click(move |checked: &bool, window, _| {
+                                            save.set(*checked);
+                                            window.refresh();
+                                        }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t("askpass.save_hint")),
                             )
                         }),
                 )
@@ -640,6 +706,33 @@ mod tests {
     use super::*;
     use freekraken_git::{Branch, Head, Oid, Remote};
     use pretty_assertions::assert_eq;
+
+    /// Lo pedido se guarda en el llavero solo si la operación sale bien, y
+    /// lo guardado que deja de servir se borra.
+    #[test]
+    fn keyring_follows_the_operation_result() {
+        let saved = freekraken_askpass::SavedCredentials::in_memory();
+        let prompt = "Password for 'https://ana@git.test': ";
+        let mut credentials = GitCredentials::default();
+
+        credentials.to_save.push((prompt.into(), "mala".into()));
+        credentials.answered.push(prompt.into());
+        credentials.operation_finished(true, &saved);
+        assert_eq!(saved.get(prompt), None);
+        assert!(credentials.rejected.contains(prompt));
+
+        credentials.rejected.clear();
+        credentials.to_save.push((prompt.into(), "buena".into()));
+        credentials.operation_finished(false, &saved);
+        assert_eq!(saved.get(prompt).as_deref(), Some("buena"));
+
+        // Responder desde el llavero y fallar por autenticación la borra.
+        credentials.from_keyring.push(prompt.into());
+        credentials.answered.push(prompt.into());
+        credentials.operation_finished(true, &saved);
+        assert_eq!(saved.get(prompt), None);
+        assert!(is_auth_error("git@host: Permission denied (publickey)."));
+    }
 
     fn snapshot(upstream: Option<&str>, remotes: &[&str]) -> RefsSnapshot {
         RefsSnapshot {

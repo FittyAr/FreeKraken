@@ -331,6 +331,12 @@ impl Workspace {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.cloning = None;
+                // Las credenciales que se pidió guardar, solo si sirvieron.
+                let auth_failed = result
+                    .as_ref()
+                    .is_err_and(|err| crate::git_actions::is_auth_error(&err.to_string()));
+                this.credentials
+                    .operation_finished(auth_failed, &this.services.git_credentials);
                 match result {
                     Ok(_) => {
                         this.home.open = false;

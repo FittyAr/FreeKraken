@@ -6,6 +6,7 @@
 //! terminal ni editor y con las rutas literales.
 
 mod advanced;
+mod config;
 mod journal;
 mod ops;
 mod progress;
@@ -15,6 +16,7 @@ pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
     SignatureStatus, clone, init, rebase_todo,
 };
+pub use config::{ConfigScope, certificate_failure, server_of, verify_key};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
 pub use progress::{Progress, ProgressParser};
