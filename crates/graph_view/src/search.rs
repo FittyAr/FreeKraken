@@ -96,6 +96,86 @@ pub fn authors(items: &[GraphItem], limit: usize) -> Vec<AuthorCount> {
     authors
 }
 
+/// Filtro de autor (GRAPH-16): una persona, con todos los correos con los
+/// que firmó, o todos los correos de un dominio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorGroup {
+    /// Nombre de la persona o `@dominio`.
+    pub label: String,
+    /// Correos en minúsculas, ordenados.
+    pub emails: Vec<String>,
+    pub commits: usize,
+    /// Es un dominio, no una persona.
+    pub domain: bool,
+}
+
+impl AuthorGroup {
+    /// ¿El correo `email` (en minúsculas) entra en el grupo?
+    pub fn contains(&self, email: &str) -> bool {
+        self.emails
+            .binary_search_by(|e| e.as_str().cmp(email))
+            .is_ok()
+    }
+}
+
+/// Personas (los correos de un mismo nombre juntos) y dominios con más de
+/// un correo, de más a menos commits. Se ofrecen como mucho `limit` de cada.
+pub fn author_groups(items: &[GraphItem], limit: usize) -> (Vec<AuthorGroup>, Vec<AuthorGroup>) {
+    let all = authors(items, usize::MAX);
+    let mut people: Vec<AuthorGroup> = Vec::new();
+    for author in &all {
+        let key = author.name.trim().to_lowercase();
+        match people
+            .iter_mut()
+            .find(|p| p.label.trim().to_lowercase() == key)
+        {
+            Some(person) => {
+                person.emails.push(author.email.clone());
+                person.commits += author.commits;
+            }
+            None => people.push(AuthorGroup {
+                label: author.name.clone(),
+                emails: vec![author.email.clone()],
+                commits: author.commits,
+                domain: false,
+            }),
+        }
+    }
+    let mut domains: Vec<AuthorGroup> = Vec::new();
+    for author in &all {
+        let Some((_, domain)) = author.email.rsplit_once('@') else {
+            continue;
+        };
+        let label = format!("@{domain}");
+        match domains.iter_mut().find(|d| d.label == label) {
+            Some(group) => {
+                group.emails.push(author.email.clone());
+                group.commits += author.commits;
+            }
+            None => domains.push(AuthorGroup {
+                label,
+                emails: vec![author.email.clone()],
+                commits: author.commits,
+                domain: true,
+            }),
+        }
+    }
+    domains.retain(|d| d.emails.len() > 1);
+    for list in [&mut people, &mut domains] {
+        for group in list.iter_mut() {
+            group.emails.sort();
+            group.emails.dedup();
+        }
+        list.sort_by(|a, b| {
+            b.commits
+                .cmp(&a.commits)
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        list.truncate(limit);
+    }
+    (people, domains)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +239,45 @@ mod tests {
         assert_eq!(commit_oids(&items, &candidates).len(), 3);
         let found = [Oid::from_bytes(&[0xef; 20]).unwrap()];
         assert_eq!(keep_found(&items, &candidates, &found), vec![3]);
+    }
+
+    #[test]
+    fn people_join_their_emails_and_domains_group_people() {
+        let sig = |name: &str, email: &str| Signature {
+            name: name.into(),
+            email: email.into(),
+            time: 0,
+            offset: 0,
+        };
+        let by = |n: u8, name: &str, email: &str| {
+            GraphItem::Commit(CommitInfo {
+                oid: Oid::from_bytes(&[n; 20]).unwrap(),
+                parents: vec![],
+                author: sig(name, email),
+                committer: sig(name, email),
+                summary: String::new(),
+            })
+        };
+        let items = vec![
+            // El nombre que se muestra es el del correo con más commits.
+            by(1, "ana", "ana@casa.org"),
+            by(2, "Ana", "Ana@Empresa.com"),
+            by(3, "Ana", "ana@empresa.com"),
+            by(4, "Luis", "luis@empresa.com"),
+            by(5, "Eva", "eva@otra.net"),
+        ];
+        let (people, domains) = author_groups(&items, 10);
+        assert_eq!(people[0].label, "Ana");
+        assert_eq!(people[0].emails, ["ana@casa.org", "ana@empresa.com"]);
+        assert_eq!(people[0].commits, 3);
+        assert!(people[0].contains("ana@casa.org") && !people[0].contains("luis@empresa.com"));
+        assert_eq!(people.len(), 3);
+        // Solo los dominios con más de un correo.
+        assert_eq!(domains.len(), 1);
+        assert_eq!(domains[0].label, "@empresa.com");
+        assert_eq!(domains[0].emails, ["ana@empresa.com", "luis@empresa.com"]);
+        assert_eq!(domains[0].commits, 3);
+        assert!(domains[0].domain);
     }
 
     #[test]

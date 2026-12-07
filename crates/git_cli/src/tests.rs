@@ -1671,3 +1671,37 @@ fn gc_packs_the_loose_objects() {
     // Sigue siendo el mismo historial.
     assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2");
 }
+
+#[test]
+fn moved_worktrees_are_repaired_and_folders_go_to_the_trash() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let git = cli(&repo);
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("arbol");
+    git.worktree_add(&tree, "trabajo", true).unwrap();
+
+    // Se mueve el worktree: git ya no lo encuentra hasta repararlo.
+    let moved = dir.path().join("movido");
+    std::fs::rename(&tree, &moved).unwrap();
+    git.worktree_repair(&[moved.as_path()]).unwrap();
+    let list = repo.git(&["worktree", "list", "--porcelain"]);
+    assert!(
+        list.contains(&moved.display().to_string()),
+        "worktree list sin la carpeta nueva: {list}"
+    );
+    // Desde el worktree movido también funciona (sin rutas).
+    git.at(moved.clone()).worktree_repair(&[]).unwrap();
+    let branch = git
+        .at(moved.clone())
+        .run(&["rev-parse", "--abbrev-ref", "HEAD"], None)
+        .unwrap();
+    assert_eq!(branch.stdout.trim(), "trabajo");
+
+    // Sin papelera (tests), la carpeta se borra.
+    let other = TestRepo::new();
+    other.commit("b.txt", "b\n", "Otro");
+    let path = other.path().to_path_buf();
+    git.move_to_trash(&path).unwrap();
+    assert!(!path.exists());
+}

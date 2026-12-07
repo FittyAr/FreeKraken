@@ -101,6 +101,9 @@ pub struct FileDiff {
     pub old_blob: Option<Oid>,
     pub new_blob: Option<Oid>,
     pub hunks: Vec<Hunk>,
+    /// Es un submódulo (DIFF-11): `old_blob` y `new_blob` son los commits
+    /// registrados antes y después, no blobs, y no hay líneas.
+    pub submodule: bool,
 }
 
 impl FileDiff {
@@ -213,6 +216,7 @@ mod tests {
 
     fn file(status: FileStatus, hunks: Vec<Hunk>) -> FileDiff {
         FileDiff {
+            submodule: false,
             path: PathBuf::from("src/a b.rs"),
             old_path: None,
             status,

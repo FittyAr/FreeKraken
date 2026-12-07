@@ -681,6 +681,19 @@ impl GitCli {
         self.run(&args, None)
     }
 
+    /// Rehace los enlaces entre el repo y sus worktrees después de mover
+    /// alguno de ellos (`git worktree repair`). Desde el repo principal
+    /// arregla los enlaces hacia los worktrees de `paths` (sus nuevas
+    /// carpetas); desde un worktree, el enlace hacia el repo principal.
+    pub fn worktree_repair(&self, paths: &[&Path]) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> = vec!["worktree".into(), "repair".into()];
+        if !paths.is_empty() {
+            args.push("--".into());
+            args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
+        }
+        self.run(&args, None)
+    }
+
     pub fn submodule_update(
         &self,
         init: bool,

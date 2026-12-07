@@ -70,6 +70,9 @@ pub struct General {
     pub initial_graph_commits: u32,
     /// Ya se mostró la bienvenida.
     pub onboarded: bool,
+    /// Pedir confirmación antes de mover la carpeta de un repo a la
+    /// papelera desde el gestor (REPO-06).
+    pub confirm_trash_repo: bool,
 }
 
 impl Default for General {
@@ -80,6 +83,7 @@ impl Default for General {
             auto_fetch_minutes: 5,
             initial_graph_commits: 2_000,
             onboarded: false,
+            confirm_trash_repo: true,
         }
     }
 }
@@ -176,6 +180,9 @@ pub struct GraphSettings {
     /// Minimapa a la derecha con las coincidencias de la búsqueda, la
     /// selección y la parte visible (GRAPH-21).
     pub show_minimap: bool,
+    /// No pintar las etiquetas de refs ambiguas: ramas con el nombre de un
+    /// tag o de una rama remota (GRAPH-22). Si se muestran, llevan un aviso.
+    pub hide_ambiguous_refs: bool,
 }
 
 impl Default for GraphSettings {
@@ -187,6 +194,7 @@ impl Default for GraphSettings {
             show_sha: true,
             highlight_on_hover: true,
             show_minimap: true,
+            hide_ambiguous_refs: false,
         }
     }
 }
@@ -263,12 +271,18 @@ impl DiffSettings {
     }
 }
 
-/// Disposición del diff: una columna o los dos lados en paralelo.
+/// Disposición del diff (DIFF-02).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffLayout {
+    /// «Hunk»: una columna, solo los fragmentos cambiados con su cabecera
+    /// `@@` y signos `+`/`−`.
     #[default]
     Unified,
+    /// «Inline»: el archivo entero en una columna, con los cambios marcados
+    /// en su sitio por una barra de color.
+    Inline,
+    /// Los dos lados en paralelo.
     Split,
 }
 

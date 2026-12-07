@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use freekraken_git::{
     Blame, Branch, CommitDetail, CommitInfo, FileChange, FileDiff, FileRevision, FileStatus,
     GitError, Head, LogQuery, Oid, Person, RefsSnapshot, Remote, RemoteBranch, RepoInfo,
-    RepoReader, Result, Signature, Stash, StatusSummary, Submodule, Tag, WipSide, WorkingStatus,
-    Worktree, parse_co_authors, split_message,
+    RepoReader, Result, Signature, Stash, StatusSummary, Submodule, SubmoduleState, Tag, WipSide,
+    WorkingStatus, Worktree, parse_co_authors, split_message,
 };
 use gix::bstr::ByteSlice as _;
 
@@ -437,6 +437,21 @@ impl RepoReader for GixRepo {
         ))
     }
 
+    fn submodule_state(&self, path: &Path) -> Result<Option<SubmoduleState>> {
+        let Some(workdir) = self.local().workdir().map(Path::to_path_buf) else {
+            return Ok(None);
+        };
+        let dir = workdir.join(path);
+        // Sin `.git` dentro, el submódulo no está inicializado.
+        if !dir.join(".git").exists() {
+            return Ok(None);
+        }
+        let sub = GixRepo::discover(&dir)?;
+        let head = sub.refs()?.head.oid();
+        let changes = sub.status(&AtomicBool::new(false))?;
+        Ok(Some(SubmoduleState { head, changes }))
+    }
+
     fn config_string(&self, key: &str) -> Option<String> {
         let repo = self.local();
         let value = repo.config_snapshot().string(key)?;
@@ -596,8 +611,9 @@ fn file_diff(
         .find(|c| path_of(c.location()) == path)
         .ok_or_else(|| GitError::ObjectNotFound(path.display().to_string()))?;
     let (status, old_path, old_id, new_id) = describe_change(change);
-    let old = load_side(repo, old_id)?;
-    let new = load_side(repo, new_id)?;
+    let (old_gitlink, new_gitlink) = gitlink_sides(change);
+    let old = load_side(repo, old_id, old_gitlink)?;
+    let new = load_side(repo, new_id, new_gitlink)?;
     let too_large = old.too_large() || new.too_large();
     let binary = !too_large && (old.is_binary() || new.is_binary());
     let hunks = if binary || too_large {
@@ -606,6 +622,7 @@ fn file_diff(
         build_hunks(&old.text(), &new.text(), context)
     };
     Ok(FileDiff {
+        submodule: old_gitlink || new_gitlink,
         path: path.to_path_buf(),
         old_path,
         status,
@@ -617,6 +634,26 @@ fn file_diff(
         new_blob: new_id.filter(|id| !id.is_null()).map(to_oid),
         hunks,
     })
+}
+
+/// Si cada lado de un cambio (antes, después) es un submódulo: su id es un
+/// commit de otro repo, que aquí no existe.
+fn gitlink_sides(change: &gix::object::tree::diff::ChangeDetached) -> (bool, bool) {
+    use gix::object::tree::diff::ChangeDetached as C;
+    match change {
+        C::Addition { entry_mode, .. } => (false, entry_mode.is_commit()),
+        C::Deletion { entry_mode, .. } => (entry_mode.is_commit(), false),
+        C::Modification {
+            previous_entry_mode,
+            entry_mode,
+            ..
+        } => (previous_entry_mode.is_commit(), entry_mode.is_commit()),
+        C::Rewrite {
+            source_entry_mode,
+            entry_mode,
+            ..
+        } => (source_entry_mode.is_commit(), entry_mode.is_commit()),
+    }
 }
 
 /// Estado, ruta anterior y blobs antes y después de un cambio.
@@ -705,10 +742,15 @@ impl Side {
     }
 }
 
-fn load_side(repo: &gix::Repository, id: Option<gix::ObjectId>) -> Result<Side> {
+/// Contenido del lado `id`. Un submódulo (`gitlink`) no se busca: su
+/// commit no está en este repo.
+fn load_side(repo: &gix::Repository, id: Option<gix::ObjectId>, gitlink: bool) -> Result<Side> {
     let Some(id) = id.filter(|id| !id.is_null()) else {
         return Ok(Side::Missing);
     };
+    if gitlink {
+        return Ok(Side::Other);
+    }
     let header = repo.find_header(id).map_err(be)?;
     if header.kind() != gix::object::Kind::Blob {
         return Ok(Side::Other);
@@ -736,8 +778,9 @@ fn summarize_changes(
     let mut files = Vec::with_capacity(changes.len());
     for change in changes {
         let (status, old_path, old_id, new_id) = describe_change(change);
-        let old = load_side(repo, old_id)?;
-        let new = load_side(repo, new_id)?;
+        let (old_gitlink, new_gitlink) = gitlink_sides(change);
+        let old = load_side(repo, old_id, old_gitlink)?;
+        let new = load_side(repo, new_id, new_gitlink)?;
         // Los archivos enormes se listan como binarios: sin contar líneas.
         let binary = old.is_binary() || new.is_binary() || old.too_large() || new.too_large();
         let (additions, deletions) = if binary {

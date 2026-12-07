@@ -264,6 +264,13 @@ impl GitCli {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Mueve `path` (un archivo o una carpeta entera, como la de un repo
+    /// que se quita del gestor) a la papelera del sistema. Sin papelera
+    /// (tests), lo borra.
+    pub fn move_to_trash(&self, path: &Path) -> Result<()> {
+        self.remove(path)
+    }
+
     fn remove(&self, path: &Path) -> Result<()> {
         if self.use_trash {
             trash::delete(path).map_err(|err| GitError::Backend(err.to_string()))

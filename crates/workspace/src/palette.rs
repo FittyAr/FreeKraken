@@ -43,6 +43,10 @@ pub enum PaletteMode {
     QuickOpen,
     /// Archivos del commit actual: abre su historial (HIST-03).
     Files,
+    /// Solo repos: pestañas abiertas y repos conocidos (CMD-02).
+    Repos,
+    /// Solo ramas del repo activo: cambiar a una (BR-11).
+    Branches,
 }
 
 /// Lo que hace una entrada al confirmarla.
@@ -56,6 +60,11 @@ enum Target {
     FileHistory(Oid, PathBuf),
     /// Cambiar a la rama local.
     Checkout(String),
+    /// Cambiar a una rama remota (con su rama local de seguimiento).
+    CheckoutRemote {
+        remote: String,
+        name: String,
+    },
     /// Cambiar de perfil (`None`: el predeterminado).
     Profile(Option<String>),
     Plugin(crate::plugins::PluginAction),
@@ -158,6 +167,7 @@ impl Workspace {
                 self.open_file_history(start, path, window, cx);
             }
             Target::Checkout(name) => self.checkout_branch(&name, cx),
+            Target::CheckoutRemote { remote, name } => self.checkout_remote(&remote, &name, cx),
             Target::Profile(profile) => self.switch_profile(profile, cx),
             Target::Plugin(action) => self.run_plugin_action(action, window, cx),
             Target::Commit(oid) => {
@@ -253,6 +263,7 @@ impl Workspace {
             "palette.next_tab" | "palette.previous_tab" => self.tabs.len() > 1,
             "palette.refresh"
             | "palette.new_branch"
+            | "palette.switch_branch"
             | "palette.apply_patch"
             | "palette.lfs_pull"
             | "palette.terminal"
@@ -273,6 +284,9 @@ impl Workspace {
     fn palette_entries(&self, mode: PaletteMode, cx: &gpui::App) -> Vec<Entry> {
         if mode == PaletteMode::Files {
             return self.file_entries(cx);
+        }
+        if mode == PaletteMode::Branches {
+            return self.branch_entries(cx);
         }
         let mut entries = Vec::new();
         if mode == PaletteMode::Commands {
@@ -304,6 +318,16 @@ impl Workspace {
                     "palette.new_branch",
                     IconName::GitBranch,
                     Box::new(NewBranch),
+                ),
+                action(
+                    "palette.switch_branch",
+                    IconName::GitBranch,
+                    Box::new(crate::actions::SwitchBranch),
+                ),
+                action(
+                    "palette.switch_repo",
+                    IconName::FolderGit2,
+                    Box::new(crate::actions::SwitchRepository),
                 ),
                 action(
                     "palette.clone",
@@ -605,6 +629,9 @@ impl Workspace {
                 target: Target::Repo(path),
             });
         }
+        if mode == PaletteMode::Repos {
+            return entries;
+        }
         if let Some(snapshot) = self
             .active_tab()
             .and_then(|t| t.repo.read(cx).snapshot().cloned())
@@ -638,6 +665,53 @@ impl Workspace {
                 });
             }
         }
+        entries
+    }
+
+    /// Ramas del repo activo para cambiar a una: las locales (la actual
+    /// marcada) y las remotas sin rama local del mismo nombre.
+    fn branch_entries(&self, cx: &gpui::App) -> Vec<Entry> {
+        let Some(snapshot) = self
+            .active_tab()
+            .and_then(|t| t.repo.read(cx).snapshot().cloned())
+        else {
+            return Vec::new();
+        };
+        let refs = &snapshot.refs;
+        let mut entries: Vec<Entry> = refs
+            .branches
+            .iter()
+            .map(|branch| Entry {
+                key: None,
+                label: branch.name.clone(),
+                detail: Some(if branch.is_head {
+                    t("palette.current_branch")
+                } else {
+                    t("palette.kind_branch")
+                }),
+                icon: IconName::GitBranch,
+                target: if branch.is_head {
+                    Target::Commit(branch.target)
+                } else {
+                    Target::Checkout(branch.name.clone())
+                },
+            })
+            .collect();
+        entries.extend(
+            refs.remote_branches
+                .iter()
+                .filter(|r| r.name != "HEAD" && !refs.branches.iter().any(|b| b.name == r.name))
+                .map(|r| Entry {
+                    key: None,
+                    label: r.short_name(),
+                    detail: Some(t("palette.kind_remote")),
+                    icon: IconName::Cloud,
+                    target: Target::CheckoutRemote {
+                        remote: r.remote.clone(),
+                        name: r.name.clone(),
+                    },
+                }),
+        );
         entries
     }
 
@@ -750,6 +824,8 @@ impl Workspace {
             PaletteMode::Commands => t("palette.placeholder"),
             PaletteMode::QuickOpen => t("palette.quick_placeholder"),
             PaletteMode::Files => t("palette.files_placeholder"),
+            PaletteMode::Repos => t("palette.repos_placeholder"),
+            PaletteMode::Branches => t("palette.branches_placeholder"),
         };
         let (query_view, confirm_view, cancel_view, outside_view) =
             (view.clone(), view.clone(), view.clone(), view);

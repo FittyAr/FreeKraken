@@ -13,6 +13,7 @@ mod gitea;
 mod github;
 mod gitlab;
 mod http;
+mod merged;
 mod remote;
 mod store;
 mod watch;
@@ -27,6 +28,7 @@ mod tests;
 
 pub use credentials::GitPrompt;
 pub use device::{DeviceCode, DeviceFlow, DevicePoll};
+pub use merged::{merged_pull_number, pull_web_url};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
 pub use watch::{PullFilter, WatchEvent, Watched, watch_events};

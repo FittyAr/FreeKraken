@@ -10,7 +10,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | REPO-01 | Abrir un repo local con el diálogo del SO (Ctrl+O) o arrastrando una carpeta a la ventana | 1 |
 | REPO-02 | Si la carpeta no es un repo, ofrecer «Inicializar aquí». Validar `safe.directory` y ofrecer agregarla | 1 |
-| REPO-03 | Gestor de repos: recientes, favoritos, grupos (orden, color, ocultar) y búsqueda fuzzy | 1 |
+| REPO-03 | Gestor de repos: recientes, favoritos, grupos (orden, color, ocultar) y búsqueda fuzzy; pendiente: reordenar los grupos arrastrando (hoy desde su menú) | 1 |
 | REPO-04 | Indicadores por repo en el gestor: cambios sin commitear y ahead/behind (refresco en segundo plano); pendiente | 2 |
 | REPO-05 | Alias (nombre visible) por repo y por pestaña | 1 |
 | REPO-06 | Quitar repo de la lista, con opción de mover la carpeta a la papelera (con confirmación configurable) | 1 |
@@ -125,7 +125,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | DIFF-08 | Diff de imágenes: lado a lado, deslizar, piel de cebolla y diferencia (png, jpg, gif, webp, bmp, ico, avif, svg rasterizado) | 1 |
 | DIFF-09 | Archivos binarios: «abrir con el programa predeterminado»; info del puntero LFS (OID, tamaño) | 1 |
 | DIFF-10 | Diffs enormes: límite suave con «mostrar de todos modos» y límite duro | 1 |
-| DIFF-11 | Diff de submódulo: SHA anterior → nuevo, estado sucio, «abrir repo» | 1 |
+| DIFF-11 | Diff de submódulo: SHA anterior → nuevo, estado sucio, «abrir repo»; pendiente: el submódulo en los cambios del WIP | 1 |
 | DIFF-12 | Revertir un hunk de un commit ya hecho | 3 |
 | DIFF-13 | Menú contextual del diff: copiar, seleccionar todo, stagear, quitar del stage o descartar líneas, expandir; pendiente: el menú en el diff de commits ya hechos | 2 |
 | DIFF-14 | Abrir en la herramienta de diff externa (Ctrl+D) | 3 |

@@ -836,3 +836,41 @@ fn tree_paths_lists_files_without_folders() {
         ]
     );
 }
+
+#[test]
+fn submodule_changes_are_listed_and_described_without_reading_their_commits() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Primer commit");
+    let [base, ours, _] = repo.submodule_conflict("sub");
+    let gix = open(&repo);
+    let head = gix.refs().unwrap().head.oid().unwrap();
+
+    // El detalle del commit lista el submódulo aunque su commit no exista
+    // en este repo.
+    let detail = gix.commit_detail(head).unwrap();
+    let change = detail
+        .files
+        .iter()
+        .find(|f| f.path == Path::new("sub"))
+        .unwrap();
+    assert_eq!(change.status, FileStatus::Modified);
+
+    let diff = gix.commit_file_diff(head, Path::new("sub"), 3).unwrap();
+    assert!(diff.submodule);
+    assert!(diff.hunks.is_empty());
+    assert_eq!(diff.old_blob, Some(oid(&base)));
+    assert_eq!(diff.new_blob, Some(oid(&ours)));
+
+    // El submódulo tiene sacado `ours` y no tiene cambios; uno nuevo lo
+    // ensucia.
+    let state = gix.submodule_state(Path::new("sub")).unwrap().unwrap();
+    assert_eq!(state.head, Some(oid(&ours)));
+    assert!(state.changes.is_clean());
+    std::fs::write(repo.path().join("sub/nuevo.txt"), "x").unwrap();
+    let state = gix.submodule_state(Path::new("sub")).unwrap().unwrap();
+    assert!(!state.changes.is_clean());
+
+    // Una carpeta sin repo no es un submódulo inicializado.
+    std::fs::create_dir_all(repo.path().join("vacio")).unwrap();
+    assert_eq!(gix.submodule_state(Path::new("vacio")).unwrap(), None);
+}

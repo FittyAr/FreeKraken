@@ -8,8 +8,8 @@ use freekraken_graph_view::format::relative_time;
 use freekraken_i18n::{t, t_with};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
@@ -34,6 +34,8 @@ pub(crate) struct BlameRow {
     pub first: bool,
     /// Antigüedad de 0 (el commit más viejo) a 1 (el más nuevo).
     pub age: f32,
+    /// Autor, numerado por orden de aparición (para su color).
+    pub author: usize,
 }
 
 /// Blame con una fila por línea.
@@ -58,11 +60,21 @@ impl BlameModel {
                 (commit.committer.time - oldest) as f32 / (newest - oldest) as f32
             }
         };
+        // Autores por correo (sin mayúsculas), en orden de aparición.
+        let mut authors: Vec<String> = Vec::new();
+        let author_of = |commit: &CommitInfo, authors: &mut Vec<String>| {
+            let email = commit.author.email.to_lowercase();
+            authors.iter().position(|a| *a == email).unwrap_or_else(|| {
+                authors.push(email);
+                authors.len() - 1
+            })
+        };
         let mut rows = vec![
             BlameRow {
                 commit: 0,
                 first: false,
                 age: 0.0,
+                author: 0,
             };
             blame.lines.len()
         ];
@@ -71,6 +83,7 @@ impl BlameModel {
                 continue;
             };
             let start = hunk.start as usize - 1;
+            let author = author_of(&blame.commits[commit], &mut authors);
             for (offset, row) in rows
                 .iter_mut()
                 .skip(start)
@@ -81,6 +94,7 @@ impl BlameModel {
                     commit,
                     first: offset == 0,
                     age: age(&blame.commits[commit]),
+                    author,
                 };
             }
         }
@@ -103,6 +117,10 @@ pub struct BlameView {
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     load_task: Option<Task<()>>,
+    /// Color de la barra: por autor o por antigüedad (HIST-02).
+    color_by_author: bool,
+    /// Escribir el commit en cada línea, no solo en la primera de su tramo.
+    every_line: bool,
 }
 
 impl EventEmitter<HistoryEvent> for BlameView {}
@@ -123,7 +141,29 @@ impl BlameView {
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             load_task: None,
+            color_by_author: false,
+            every_line: false,
         }
+    }
+
+    /// Colorea la barra de cada línea por autor (o por antigüedad).
+    pub fn set_color_by_author(&mut self, by_author: bool, cx: &mut Context<Self>) {
+        self.color_by_author = by_author;
+        cx.notify();
+    }
+
+    pub fn color_by_author(&self) -> bool {
+        self.color_by_author
+    }
+
+    /// Escribe el commit en cada línea (o solo al empezar cada tramo).
+    pub fn set_every_line(&mut self, every_line: bool, cx: &mut Context<Self>) {
+        self.every_line = every_line;
+        cx.notify();
+    }
+
+    pub fn every_line(&self) -> bool {
+        self.every_line
     }
 
     pub fn is_open(&self) -> bool {
@@ -234,6 +274,38 @@ impl BlameView {
                     .child(t_with("blame.title", &[("path", &path)])),
             )
             .child(div().flex_1())
+            .child(
+                ButtonGroup::new("blame-color")
+                    .small()
+                    .outline()
+                    .child(
+                        Button::new("blame-by-age")
+                            .icon(Icon::new(IconName::Clock))
+                            .hint(t("blame.by_age"))
+                            .selected(!self.color_by_author),
+                    )
+                    .child(
+                        Button::new("blame-by-author")
+                            .icon(Icon::new(IconName::Users))
+                            .hint(t("blame.by_author"))
+                            .selected(self.color_by_author),
+                    )
+                    .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
+                        this.set_color_by_author(clicked.contains(&1), cx);
+                    })),
+            )
+            .child(
+                Button::new("blame-every-line")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::ListOrdered))
+                    .hint(t("blame.every_line"))
+                    .selected(self.every_line)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let every = !this.every_line;
+                        this.set_every_line(every, cx);
+                    })),
+            )
             .when_some(selected, |this, oid| {
                 this.child(
                     Button::new("blame-show-commit")
@@ -249,15 +321,19 @@ impl BlameView {
             })
     }
 
+    #[allow(clippy::too_many_lines, reason = "render declarativo de una fila")]
     fn render_lines(&self, model: &Arc<BlameModel>, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let model = model.clone();
         let selected = self.selected;
+        let by_author = self.color_by_author;
+        let every_line = self.every_line;
         let now = jiff::Timestamp::now().as_second();
         let mono = cx.theme().mono_font_family.clone();
         let digits = u16::try_from(model.rows.len().to_string().len()).unwrap_or(8);
         uniform_list("blame-lines", model.rows.len(), move |range, _, cx| {
             let theme = cx.theme();
+            let dark = theme.is_dark();
             range
                 .map(|ix| {
                     let row = &model.rows[ix];
@@ -274,15 +350,29 @@ impl BlameView {
                             this.border_t_1().border_color(theme.border)
                         })
                         .when(ix == selected, |this| this.bg(theme.list_active))
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| this.select(ix, cx));
+                        .on_click({
+                            let oid = commit.oid;
+                            move |event: &gpui::ClickEvent, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.select(ix, cx);
+                                    // Doble clic: ir al commit de la línea.
+                                    if event.click_count() >= 2 {
+                                        cx.emit(HistoryEvent::ShowCommit(oid));
+                                        this.close(cx);
+                                    }
+                                });
+                            }
                         })
                         .child(
                             div()
-                                .w(px(3.))
+                                .w(px(if by_author { 4. } else { 3. }))
                                 .h_full()
                                 .flex_shrink_0()
-                                .bg(theme.primary.opacity(0.15 + 0.85 * row.age)),
+                                .bg(if by_author {
+                                    freekraken_ui::lane_color(row.author, dark)
+                                } else {
+                                    theme.primary.opacity(0.15 + 0.85 * row.age)
+                                }),
                         )
                         .child(
                             h_flex()
@@ -299,7 +389,7 @@ impl BlameView {
                                     gpui::component::tooltip::Tooltip::new(tooltip.clone())
                                         .build(window, cx)
                                 })
-                                .when(row.first, |this| {
+                                .when(row.first || every_line, |this| {
                                     this.child(
                                         div().font_family(mono.clone()).child(commit.oid.short(7)),
                                     )

@@ -61,17 +61,20 @@ fn blame_rows_mark_hunk_starts_and_age() {
             BlameRow {
                 commit: 0,
                 first: true,
-                age: 1.0
+                age: 1.0,
+                author: 0,
             },
             BlameRow {
                 commit: 0,
                 first: false,
-                age: 1.0
+                age: 1.0,
+                author: 0,
             },
             BlameRow {
                 commit: 1,
                 first: true,
-                age: 0.0
+                age: 0.0,
+                author: 0,
             },
         ]
     );
