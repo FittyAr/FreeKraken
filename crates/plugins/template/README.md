@@ -9,7 +9,7 @@ freekraken plugin check          # valida manifiesto, permisos, traducciones y m
 freekraken plugin pack --out ../plugin-registry   # copia al registro con sha256.sum
 ```
 
-Para probarlo sin publicar: Preferencias → Plugins → «Instalar desde carpeta»
-(con el modo de desarrollo activado).
+Para probarlo sin publicar: paleta de comandos → «Plugins…», activa el
+«Modo desarrollador» y pulsa «Instalar desde carpeta…».
 
 Guía completa: `docs/PLUGINS.md` en el repo de FreeKraken.
