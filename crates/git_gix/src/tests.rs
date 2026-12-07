@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use freekraken_git::{FileStatus, GitError, Head, LogQuery, Oid, RepoReader as _};
@@ -799,4 +799,21 @@ fn deep_search_reads_messages_and_paths() {
     assert_eq!(search("file:docs/"), vec![b]);
     assert_eq!(search("file:src message:documenta"), Vec::<Oid>::new());
     assert_eq!(search("hola"), vec![b, a]);
+}
+
+#[test]
+fn tree_paths_lists_files_without_folders() {
+    let repo = TestRepo::new();
+    repo.commit("src/lib.rs", "1\n", "Uno");
+    repo.commit("README.md", "1\n", "Dos");
+    let head = oid(&repo.commit("docs/guia/a.md", "1\n", "Tres"));
+    let paths = open(&repo).tree_paths(head).unwrap();
+    assert_eq!(
+        paths,
+        vec![
+            PathBuf::from("README.md"),
+            PathBuf::from("docs/guia/a.md"),
+            PathBuf::from("src/lib.rs"),
+        ]
+    );
 }

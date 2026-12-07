@@ -1,6 +1,7 @@
 //! Términos «profundos» de la búsqueda del grafo: mensaje completo y
 //! archivos cambiados (GRAPH-21).
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_git::{DeepQuery, GitError, Oid, Result};
@@ -65,4 +66,23 @@ pub(crate) fn user_email(repo: &gix::Repository) -> Option<String> {
     };
     let email = email.trim().to_owned();
     (!email.is_empty()).then_some(email)
+}
+
+/// Archivos (y enlaces) del árbol de `commit`, ordenados.
+pub(crate) fn tree_paths(repo: &gix::Repository, commit: Oid) -> Result<Vec<PathBuf>> {
+    let tree = find_commit(repo, commit)?
+        .tree()
+        .map_err(GitError::backend)?;
+    let mut recorder = gix::traverse::tree::Recorder::default();
+    tree.traverse()
+        .depthfirst(&mut recorder)
+        .map_err(GitError::backend)?;
+    let mut paths: Vec<PathBuf> = recorder
+        .records
+        .into_iter()
+        .filter(|e| !e.mode.is_tree() && !e.mode.is_commit())
+        .filter_map(|e| gix::path::from_bstring(e.filepath).ok())
+        .collect();
+    paths.sort();
+    Ok(paths)
 }

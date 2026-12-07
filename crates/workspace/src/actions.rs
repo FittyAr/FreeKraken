@@ -34,6 +34,7 @@ actions!(
         FocusFilter,
         ToggleCommandPalette,
         QuickOpen,
+        FindFile,
         CommitChanges,
         StageAllAndCommit,
         StageAll,
@@ -126,6 +127,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("alt-f"), FocusFilter, ctx),
         KeyBinding::new(primary!("shift-p"), ToggleCommandPalette, ctx),
         KeyBinding::new(primary!("p"), QuickOpen, ctx),
+        KeyBinding::new(primary!("shift-h"), FindFile, ctx),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new(
             "ctrl-`",

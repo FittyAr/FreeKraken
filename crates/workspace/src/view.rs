@@ -1476,6 +1476,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 this.toggle_palette(PaletteMode::QuickOpen, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::FindFile, window, cx| {
+                    this.toggle_palette(PaletteMode::Files, window, cx);
+                }),
+            )
             .relative()
             .size_full()
             .bg(cx.theme().background)

@@ -237,6 +237,13 @@ pub trait RepoReader: Send + Sync {
     fn has_commit_graph(&self) -> bool {
         true
     }
+
+    /// Archivos del árbol de `commit`, ordenados (para el buscador de
+    /// archivos del historial y el blame).
+    fn tree_paths(&self, commit: Oid) -> Result<Vec<PathBuf>> {
+        let _ = commit;
+        Ok(Vec::new())
+    }
 }
 
 /// Extrae los `Co-authored-by: Nombre <email>` de un mensaje.

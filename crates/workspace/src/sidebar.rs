@@ -373,6 +373,8 @@ impl Workspace {
         let expanded = !self.collapsed.contains(&key);
         let group = SharedString::from(key.clone());
         let filter_key = match id {
+            "local" => Some(RefKey::AllLocals),
+            "remote" => Some(RefKey::AllRemotes),
             "tags" => Some(RefKey::AllTags),
             "stashes" => Some(RefKey::Stashes),
             _ => None,
