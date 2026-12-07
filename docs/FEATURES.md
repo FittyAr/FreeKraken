@@ -341,9 +341,9 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| AGENT-01 | Tarjeta de estado por worktree: rama, cambios, último commit y si el agente de su terminal sigue activo | 6 |
-| AGENT-02 | Crear un worktree para una tarea y abrirlo en una pestaña o en una terminal con el agente configurado en `[tools]` | 6 |
-| AGENT-03 | Revisar el diff del worktree contra su rama base, fusionarlo o descartarlo (con deshacer) | 6 |
+| AGENT-01 | Tarjeta de estado por worktree: rama y base, cambios, último commit, commits por delante y por detrás de la base y si el agente de su terminal sigue activo; se actualiza con el vigilante de archivos | 6 |
+| AGENT-02 | Crear un worktree para una tarea (rama nueva desde la base elegida y carpeta) y abrirlo en una pestaña o en una terminal con uno de los agentes de `[[tools.agents]]` (línea de comando con `{task}` y `{path}`, sin proveedor por defecto) | 6 |
+| AGENT-03 | Revisar el diff del worktree contra su rama base en la vista de comparación, fusionarlo (merge, squash o rebase) o descartarlo, con deshacer que recrea el worktree y sus cambios sin commitear | 6 |
 | JJ-01 | Detectar repos jj colocados y mostrar changes, el working copy commit, bookmarks y el operation log | 6 |
 | JJ-02 | Mutaciones con el binario `jj` (nuevo change, describir, squash, rebase, abandonar, deshacer por el operation log) | 6 |
 | PLUG-01 | Registro de plugins en la rama huérfana `plugin-registry`: índice y lista de bloqueo firmados con minisign, con serial y fecha | 6 |
