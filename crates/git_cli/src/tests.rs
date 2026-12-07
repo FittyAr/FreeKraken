@@ -1025,16 +1025,18 @@ fn staged_changes_are_split_into_several_commits_without_touching_the_rest() {
     repo.write("e.txt", "e1\n");
 
     let git = cli(&repo);
-    let staged = git.staged_paths().unwrap();
+    let staged = git.staged_files().unwrap();
     assert_eq!(staged.len(), 4);
     let groups = vec![
         CommitGroup {
             message: "Cambia a y borra c".into(),
             paths: vec!["a.txt".into(), "c.txt".into()],
+            hunks: Vec::new(),
         },
         CommitGroup {
             message: "Cambia b y añade d".into(),
             paths: vec!["b.txt".into(), "d.txt".into()],
+            hunks: Vec::new(),
         },
     ];
     assert_eq!(check_groups(&groups, &staged), Ok(()));
@@ -1079,10 +1081,86 @@ fn staged_changes_are_split_into_several_commits_without_touching_the_rest() {
             &[CommitGroup {
                 message: "x".into(),
                 paths: vec!["otro.txt".into()],
+                hunks: Vec::new(),
             }],
             &CommitOptions::default()
         )
         .is_err()
     );
     assert_eq!(repo.head(), head);
+}
+
+#[test]
+fn staged_hunks_of_one_file_go_to_different_commits() {
+    use crate::{CommitGroup, HunkRef};
+
+    let repo = TestRepo::new();
+    let lines: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
+    repo.write("f.txt", &(lines.join("\n") + "\n"));
+    repo.write("g.txt", "g1\n");
+    repo.git(&["add", "."]);
+    repo.commit_staged("Inicial");
+
+    // Tres bloques en f.txt (el primero añade líneas) y g.txt entero; un
+    // cambio sin preparar en f.txt que no debe moverse.
+    let mut changed = lines.clone();
+    changed[2] = "tres\nmás\nmás".into();
+    changed[14] = "quince".into();
+    changed[27] = "veintiocho".into();
+    repo.write("f.txt", &(changed.join("\n") + "\n"));
+    repo.write("g.txt", "g2\n");
+    repo.git(&["add", "f.txt", "g.txt"]);
+    let staged_f = repo.git(&["show", ":f.txt"]);
+    changed[0] = "uno sin preparar".into();
+    repo.write("f.txt", &(changed.join("\n") + "\n"));
+
+    let git = cli(&repo);
+    let files = git.staged_files().unwrap();
+    let f = files
+        .iter()
+        .find(|f| f.path.as_os_str() == "f.txt")
+        .unwrap();
+    assert_eq!(f.hunks.len(), 3);
+    assert!(f.splittable);
+    let hunk = |index| HunkRef {
+        path: "f.txt".into(),
+        index,
+    };
+    let groups = vec![
+        CommitGroup {
+            message: "Último bloque".into(),
+            paths: Vec::new(),
+            hunks: vec![hunk(2)],
+        },
+        CommitGroup {
+            message: "Primero y g".into(),
+            paths: vec!["g.txt".into()],
+            hunks: vec![hunk(0)],
+        },
+        CommitGroup {
+            message: "El del medio".into(),
+            paths: Vec::new(),
+            hunks: vec![hunk(1)],
+        },
+    ];
+    git.commit_staged_in_groups(&groups, &CommitOptions::default())
+        .unwrap();
+
+    let show = |rev: &str| repo.git(&["show", &format!("{rev}:f.txt")]);
+    let first = show("HEAD~2");
+    assert!(first.contains("veintiocho") && !first.contains("tres") && !first.contains("quince"));
+    let second = show("HEAD~1");
+    assert!(second.contains("tres\nmás\nmás") && second.contains("veintiocho"));
+    assert!(!second.contains("quince"));
+    assert_eq!(repo.git(&["show", "HEAD~1:g.txt"]), "g2");
+    // Al final, el archivo es justo lo que estaba preparado.
+    assert_eq!(show("HEAD"), staged_f);
+    assert!(git.staged_paths().unwrap().is_empty());
+    let (_, unstaged) = status_of(&repo);
+    assert_eq!(unstaged, [("f.txt".to_owned(), 'M')]);
+    assert!(
+        std::fs::read_to_string(repo.path().join("f.txt"))
+            .unwrap()
+            .starts_with("uno sin preparar\n")
+    );
 }

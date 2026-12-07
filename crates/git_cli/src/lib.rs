@@ -18,7 +18,7 @@ pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
     SignatureStatus, clone, init, rebase_todo,
 };
-pub use compose::{CommitGroup, GroupsError, check_groups};
+pub use compose::{CommitGroup, GroupsError, HunkRef, StagedFile, check_groups};
 pub use config::{ConfigScope, certificate_failure, server_of, verify_key};
 pub use flow::{FinishOptions, FlowKind, GitflowConfig};
 pub use journal::{HeadRef, RefState};
