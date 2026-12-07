@@ -13,6 +13,7 @@ mod journal;
 mod ops;
 mod progress;
 mod runner;
+mod tasks;
 
 pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,
@@ -25,6 +26,7 @@ pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
 pub use progress::{Progress, ProgressParser};
 pub use runner::{CmdOutput, GitCli};
+pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};
 
 #[cfg(test)]
 mod tests;
