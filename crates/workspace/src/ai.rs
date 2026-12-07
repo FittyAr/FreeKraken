@@ -357,7 +357,18 @@ fn build_basic_request(action: &AiAction, git: &GitCli, language: &str) -> Resul
             if diff.trim().is_empty() {
                 return Err(t("ai.nothing_staged"));
             }
-            Ok(prompts::commit_message(&diff, language))
+            // Los últimos resúmenes, para seguir el patrón del repo (sin
+            // commits todavía, ninguno).
+            let recent: Vec<String> =
+                git_text(git, &["log", "-n", "15", "--no-merges", "--format=%s"]).map_or_default(
+                    |log| {
+                        log.lines()
+                            .filter(|l| !l.trim().is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    },
+                );
+            Ok(prompts::commit_message(&diff, &recent, language))
         }
         AiAction::ExplainCommit(oid) => {
             let oid = oid.to_string();
@@ -463,10 +474,16 @@ impl Workspace {
             })
         });
         self.ai_busy = true;
+        self.ai_generation += 1;
+        let generation = self.ai_generation;
         tracing::info!(target: ACTIVITY_TARGET, "{}", t("ai.working"));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // Detenida (o sustituida por otra): la respuesta no se usa.
+                if this.ai_generation != generation {
+                    return;
+                }
                 this.ai_busy = false;
                 match result {
                     Ok(answer) => this.deliver_ai(action, &repo, &answer, window, cx),
@@ -731,8 +748,39 @@ impl Workspace {
     }
 
     /// Mensaje de commit con IA para la pestaña activa.
-    pub(crate) fn generate_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_ai(AiAction::CommitMessage, window, cx);
+    /// Si ya hay un mensaje escrito, pregunta antes de sustituirlo.
+    pub fn generate_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let written = self
+            .active_tab()
+            .is_some_and(|tab| !tab.commit.message(cx).is_empty());
+        if !written {
+            self.run_ai(AiAction::CommitMessage, window, cx);
+            return;
+        }
+        self.confirm(
+            t("ai.overwrite_title"),
+            t("ai.overwrite_body"),
+            t("ai.overwrite_ok"),
+            false,
+            std::rc::Rc::new(
+                |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.run_ai(AiAction::CommitMessage, window, cx);
+                },
+            ),
+            window,
+            cx,
+        );
+    }
+
+    /// Deja de esperar la petición en curso: su respuesta, si llega, se
+    /// descarta.
+    pub fn stop_ai(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            self.ai_busy = false;
+            self.ai_generation += 1;
+            tracing::info!(target: ACTIVITY_TARGET, "{}", t("ai.stopped"));
+            cx.notify();
+        }
     }
 
     /// Explica el commit seleccionado.

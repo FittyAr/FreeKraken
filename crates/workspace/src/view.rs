@@ -83,6 +83,9 @@ pub struct Workspace {
     pub(crate) terminal_open: bool,
     /// Hay una petición de IA en curso.
     pub(crate) ai_busy: bool,
+    /// Número de la última petición de IA: al detenerla cambia y la
+    /// respuesta que llegue después se descarta.
+    pub(crate) ai_generation: u64,
     /// Propuestas de la IA abiertas para revisar.
     pub(crate) ai_reviews: crate::ai_review::AiReviews,
     /// Tutorial guiado en curso.
@@ -171,6 +174,7 @@ impl Workspace {
             hosting: crate::hosting::HostingState::default(),
             terminal_open: false,
             ai_busy: false,
+            ai_generation: 0,
             ai_reviews: crate::ai_review::AiReviews::default(),
             tutorial: None,
             preferences: None,

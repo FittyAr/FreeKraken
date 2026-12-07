@@ -768,22 +768,26 @@ impl Workspace {
                     .child(div().flex_1())
                     .when(staged_count > 0 && self.settings.ai.enabled, |this| {
                         let busy = self.is_ai_busy();
-                        this.child(
+                        // Mientras espera, el mismo botón la detiene.
+                        this.child(if busy {
+                            Button::new("wip-ai-stop")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::CircleX))
+                                .label(t("ai.stop"))
+                                .tooltip(t("ai.stop_tip"))
+                                .on_click(cx.listener(|this, _, _, cx| this.stop_ai(cx)))
+                        } else {
                             Button::new("wip-ai-message")
                                 .ghost()
                                 .xsmall()
-                                .icon(Icon::new(if busy {
-                                    IconName::LoaderCircle
-                                } else {
-                                    IconName::Sparkles
-                                }))
+                                .icon(Icon::new(IconName::Sparkles))
                                 .label(t("ai.generate"))
                                 .tooltip(t("ai.generate_tip"))
-                                .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.generate_commit_message(window, cx);
-                                })),
-                        )
+                                }))
+                        })
                         .when(staged_count > 1, |this| {
                             this.child(
                                 Button::new("wip-ai-compose")

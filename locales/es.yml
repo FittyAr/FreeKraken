@@ -903,6 +903,12 @@ tutorial:
 ai:
   generate: "Generar con IA"
   generate_tip: "Escribe el mensaje a partir de los cambios preparados"
+  overwrite_title: "¿Sustituir el mensaje escrito?"
+  overwrite_body: "Ya hay un mensaje en la caja del commit. El generado lo sustituirá."
+  overwrite_ok: "Generar y sustituir"
+  stop: "Detener"
+  stop_tip: "Deja de esperar la respuesta de la IA; si llega, se descarta"
+  stopped: "Petición de IA detenida."
   explain: "Explicar con IA"
   explain_title: "Explicación del commit %{sha}"
   close: "Cerrar"

@@ -903,6 +903,12 @@ tutorial:
 ai:
   generate: "Generate with AI"
   generate_tip: "Write the message from the staged changes"
+  overwrite_title: "Replace the written message?"
+  overwrite_body: "The commit box already has a message. The generated one will replace it."
+  overwrite_ok: "Generate and replace"
+  stop: "Stop"
+  stop_tip: "Stop waiting for the AI answer; if it arrives, it is discarded"
+  stopped: "AI request stopped."
   explain: "Explain with AI"
   explain_title: "Explanation of commit %{sha}"
   close: "Close"

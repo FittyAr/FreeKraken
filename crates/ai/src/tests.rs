@@ -37,7 +37,7 @@ fn config_fills_defaults_and_checks_required_fields() {
 #[test]
 fn anthropic_body_uses_low_effort_and_fallbacks_on_current_models() {
     let config = Config::resolve(Provider::Anthropic, None, None).unwrap();
-    let body = anthropic::body(&config, &commit_message("diff", "Spanish"));
+    let body = anthropic::body(&config, &commit_message("diff", &[], "Spanish"));
     assert_eq!(body["model"], "claude-opus-5-5");
     assert_eq!(body["output_config"]["effort"], "low");
     assert_eq!(body["fallbacks"], "default");
@@ -45,7 +45,7 @@ fn anthropic_body_uses_low_effort_and_fallbacks_on_current_models() {
     assert!(body.get("thinking").is_none());
 
     let old = Config::resolve(Provider::Anthropic, Some("claude-haiku-4-5"), None).unwrap();
-    let body = anthropic::body(&old, &commit_message("diff", "Spanish"));
+    let body = anthropic::body(&old, &commit_message("diff", &[], "Spanish"));
     assert!(body.get("output_config").is_none());
     assert!(body.get("fallbacks").is_none());
 }
@@ -101,7 +101,7 @@ fn openai_replies_are_parsed() {
 #[test]
 fn oversized_or_empty_input_is_rejected_before_sending() {
     let config = Config::resolve(Provider::Anthropic, None, None).unwrap();
-    let huge = commit_message(&"x".repeat(MAX_INPUT_BYTES), "Spanish");
+    let huge = commit_message(&"x".repeat(MAX_INPUT_BYTES), &[], "Spanish");
     assert!(matches!(
         complete(&config, Some("key"), &huge),
         Err(AiError::TooLarge { .. })
@@ -114,7 +114,7 @@ fn oversized_or_empty_input_is_rejected_before_sending() {
         complete(&config, Some("key"), &empty),
         Err(AiError::NothingToSend)
     );
-    let small = commit_message("diff", "Spanish");
+    let small = commit_message("diff", &[], "Spanish");
     assert_eq!(complete(&config, None, &small), Err(AiError::MissingKey));
 }
 
@@ -269,4 +269,18 @@ fn ranges_that_reach_the_working_tree_say_so() {
     );
     let request = explain_working_changes("+línea", "Spanish");
     assert!(request.user.contains("+línea"));
+}
+
+#[test]
+fn commit_messages_follow_the_repository_pattern() {
+    let plain = commit_message("+x", &[], "Spanish");
+    assert!(!plain.user.contains("recent_summaries"));
+    let recent = vec!["feat(ui): add a button".to_owned(), "fix: typo".to_owned()];
+    let request = commit_message("+x", &recent, "Spanish");
+    assert!(
+        request
+            .user
+            .starts_with("<recent_summaries>\nfeat(ui): add a button\nfix: typo\n")
+    );
+    assert!(request.system.contains("convention"));
 }

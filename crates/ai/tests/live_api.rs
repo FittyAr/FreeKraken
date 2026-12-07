@@ -27,7 +27,7 @@ fn writes_a_commit_message_with_the_real_api() {
     let key = std::env::var("ANTHROPIC_API_KEY").expect("falta ANTHROPIC_API_KEY");
     let model = std::env::var("FREEKRAKEN_AI_MODEL").ok();
     let config = Config::resolve(Provider::Anthropic, model.as_deref(), None).unwrap();
-    let request = prompts::commit_message(DIFF, "English");
+    let request = prompts::commit_message(DIFF, &[], "English");
     let reply = complete(&config, Some(&key), &request).unwrap();
     let message = prompts::clean_message(&reply);
     let (title, _) = prompts::split_title(&message);
