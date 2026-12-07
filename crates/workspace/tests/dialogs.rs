@@ -150,3 +150,51 @@ fn the_account_token_answers_https_prompts(cx: &mut TestAppContext) {
         Some("t0k3n".to_owned())
     );
 }
+
+/// Lo escrito en la bienvenida se guarda aunque se salga por uno de sus
+/// atajos (aquí, elegir tema) en vez de por «Empezar».
+#[gpui::test]
+fn the_welcome_identity_is_kept_when_leaving_through_a_shortcut(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let global = repo.path().join("global.gitconfig");
+    std::fs::write(&global, "").unwrap();
+    cx.update(|cx| {
+        freekraken_ui::init(cx);
+        freekraken_workspace::init(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut services = Services::for_tests(dir.path()).unwrap();
+    services.git_env = repo
+        .isolated_env()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .filter(|(k, _)| k != "GIT_CONFIG_GLOBAL")
+        .chain([("GIT_CONFIG_GLOBAL".to_owned(), global.display().to_string())])
+        .collect();
+    let mut workspace = None;
+    let window = cx.add_window(|window, cx| {
+        let ws = cx.new(|cx| Workspace::new(services, Settings::default(), window, cx));
+        workspace = Some(ws.clone());
+        Root::new(ws, window, cx)
+    });
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let ws = workspace.unwrap();
+    ws.update_in(cx, Workspace::open_welcome);
+    cx.run_until_parked();
+
+    for (field, value) in [
+        ("welcome-name", "Ana Nueva"),
+        ("welcome-email", "ana@nueva.test"),
+    ] {
+        let bounds = cx.debug_bounds(field).unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.simulate_input(value);
+    }
+    let theme = cx.debug_bounds("welcome-theme").unwrap();
+    cx.simulate_click(theme.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let config = std::fs::read_to_string(&global).unwrap();
+    assert!(config.contains("Ana Nueva"), "{config}");
+    assert!(config.contains("ana@nueva.test"), "{config}");
+}

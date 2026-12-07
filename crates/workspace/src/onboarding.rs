@@ -14,8 +14,8 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, WeakEntity, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, WeakEntity, Window, div, px,
 };
 
 use crate::Workspace;
@@ -364,6 +364,7 @@ impl Render for WelcomeForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let workspace = self.workspace.clone();
+        let form = cx.entity().downgrade();
         let step = |icon: IconName, key: &str| {
             h_flex()
                 .gap_2()
@@ -377,14 +378,20 @@ impl Render for WelcomeForm {
              key: &str,
              run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
                 let workspace = workspace.clone();
-                Button::new(id)
-                    .small()
-                    .icon(Icon::new(icon))
-                    .label(t(key))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let _ = workspace.update(cx, |ws, cx| run(ws, window, cx));
-                    })
+                let form = form.clone();
+                div().debug_selector(move || id.into()).child(
+                    Button::new(id)
+                        .small()
+                        .icon(Icon::new(icon))
+                        .label(t(key))
+                        .on_click(move |_, window, cx| {
+                            // Lo escrito en nombre y correo no se pierde por
+                            // ir a otra cosa desde la bienvenida.
+                            let _ = form.update(cx, |form, cx| form.save_identity(window, cx));
+                            window.close_dialog(cx);
+                            let _ = workspace.update(cx, |ws, cx| run(ws, window, cx));
+                        }),
+                )
             };
         v_flex()
             .gap_3()
@@ -416,8 +423,18 @@ impl Render for WelcomeForm {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.name)))
-                    .child(div().flex_1().child(Input::new(&self.email))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "welcome-name".into())
+                            .child(Input::new(&self.name)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "welcome-email".into())
+                            .child(Input::new(&self.email)),
+                    ),
             )
             .child(
                 h_flex()
