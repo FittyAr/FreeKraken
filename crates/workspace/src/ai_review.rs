@@ -43,7 +43,7 @@ pub enum PlanItem {
 }
 
 /// Lee un identificador `ruta#n` (n desde 1). Uno mal formado queda como
-/// un bloque imposible, para que la validación lo señale.
+/// un bloque que no existe, para que la validación lo señale.
 fn parse_hunk_id(id: &str) -> HunkRef {
     let (path, index) = id
         .rsplit_once('#')

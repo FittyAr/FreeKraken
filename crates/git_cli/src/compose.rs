@@ -10,8 +10,8 @@
 //! Un archivo de texto modificado con varios bloques (hunks) se puede
 //! repartir por bloques. Para cada commit, el archivo parte de su versión
 //! en el `HEAD` del principio y recibe con `git apply --cached` todos sus
-//! bloques asignados hasta ese commit (con los números de línea originales,
-//! que siguen valiendo); cuando ya están todos, se toma la versión
+//! bloques asignados hasta ese commit (con la numeración de líneas de partida,
+//! que sigue valiendo); cuando ya están todos, se toma la versión
 //! preparada tal cual.
 
 use std::collections::{BTreeMap, BTreeSet};

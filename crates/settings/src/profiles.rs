@@ -114,8 +114,8 @@ pub fn identity_gitconfig(name: &str, email: &str, includes: &[PathBuf]) -> Stri
         format!("\"{escaped}\"")
     };
     let mut out = String::from(
-        "# Lo genera FreeKraken para la identidad de git del perfil. No lo edites:\n\
-         # se reescribe al cambiar la identidad en Preferencias.\n",
+        "# Lo genera FreeKraken para la identidad de git del perfil. La sección\n\
+         # [user] cambia al cambiar la identidad en Preferencias.\n",
     );
     for path in includes {
         // Rutas con `/` también en Windows: git las entiende y evita

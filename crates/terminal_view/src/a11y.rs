@@ -8,7 +8,7 @@
 //! para leerlas sin desplazar la vista.
 //!
 //! [`Announcer`] decide cuándo y qué anunciar de la salida nueva: espera a
-//! que el programa calle un momento, deja un mínimo entre anuncios y resume
+//! que el programa deje de escribir un momento, deja un mínimo entre anuncios y resume
 //! las salidas largas en cuántas líneas son y las últimas.
 
 use std::time::{Duration, Instant};
