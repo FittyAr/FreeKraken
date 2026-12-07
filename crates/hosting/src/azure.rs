@@ -36,6 +36,10 @@ fn repo_of(v: &Value) -> RemoteRepo {
         fork: v.bool_at("/isFork"),
         description: None,
         default_branch: v.str_at("/defaultBranch").map(branch),
+        // Un repo deshabilitado no admite cambios: es lo más parecido a
+        // archivado.
+        archived: v.bool_at("/isDisabled"),
+        parent_clone_url: v.opt_string("/parentRepository/remoteUrl"),
     }
 }
 

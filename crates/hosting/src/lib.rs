@@ -202,6 +202,21 @@ pub struct RemoteRepo {
     pub fork: bool,
     pub description: Option<String>,
     pub default_branch: Option<String>,
+    /// Archivado: solo lectura en el proveedor.
+    pub archived: bool,
+    /// URL de clonado del repo del que es fork, si el proveedor la da (en
+    /// los listados suele faltar; en la ficha de un repo, no).
+    pub parent_clone_url: Option<String>,
+}
+
+impl RemoteRepo {
+    /// Dueño: lo que va antes de la última `/` de `full_name` (usuario,
+    /// organización, `grupo/subgrupo` o `organización/proyecto`).
+    pub fn owner(&self) -> &str {
+        self.full_name
+            .rsplit_once('/')
+            .map_or("", |(owner, _)| owner)
+    }
 }
 
 /// Estado de un PR.

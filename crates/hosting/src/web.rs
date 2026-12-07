@@ -68,7 +68,11 @@ fn github(repo: &RepoRef, target: WebTarget) -> String {
             format!("{base}/blob/{}/{}", encode_path(rev), encode_path(path))
         }
         WebTarget::Compare { base: from, head } => {
-            format!("{base}/compare/{}...{}", encode_path(from), encode_path(head))
+            format!(
+                "{base}/compare/{}...{}",
+                encode_path(from),
+                encode_path(head)
+            )
         }
         WebTarget::NewIssue => format!("{base}/issues/new"),
     }
@@ -92,7 +96,11 @@ fn gitea(repo: &RepoRef, target: WebTarget) -> String {
         WebTarget::Commit(sha) => format!("{base}/commit/{}", encode_segment(sha)),
         WebTarget::File { rev, path } => format!("{}/{}", src(rev), encode_path(path)),
         WebTarget::Compare { base: from, head } => {
-            format!("{base}/compare/{}...{}", encode_path(from), encode_path(head))
+            format!(
+                "{base}/compare/{}...{}",
+                encode_path(from),
+                encode_path(head)
+            )
         }
         WebTarget::NewIssue => format!("{base}/issues/new"),
     }
@@ -146,7 +154,11 @@ fn azure(repo: &RepoRef, target: WebTarget) -> String {
         .owner
         .split_once('/')
         .unwrap_or((repo.owner.as_str(), ""));
-    let project_base = if repo.host.to_ascii_lowercase().ends_with(".visualstudio.com") {
+    let project_base = if repo
+        .host
+        .to_ascii_lowercase()
+        .ends_with(".visualstudio.com")
+    {
         format!("https://{}/{}", repo.host, encode_segment(project))
     } else {
         format!(

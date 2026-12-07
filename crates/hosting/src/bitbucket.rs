@@ -33,6 +33,14 @@ fn repo_of(v: &Value) -> RemoteRepo {
         fork: v.get("parent").is_some_and(|p| !p.is_null()),
         description: v.opt_string("/description"),
         default_branch: v.opt_string("/mainbranch/name"),
+        // Bitbucket no archiva repos.
+        archived: false,
+        parent_clone_url: v.get("parent").filter(|p| !p.is_null()).and_then(|p| {
+            clone_link(p, "https").or_else(|| {
+                p.opt_string("/links/html/href")
+                    .map(|html| format!("{}.git", html.trim_end_matches('/')))
+            })
+        }),
     }
 }
 

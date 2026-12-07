@@ -34,6 +34,8 @@ fn repo_of(v: &Value) -> RemoteRepo {
         fork: v.get("forked_from_project").is_some_and(|f| !f.is_null()),
         description: v.opt_string("/description"),
         default_branch: v.opt_string("/default_branch"),
+        archived: v.bool_at("/archived"),
+        parent_clone_url: v.opt_string("/forked_from_project/http_url_to_repo"),
     }
 }
 

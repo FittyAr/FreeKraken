@@ -44,6 +44,9 @@ pub(crate) fn repo_of(v: &Value) -> RemoteRepo {
         fork: v.bool_at("/fork"),
         description: v.opt_string("/description"),
         default_branch: v.opt_string("/default_branch"),
+        archived: v.bool_at("/archived"),
+        // `parent` solo viene en la ficha de un repo, no en los listados.
+        parent_clone_url: v.opt_string("/parent/clone_url"),
     }
 }
 

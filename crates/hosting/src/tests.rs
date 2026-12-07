@@ -592,3 +592,75 @@ fn gitlab_account_items_follow_every_page() {
     let numbers: Vec<u64> = mine.pulls.iter().map(|(_, pr)| pr.number).collect();
     assert_eq!(numbers, [1, 2]);
 }
+
+#[test]
+fn remote_repos_know_if_archived_and_their_parent() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/user/repos",
+        200,
+        r#"[{"full_name":"yo/app","clone_url":"c","html_url":"h","archived":true,"fork":true,
+            "parent":{"clone_url":"https://github.com/org/app.git"}}]"#,
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &s), "t");
+    let repos = gh.repos().unwrap();
+    assert!(repos[0].archived && repos[0].fork);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://github.com/org/app.git")
+    );
+    assert_eq!(repos[0].owner(), "yo");
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/projects",
+        200,
+        r#"[{"path_with_namespace":"grupo/sub/app","http_url_to_repo":"c","web_url":"w",
+            "archived":true,"forked_from_project":{"http_url_to_repo":"https://gitlab.com/o/app.git"}}]"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &s), "t");
+    let repos = gl.repos().unwrap();
+    assert!(repos[0].archived && repos[0].fork);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://gitlab.com/o/app.git")
+    );
+    assert_eq!(repos[0].owner(), "grupo/sub");
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/repositories",
+        200,
+        r#"{"values":[{"full_name":"eq/app","links":{"html":{"href":"h"}},
+            "parent":{"full_name":"otro/app","links":{"html":{"href":"https://bitbucket.org/otro/app"}}}},
+            {"full_name":"eq/b","parent":null}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let repos = bb.repos().unwrap();
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://bitbucket.org/otro/app.git")
+    );
+    assert_eq!(repos[1].parent_clone_url, None);
+    assert!(!repos[1].fork);
+
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/_apis/git/repositories",
+        200,
+        r#"{"value":[{"name":"app","project":{"name":"P"},"remoteUrl":"r","isDisabled":true,
+            "isFork":true,"parentRepository":{"remoteUrl":"https://dev.azure.com/o/P/_git/base"}}]}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    let repos = az.repos().unwrap();
+    assert!(repos[0].archived && repos[0].fork);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://dev.azure.com/o/P/_git/base")
+    );
+    assert_eq!(repos[0].owner(), "P");
+}
