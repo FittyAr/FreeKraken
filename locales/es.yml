@@ -641,6 +641,9 @@ pulls:
   verdict_commented: "comentó"
   merge_changes_requested_one: "Atención: %{reviewers} pidió cambios y no volvió a aprobar."
   merge_changes_requested_other: "Atención: %{reviewers} pidieron cambios y no volvieron a aprobar."
+  preview: "Ver los cambios del PR"
+  preview_failed: "No se pudieron calcular los cambios del PR"
+  preview_no_target: "No se encuentra la rama destino del PR: trae el remoto y reinténtalo"
 
 launchpad:
   title: "Launchpad"
@@ -650,14 +653,19 @@ launchpad:
   show_snoozed: "Ver pospuestos"
   refresh: "Actualizar"
   close: "Cerrar el Launchpad"
-  empty: "Nada pendiente en los repos abiertos."
+  empty: "Nada pendiente en los repos abiertos ni en la cuenta."
   no_accounts: "Conecta una cuenta para ver tus PRs e issues aquí."
   pin: "Fijar arriba"
   unpin: "Dejar de fijar"
   snooze: "Posponer un día"
   unsnooze: "Dejar de posponer"
-  scope_one: "PRs e issues abiertos de %{count} repo abierto con cuenta"
-  scope_other: "PRs e issues abiertos de %{count} repos abiertos con cuenta"
+  scope_one: "PRs e issues de %{count} repo abierto con cuenta y los tuyos de la cuenta"
+  scope_other: "PRs e issues de %{count} repos abiertos con cuenta y los tuyos de la cuenta"
+  wips: "WIPs"
+  no_wips: "Ningún repo abierto tiene cambios sin confirmar."
+  wip_counts: "%{staged} preparados · %{unstaged} sin preparar"
+  detached: "HEAD desacoplado"
+  not_open: "De un repo que no está abierto: se abre en el navegador"
 
 publish:
   title: "Publicar repositorio"
