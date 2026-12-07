@@ -11,13 +11,41 @@ use freekraken_git::{Head, Oid, RefsSnapshot};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RefKey {
     Local(String),
+    /// Todas las ramas locales (sección «Local» del panel).
+    AllLocals,
     /// Rama de un remoto: `(remoto, rama)`.
     Remote(String, String),
     /// Todas las ramas de un remoto.
     WholeRemote(String),
+    /// Todas las ramas remotas (sección «Remotos» del panel).
+    AllRemotes,
     Tag(String),
     AllTags,
     Stashes,
+}
+
+impl RefKey {
+    /// Commit al que apunta hoy la ref (las de grupo no tienen uno).
+    pub fn target(&self, refs: &RefsSnapshot) -> Option<Oid> {
+        match self {
+            RefKey::Local(name) => refs
+                .branches
+                .iter()
+                .find(|b| &b.name == name)
+                .map(|b| b.target),
+            RefKey::Remote(remote, name) => refs
+                .remote_branches
+                .iter()
+                .find(|b| &b.remote == remote && &b.name == name)
+                .map(|b| b.target),
+            RefKey::Tag(name) => refs.tags.iter().find(|t| &t.name == name).map(|t| t.target),
+            RefKey::AllLocals
+            | RefKey::WholeRemote(_)
+            | RefKey::AllRemotes
+            | RefKey::AllTags
+            | RefKey::Stashes => None,
+        }
+    }
 }
 
 /// Qué refs se muestran en el grafo.
@@ -73,13 +101,14 @@ impl RefFilter {
     }
 
     pub fn local_visible(&self, name: &str) -> bool {
-        self.visible(&[RefKey::Local(name.to_owned())])
+        self.visible(&[RefKey::Local(name.to_owned()), RefKey::AllLocals])
     }
 
     pub fn remote_visible(&self, remote: &str, name: &str) -> bool {
         self.visible(&[
             RefKey::Remote(remote.to_owned(), name.to_owned()),
             RefKey::WholeRemote(remote.to_owned()),
+            RefKey::AllRemotes,
         ])
     }
 
@@ -213,5 +242,20 @@ mod tests {
         assert_eq!(filter.tips(&refs()), vec![oid(1)]);
         filter.clear();
         assert!(!filter.is_active());
+    }
+
+    #[test]
+    fn whole_sections_hide_and_solo() {
+        let mut filter = RefFilter::default();
+        filter.toggle_hidden(RefKey::AllRemotes);
+        assert!(!filter.remote_visible("origin", "main"));
+        assert_eq!(filter.tips(&refs()), vec![oid(1), oid(2), oid(4)]);
+        filter.toggle_hidden(RefKey::AllRemotes);
+        // «Solo» en la sección local: las ramas locales y nada más.
+        filter.toggle_solo(RefKey::AllLocals);
+        assert_eq!(filter.tips(&refs()), vec![oid(1), oid(2)]);
+        // Una rama oculta dentro de la sección sigue oculta.
+        filter.toggle_hidden(RefKey::Local("dev".into()));
+        assert_eq!(filter.tips(&refs()), vec![oid(1)]);
     }
 }

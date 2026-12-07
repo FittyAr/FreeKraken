@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
-use freekraken_git::Oid;
+use freekraken_git::{Oid, RefKind, RefLabel};
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{LocalChanges, NodeId, Operation};
+use freekraken_repo_state::{LocalChanges, NodeId, Operation, RefKey};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{PopupMenu, PopupMenuItem};
 use gpui::component::{WindowExt as _, h_flex};
@@ -105,6 +105,37 @@ impl Workspace {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Doble clic en una etiqueta del grafo (propia o fantasma): lo mismo
+    /// que el doble clic en la rama del panel izquierdo.
+    pub(crate) fn on_label_activated(
+        &mut self,
+        label: &RefLabel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = match label.kind {
+            RefKind::LocalBranch => Some(RefMenu::Local {
+                name: label.name.clone(),
+                current: label.is_head,
+                upstream: None,
+            }),
+            RefKind::RemoteBranch => self.snapshot_refs(cx).and_then(|s| {
+                s.refs
+                    .remote_branches
+                    .iter()
+                    .find(|b| b.short_name() == label.name)
+                    .map(|b| RefMenu::Remote {
+                        remote: b.remote.clone(),
+                        name: b.name.clone(),
+                    })
+            }),
+            RefKind::Head | RefKind::Tag => None,
+        };
+        if let Some(menu) = menu {
+            self.ref_default_action(&menu, window, cx);
         }
     }
 
@@ -315,6 +346,27 @@ impl Workspace {
                 },
             )
         };
+        // GRAPH-12: fijar la rama en el carril 0 o soltarla.
+        let pinned = self
+            .active_tab()
+            .and_then(|tab| tab.repo.read(cx).pinned().cloned());
+        let pin = |key: RefKey| -> (String, MenuAction) {
+            let is_pinned = pinned.as_ref() == Some(&key);
+            let label = t(if is_pinned {
+                "menu.unpin"
+            } else {
+                "menu.pin_left"
+            });
+            let action: MenuAction = Rc::new(
+                move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                    let next = (!is_pinned).then(|| key.clone());
+                    if let Some(tab) = this.active_tab() {
+                        tab.repo.update(cx, |repo, cx| repo.set_pinned(next, cx));
+                    }
+                },
+            );
+            (label, action)
+        };
         let refs = self.snapshot_refs(cx);
         let default_remote = refs.as_ref().and_then(|s| {
             s.refs
@@ -493,6 +545,7 @@ impl Workspace {
                     )));
                 }
                 entries.push(None);
+                entries.push(Some(pin(RefKey::Local(name.clone()))));
                 entries.push(Some((t("menu.copy_name"), copy(name.clone()))));
             }
             RefMenu::Remote { remote, name } => {
@@ -524,6 +577,7 @@ impl Workspace {
                     ),
                 )));
                 entries.push(None);
+                entries.push(Some(pin(RefKey::Remote(remote.clone(), name.clone()))));
                 entries.push(Some((t("menu.copy_name"), copy(short))));
             }
             RefMenu::Tag(name) => {

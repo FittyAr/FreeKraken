@@ -163,6 +163,8 @@ pub enum Operation {
     LfsPull,
     /// `git maintenance run`.
     Maintenance,
+    /// `git commit-graph write --reachable` (acelera el grafo).
+    WriteCommitGraph,
     AddRemote {
         name: String,
         url: String,
@@ -273,6 +275,7 @@ impl Operation {
             Operation::UpdateSubmodules => t("ops.update_submodules"),
             Operation::LfsPull => t("ops.lfs_pull"),
             Operation::Maintenance => t("ops.maintenance"),
+            Operation::WriteCommitGraph => t("ops.write_commit_graph"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
             Operation::FetchRefspec { remote, .. } => one("ops.fetch_ref", remote),
             Operation::SparseCheckout(Some(_)) => t("ops.sparse"),
@@ -330,6 +333,7 @@ impl Operation {
             Operation::UpdateSubmodules => "update_submodules",
             Operation::LfsPull => "lfs_pull",
             Operation::Maintenance => "maintenance",
+            Operation::WriteCommitGraph => "write_commit_graph",
             Operation::AddRemote { .. } => "add_remote",
             Operation::FetchRefspec { .. } => "fetch_ref",
             Operation::SparseCheckout(_) => "sparse_checkout",
@@ -377,6 +381,7 @@ impl Operation {
                 | Operation::UpdateSubmodules
                 | Operation::LfsPull
                 | Operation::Maintenance
+                | Operation::WriteCommitGraph
                 | Operation::FetchRefspec { .. }
         )
     }
@@ -486,6 +491,7 @@ impl Operation {
             Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
             Operation::Maintenance => git.maintenance(cancel, on_progress),
+            Operation::WriteCommitGraph => git.write_commit_graph(cancel, on_progress),
             Operation::AddRemote { name, url } => git.remote_add(name, url),
             Operation::FetchRefspec { remote, refspec } => {
                 git.fetch_refspec(remote, refspec, cancel, on_progress)

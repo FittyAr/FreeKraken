@@ -65,7 +65,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | GRAPH-18 | Indicadores de commits y tags sin publicar | 2 |
 | GRAPH-19 | Insignia de firma (verificada, no verificada, desconocida) con detalle al hover | 3 |
 | GRAPH-20 | Atribución de co-autores y bots en el nodo y el detalle | 2 |
-| GRAPH-21 | Minimapa del grafo y operadores de búsqueda (`author:`, `message:`, `file:`, `after:`, `before:`, `is:merge`, `@me`) | 6 |
+| GRAPH-21 | Minimapa del grafo y operadores de búsqueda (`author:`, `message:`, `file:`, `after:`, `before:`, `is:merge`, `@me`), combinables con texto libre (adelantado a la Fase 1) | 1 |
 | GRAPH-22 | Ocultar notes, prefetch refs y refs ambiguas del grafo | 1 |
 
 ## 4. Panel izquierdo

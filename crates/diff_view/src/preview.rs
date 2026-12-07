@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use gpui::ImageFormat;
+use gpui::{Image, ImageFormat};
+
+use crate::pixels;
 
 /// Tamaño máximo de una imagen que se previsualiza.
 pub(crate) const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
@@ -21,6 +23,25 @@ pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
         "ico" => ImageFormat::Ico,
         _ => return None,
     })
+}
+
+/// ¿Se puede previsualizar `path` como imagen (con GPUI o convirtiéndola)?
+pub(crate) fn is_image(path: &Path) -> bool {
+    image_format(path).is_some() || extension(path).is_some_and(|e| pixels::is_extra_format(&e))
+}
+
+/// Imagen lista para pintar: tal cual si GPUI conoce el formato; si no
+/// (AVIF), convertida a PNG.
+pub(crate) fn image_from_bytes(path: &Path, bytes: Vec<u8>) -> Option<Image> {
+    if let Some(format) = image_format(path) {
+        return Some(Image::from_bytes(format, bytes));
+    }
+    let png = pixels::convert_extra(&extension(path)?, &bytes)?;
+    Some(Image::from_bytes(ImageFormat::Png, png))
+}
+
+fn extension(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
 /// Tamaño en bytes con la unidad binaria más cómoda (`512 B`, `1.5 KiB`).

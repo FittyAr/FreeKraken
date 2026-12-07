@@ -138,10 +138,21 @@ impl Workspace {
             self.offer_init(path.to_path_buf(), window, cx);
             return;
         }
+        // De otro dueño: se ofrece agregarla a `safe.directory` (REPO-02).
+        if let freekraken_git::GitError::SafeDirectory(dir) = err
+            && window.root::<gpui::base::Root>().flatten().is_some()
+        {
+            self.offer_safe_directory(dir.clone(), window, cx);
+            return;
+        }
         let message = match err {
             freekraken_git::GitError::NotARepo(_) => t_with(
                 "errors.not_a_repo",
                 &[("path", &path.display().to_string())],
+            ),
+            freekraken_git::GitError::SafeDirectory(dir) => t_with(
+                "errors.unsafe_repo",
+                &[("path", &dir.display().to_string())],
             ),
             other => t_with(
                 "errors.open_failed",
@@ -185,8 +196,9 @@ impl Workspace {
         let watch = self.services.watch_files;
         let git_env = self.services.git_env.clone();
         let git_trash = self.services.git_trash;
+        let limit = self.settings.general.initial_graph_commits as usize;
         let repo = cx.new(|cx| {
-            let mut repo = Repository::new(reader, watch, cx);
+            let mut repo = Repository::with_commit_limit(reader, watch, limit, cx);
             repo.configure_git(|git| {
                 let git = if git_trash { git } else { git.without_trash() };
                 git_env
@@ -243,6 +255,9 @@ impl Workspace {
                 |this, _, event: &GraphViewEvent, window, cx| match event {
                     GraphViewEvent::RefDropped { source, target } => {
                         this.on_ref_dropped(source, target, window, cx);
+                    }
+                    GraphViewEvent::LabelActivated(label) => {
+                        this.on_label_activated(label, window, cx);
                     }
                     GraphViewEvent::SettingsChanged(graph) => {
                         let graph = graph.clone();
@@ -630,9 +645,42 @@ impl Workspace {
         self.active.and_then(|ix| self.tabs.get(ix))
     }
 
-    /// Activa la pestaña `ix` (atajos, paleta y tests).
+    /// Activa la pestaña `ix` (atajos, paleta y tests). Fuera de rango, nada.
     pub fn activate_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate_tab(ix, window, cx);
+        if ix < self.tabs.len() {
+            self.activate_tab(ix, window, cx);
+        }
+    }
+
+    /// Ctrl+1…8 y Ctrl+9 (la última).
+    pub(crate) fn register_tab_numbers(
+        div: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        use crate::actions::{
+            SelectLastTab, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6,
+            SelectTab7, SelectTab8,
+        };
+        use gpui::InteractiveElement as _;
+        macro_rules! nth {
+            ($div:expr, $action:ty, $ix:expr) => {
+                $div.on_action(cx.listener(|this, _: &$action, window, cx| {
+                    this.activate_tab_at($ix, window, cx);
+                }))
+            };
+        }
+        let div = nth!(div, SelectTab1, 0);
+        let div = nth!(div, SelectTab2, 1);
+        let div = nth!(div, SelectTab3, 2);
+        let div = nth!(div, SelectTab4, 3);
+        let div = nth!(div, SelectTab5, 4);
+        let div = nth!(div, SelectTab6, 5);
+        let div = nth!(div, SelectTab7, 6);
+        let div = nth!(div, SelectTab8, 7);
+        div.on_action(cx.listener(|this, _: &SelectLastTab, window, cx| {
+            let last = this.tabs.len().saturating_sub(1);
+            this.activate_tab_at(last, window, cx);
+        }))
     }
 
     /// Títulos de las pestañas, en orden. Si dos se llaman igual, se añade

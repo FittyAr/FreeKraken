@@ -20,8 +20,12 @@ pub use freekraken_git_cli::{
     Sequence, SignatureStatus,
 };
 pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp, sequence_of};
-pub use repository::{CompareState, Comparison, DetailState, LoadState, RepoEvent, Repository};
-pub use snapshot::{GraphItem, NodeId, RepoSnapshot, SnapshotOptions, build_snapshot};
+pub use repository::{
+    CompareState, Comparison, DetailState, LoadState, MIN_COMMIT_LIMIT, RepoEvent, Repository,
+};
+pub use snapshot::{
+    GraphItem, NodeId, RepoSnapshot, SnapshotOptions, build_exact_snapshot, build_snapshot,
+};
 pub use watch::{Change, RepoWatcher, classify};
 
 #[cfg(test)]

@@ -41,6 +41,8 @@ pub enum PaletteMode {
     Commands,
     /// Solo destinos: pestañas, repos y ramas.
     QuickOpen,
+    /// Archivos del commit actual: abre su historial (HIST-03).
+    Files,
 }
 
 /// Lo que hace una entrada al confirmarla.
@@ -50,6 +52,8 @@ enum Target {
     Tab(usize),
     Repo(PathBuf),
     Commit(Oid),
+    /// Historial de un archivo hasta este commit.
+    FileHistory(Oid, PathBuf),
 }
 
 struct Entry {
@@ -144,6 +148,10 @@ impl Workspace {
             Target::Home => self.show_home(window, cx),
             Target::Tab(ix) => self.activate_tab(ix, window, cx),
             Target::Repo(path) => self.open_paths(vec![path], window, cx),
+            Target::FileHistory(start, path) => {
+                self.home.open = false;
+                self.open_file_history(start, path, window, cx);
+            }
             Target::Commit(oid) => {
                 self.home.open = false;
                 if let Some(tab) = self.active_tab() {
@@ -247,6 +255,9 @@ impl Workspace {
     }
 
     fn palette_entries(&self, mode: PaletteMode, cx: &gpui::App) -> Vec<Entry> {
+        if mode == PaletteMode::Files {
+            return self.file_entries(cx);
+        }
         let mut entries = Vec::new();
         if mode == PaletteMode::Commands {
             let action = |key: &'static str, icon: IconName, action: Box<dyn Action>| Entry {
@@ -559,6 +570,40 @@ impl Workspace {
         entries
     }
 
+    /// Archivos del commit seleccionado (o de HEAD).
+    fn file_entries(&self, cx: &gpui::App) -> Vec<Entry> {
+        let Some(tab) = self.active_tab() else {
+            return Vec::new();
+        };
+        let repo = tab.repo.read(cx);
+        let selected = match repo.selected() {
+            Some(NodeId::Commit(oid)) => Some(oid),
+            _ => None,
+        };
+        let Some(start) = selected.or_else(|| repo.snapshot()?.refs.head.oid()) else {
+            return Vec::new();
+        };
+        let paths = repo.reader().tree_paths(start).unwrap_or_else(|err| {
+            tracing::warn!(%err, "no se pudieron listar los archivos");
+            Vec::new()
+        });
+        paths
+            .into_iter()
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                Entry {
+                    key: None,
+                    label: name,
+                    detail: Some(path.to_string_lossy().into_owned()),
+                    icon: IconName::File,
+                    target: Target::FileHistory(start, path),
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let palette = self.palette.as_ref()?;
         let view = cx.entity();
@@ -597,6 +642,7 @@ impl Workspace {
         let placeholder = match palette.mode {
             PaletteMode::Commands => t("palette.placeholder"),
             PaletteMode::QuickOpen => t("palette.quick_placeholder"),
+            PaletteMode::Files => t("palette.files_placeholder"),
         };
         let (query_view, confirm_view, cancel_view, outside_view) =
             (view.clone(), view.clone(), view.clone(), view);

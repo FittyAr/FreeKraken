@@ -11,6 +11,7 @@ mod history;
 mod lfs;
 mod oid;
 mod progress_state;
+mod query;
 mod refs;
 mod trailers;
 mod whitespace;
@@ -26,6 +27,7 @@ pub use history::{Blame, BlameHunk, FileRevision};
 pub use lfs::{LfsPointer, MAX_POINTER_BYTES};
 pub use oid::{Oid, ParseOidError};
 pub use progress_state::{InProgress, InProgressKind};
+pub use query::{CommitQuery, DeepQuery};
 pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
     Worktree, sanitize_branch_name,
@@ -146,6 +148,14 @@ pub trait RepoReader: Send + Sync {
     /// primero dentro de lo que permite la topología.
     fn log(&self, query: &LogQuery, cancel: &AtomicBool) -> Result<Vec<CommitInfo>>;
 
+    /// Como [`Self::log`] con límite, pero si el orden exacto obliga a leer
+    /// todo el historial (sin commit-graph) puede devolver una aproximación:
+    /// los commits más recientes por fecha, ordenados topológicamente entre
+    /// ellos. El booleano dice si el orden es el exacto.
+    fn log_quick(&self, query: &LogQuery, cancel: &AtomicBool) -> Result<(Vec<CommitInfo>, bool)> {
+        Ok((self.log(query, cancel)?, true))
+    }
+
     fn commit_detail(&self, oid: Oid) -> Result<CommitDetail>;
 
     /// Diff de un archivo de un commit respecto a su primer padre. Con
@@ -196,6 +206,42 @@ pub trait RepoReader: Send + Sync {
     /// sin la identidad del usuario. Las más frecuentes primero.
     fn authors(&self, limit: usize, cancel: &AtomicBool) -> Result<Vec<Person>> {
         let _ = (limit, cancel);
+        Ok(Vec::new())
+    }
+
+    /// Correo del usuario según la configuración de git (`user.email`), para
+    /// el operador `@me` de la búsqueda.
+    fn user_email(&self) -> Option<String> {
+        None
+    }
+
+    /// De `oids`, los commits que cumplen los términos profundos de una
+    /// búsqueda (mensaje completo y archivos cambiados respecto al primer
+    /// padre), en el mismo orden.
+    fn search_commits(
+        &self,
+        oids: &[Oid],
+        query: &DeepQuery,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Oid>> {
+        let _ = cancel;
+        Ok(if query.is_empty() {
+            oids.to_vec()
+        } else {
+            Vec::new()
+        })
+    }
+
+    /// ¿El repo tiene el archivo commit-graph? Sin él, el orden topológico
+    /// de un historial grande tarda mucho más.
+    fn has_commit_graph(&self) -> bool {
+        true
+    }
+
+    /// Archivos del árbol de `commit`, ordenados (para el buscador de
+    /// archivos del historial y el blame).
+    fn tree_paths(&self, commit: Oid) -> Result<Vec<PathBuf>> {
+        let _ = commit;
         Ok(Vec::new())
     }
 }

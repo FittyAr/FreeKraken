@@ -494,6 +494,44 @@ impl Workspace {
     }
 
     /// `git init` en `path` y lo abre.
+    /// La carpeta es de otro usuario y Git no confía en ella: se ofrece
+    /// agregarla a `safe.directory` y volver a abrirla.
+    pub(crate) fn offer_safe_directory(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let body = t_with(
+            "errors.unsafe_repo",
+            &[("path", &path.display().to_string())],
+        );
+        let trust: MenuAction = Rc::new(move |this, window, cx| {
+            let base = this.base_git(&home_dir());
+            let target = path.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let dir = target.clone();
+                let result = cx
+                    .background_spawn(async move { base.add_safe_directory(&dir) })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| match result {
+                    Ok(()) => this.open_paths(vec![target], window, cx),
+                    Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+                });
+            })
+            .detach();
+        });
+        self.confirm(
+            t("errors.unsafe_repo_title"),
+            format!("{body}\n\n{}", t("errors.unsafe_repo_detail")),
+            t("errors.unsafe_repo_trust"),
+            false,
+            trust,
+            window,
+            cx,
+        );
+    }
+
     fn create_repository(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let base = self.base_git(&home_dir());
         cx.spawn_in(window, async move |this, cx| {

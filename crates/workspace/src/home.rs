@@ -350,6 +350,15 @@ impl Workspace {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.init_repository(window, cx);
                                     })),
+                            )
+                            .child(
+                                Button::new("home-tutorial")
+                                    .ghost()
+                                    .icon(Icon::new(IconName::GraduationCap))
+                                    .label(t("empty.tutorial"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_tutorial(window, cx);
+                                    })),
                             ),
                     )
                     .when(!empty, |this| {

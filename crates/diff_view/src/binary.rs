@@ -104,14 +104,16 @@ pub(crate) fn lfs_info(diff: &FileDiff, common_dir: &Path) -> Option<LfsInfo> {
 
 /// Imagen del contenido LFS descargado, si la extensión es de imagen.
 pub(crate) fn lfs_image(path: &Path, local: Option<&PathBuf>) -> Option<Arc<Image>> {
-    let format = preview::image_format(path)?;
+    if !preview::is_image(path) {
+        return None;
+    }
     let local = local?;
     let size = std::fs::metadata(local).ok()?.len();
     if size > preview::MAX_IMAGE_BYTES {
         return None;
     }
     let bytes = std::fs::read(local).ok()?;
-    Some(Arc::new(Image::from_bytes(format, bytes)))
+    preview::image_from_bytes(path, bytes).map(Arc::new)
 }
 
 /// Archivo en disco con el contenido del lado `side`, listo para abrirlo
@@ -175,6 +177,18 @@ pub(crate) struct BinaryContent {
     pub old: Option<Arc<Image>>,
     pub new: Option<Arc<Image>>,
     pub lfs: Option<LfsInfo>,
+    /// Imagen del modo diferencia, cuando ya se calculó.
+    pub difference: Option<Arc<DifferenceImage>>,
+}
+
+/// Resultado del modo diferencia.
+pub(crate) enum DifferenceImage {
+    Ready {
+        image: Arc<Image>,
+        percent: f64,
+    },
+    /// Alguna de las dos imágenes no se pudo decodificar.
+    Failed,
 }
 
 impl BinaryContent {
@@ -217,6 +231,7 @@ impl DiffView {
             ImageDiffMode::Swipe | ImageDiffMode::OnionSkin => {
                 self.render_overlay(content, mode, cx)
             }
+            ImageDiffMode::Difference => Self::render_difference(content, cx),
         };
         v_flex()
             .size_full()
@@ -256,6 +271,11 @@ impl DiffView {
                 IconName::Blend,
                 "diff.image_onion",
             ),
+            (
+                ImageDiffMode::Difference,
+                IconName::ScanText,
+                "diff.image_difference",
+            ),
         ];
         h_flex()
             .px_3()
@@ -284,19 +304,66 @@ impl DiffView {
                         }
                     })),
             )
-            .when(mode != ImageDiffMode::SideBySide, |this| {
-                this.child(
-                    div().w(px(220.)).child(
-                        Slider::new(&self.image_slider)
-                            .horizontal()
-                            .accessibility_label(t(if mode == ImageDiffMode::Swipe {
-                                "diff.image_divider"
-                            } else {
-                                "diff.image_opacity"
-                            })),
-                    ),
-                )
-            })
+            .when(
+                matches!(mode, ImageDiffMode::Swipe | ImageDiffMode::OnionSkin),
+                |this| {
+                    this.child(
+                        div().w(px(220.)).child(
+                            Slider::new(&self.image_slider)
+                                .horizontal()
+                                .accessibility_label(t(if mode == ImageDiffMode::Swipe {
+                                    "diff.image_divider"
+                                } else {
+                                    "diff.image_opacity"
+                                })),
+                        ),
+                    )
+                },
+            )
+    }
+
+    /// Píxeles distintos resaltados sobre la imagen nueva atenuada.
+    fn render_difference(content: &BinaryContent, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (summary, image) = match content.difference.as_deref() {
+            None => (t("diff.image_difference_computing"), None),
+            Some(DifferenceImage::Failed) => (t("diff.image_difference_failed"), None),
+            Some(DifferenceImage::Ready { image, percent }) => (
+                if *percent > 0.0 {
+                    t_with(
+                        "diff.image_difference_percent",
+                        &[("percent", &format!("{percent:.1}"))],
+                    )
+                } else {
+                    t("diff.image_difference_none")
+                },
+                Some(image.clone()),
+            ),
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .p_3()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(summary),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius)
+                    .when_some(image, |this, image| this.child(fitted(&image))),
+            )
+            .into_any_element()
     }
 
     /// Una columna: título, tamaño, la imagen o el aviso, y «Abrir».
@@ -440,7 +507,7 @@ impl DiffView {
                     )
             }
             // La vieja debajo y la nueva encima, con la opacidad elegida.
-            ImageDiffMode::OnionSkin | ImageDiffMode::SideBySide => {
+            ImageDiffMode::OnionSkin | ImageDiffMode::SideBySide | ImageDiffMode::Difference => {
                 stage.child(layer(old)).child(layer(new).opacity(value))
             }
         };

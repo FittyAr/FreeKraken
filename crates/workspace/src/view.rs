@@ -321,6 +321,13 @@ impl Workspace {
         self.services
             .crash_reports
             .set(settings.privacy.crash_reports.enabled);
+        if settings.general.initial_graph_commits != self.settings.general.initial_graph_commits {
+            let limit = settings.general.initial_graph_commits as usize;
+            for tab in &self.tabs {
+                tab.repo
+                    .update(cx, |repo, cx| repo.set_commit_limit(limit, cx));
+            }
+        }
         if settings.appearance.density != self.settings.appearance.density {
             let height = freekraken_ui::row_height(settings.appearance.density);
             for tab in &self.tabs {
@@ -1289,8 +1296,7 @@ impl Render for Workspace {
             .activity_open
             .then(|| self.render_activity_log(cx).into_any_element());
 
-        let content = v_flex()
-            .id("workspace")
+        let content = Self::register_tab_numbers(v_flex().id("workspace"), cx)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_toggle_left))
@@ -1470,6 +1476,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 this.toggle_palette(PaletteMode::QuickOpen, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::FindFile, window, cx| {
+                    this.toggle_palette(PaletteMode::Files, window, cx);
+                }),
+            )
             .relative()
             .size_full()
             .bg(cx.theme().background)

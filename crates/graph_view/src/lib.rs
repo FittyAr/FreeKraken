@@ -9,19 +9,24 @@ extern crate gpui_kit as gpui;
 mod a11y;
 mod avatars;
 pub mod format;
+#[cfg(test)]
+mod frame_bench;
 pub mod search;
 
 pub use avatars::AvatarStore;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use freekraken_git::{RefKind, RefLabel};
+use freekraken_git::{CommitQuery, GitError, RefKind, RefLabel};
 use freekraken_graph::Row;
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{GraphItem, LoadState, NodeId, RepoEvent, RepoSnapshot, Repository};
+use freekraken_repo_state::{
+    GraphItem, LoadState, NodeId, RefKey, RepoEvent, RepoSnapshot, Repository,
+};
 use freekraken_settings::GraphSettings;
 use freekraken_ui::ButtonHint as _;
-use freekraken_ui::{IconName, lane_color};
+use freekraken_ui::{IconName, MinimapColors, MinimapMark, lane_color};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -33,8 +38,8 @@ use gpui::{
     App, AppContext as _, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
     PathBuilder, Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, UniformListScrollHandle, Window, actions, canvas,
-    div, fill, outline, point, px, size, uniform_list,
+    Styled as _, StyledImage as _, Subscription, Task, UniformListScrollHandle, Window, actions,
+    canvas, div, fill, outline, point, px, size, uniform_list,
 };
 
 /// Contexto de teclado del grafo.
@@ -108,6 +113,9 @@ pub enum GraphViewEvent {
     SettingsChanged(GraphSettings),
     /// Cambió el uso de avatares: mostrarlos y descargarlos de internet.
     AvatarsChanged { enabled: bool, network: bool },
+    /// Doble clic en la etiqueta de una rama, propia o fantasma (GRAPH-09):
+    /// cambiar a ella.
+    LabelActivated(RefLabel),
     /// Se soltó una rama sobre una fila: fusionar o hacer rebase.
     RefDropped {
         source: DraggedRef,
@@ -192,13 +200,21 @@ pub struct GraphView {
     search: Entity<InputState>,
     /// Idioma de los placeholders.
     placeholder_locale: String,
-    /// Filas que coinciden con la búsqueda.
-    matches: Vec<usize>,
+    /// Búsqueda analizada (texto libre y operadores).
+    parsed: CommitQuery,
+    /// Correo del usuario para `@me` (se lee la primera vez que hace falta).
+    me: std::cell::OnceCell<Option<String>>,
+    /// Filas que coinciden con la búsqueda, en orden.
+    matches: Arc<Vec<usize>>,
+    /// Búsqueda profunda (`message:`, `file:`) en curso.
+    deep_search: Option<(Task<()>, Arc<AtomicBool>)>,
     /// Posición en `matches` de la coincidencia actual.
     current_match: Option<usize>,
     /// Email del autor filtrado.
     author: Option<String>,
     hovered_row: Option<usize>,
+    /// El usuario descartó la propuesta de generar el commit-graph.
+    commit_graph_dismissed: bool,
     avatars: Entity<AvatarStore>,
     row_menu: Option<RowMenu>,
     _subscriptions: [Subscription; 3],
@@ -254,10 +270,14 @@ impl GraphView {
             settings,
             search,
             placeholder_locale: freekraken_i18n::locale(),
-            matches: Vec::new(),
+            parsed: CommitQuery::default(),
+            me: std::cell::OnceCell::new(),
+            matches: Arc::default(),
+            deep_search: None,
             current_match: None,
             author: None,
             hovered_row: None,
+            commit_graph_dismissed: false,
             row_menu: None,
             avatars,
             _subscriptions: subscriptions,
@@ -330,14 +350,61 @@ impl GraphView {
         self.search.read(cx).value().to_string()
     }
 
+    /// ¿Hay una búsqueda profunda en curso?
+    pub fn is_searching(&self) -> bool {
+        self.deep_search.is_some()
+    }
+
     fn refresh_matches(&mut self, cx: &mut Context<Self>) {
-        let query = self.query(cx);
-        self.matches = self
-            .repo
-            .read(cx)
-            .snapshot()
-            .map_or_default(|s| search::find_matches(&s.items, &query));
+        self.parsed = CommitQuery::parse_local(&self.query(cx));
+        let me = if self.parsed.me {
+            self.me
+                .get_or_init(|| self.repo.read(cx).reader().user_email())
+                .clone()
+        } else {
+            None
+        };
+        let snapshot = self.repo.read(cx).snapshot().cloned();
+        let candidates = snapshot
+            .as_ref()
+            .map_or_default(|s| search::find_matches(&s.items, &self.parsed, me.as_deref()));
         self.current_match = None;
+        if let Some((_, cancel)) = self.deep_search.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        match snapshot {
+            Some(snapshot) if !self.parsed.deep.is_empty() && !candidates.is_empty() => {
+                self.matches = Arc::default();
+                let reader = self.repo.read(cx).reader().clone();
+                let oids = search::commit_oids(&snapshot.items, &candidates);
+                let deep = self.parsed.deep.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let flag = cancel.clone();
+                let found =
+                    cx.background_spawn(async move { reader.search_commits(&oids, &deep, &flag) });
+                let task = cx.spawn(async move |this, cx| {
+                    let found = found.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.deep_search = None;
+                        match found {
+                            Ok(found) => {
+                                this.matches = Arc::new(search::keep_found(
+                                    &snapshot.items,
+                                    &candidates,
+                                    &found,
+                                ));
+                                this.step_match(0, cx);
+                            }
+                            Err(GitError::Cancelled) => {}
+                            Err(err) => tracing::warn!(%err, "la búsqueda en el historial falló"),
+                        }
+                        cx.notify();
+                    });
+                });
+                self.deep_search = Some((task, cancel));
+            }
+            _ => self.matches = Arc::new(candidates),
+        }
         cx.notify();
     }
 
@@ -366,6 +433,19 @@ impl GraphView {
         };
         if let Some(ix) = snapshot.items.iter().position(|i| i.node_id() == selected) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Selecciona la punta de la rama fijada y la muestra (GRAPH-12).
+    pub fn jump_to_pinned(&mut self, cx: &mut Context<Self>) {
+        let row = self
+            .repo
+            .read(cx)
+            .snapshot()
+            .and_then(|s| s.row_of(s.pinned?));
+        if let Some(ix) = row {
+            self.select_index(ix, cx);
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
         }
     }
 
@@ -479,6 +559,7 @@ impl GraphView {
         let has_query = !self.query(cx).trim().is_empty();
         let count = match (has_query, self.current_match) {
             (false, _) => None,
+            (true, _) if self.is_searching() => Some(t("graph.searching")),
             (true, Some(i)) => Some(t_with(
                 "graph.match_position",
                 &[
@@ -500,6 +581,13 @@ impl GraphView {
             .and_then(|email| authors.iter().find(|a| a.email == *email))
             .map_or_else(|| t("graph.all_authors"), |a| a.name.clone());
         let filtering = self.repo.read(cx).filter().is_active();
+        // GRAPH-12: rama fijada en el carril 0.
+        let pinned = self.repo.read(cx).pinned().and_then(|key| match key {
+            RefKey::Local(name) => Some(name.clone()),
+            RefKey::Remote(remote, name) => Some(format!("{remote}/{name}")),
+            _ => None,
+        });
+        let pinned_loaded = snapshot.and_then(|s| s.pinned).is_some();
         let settings = self.settings.clone();
         let view = cx.entity();
 
@@ -522,6 +610,23 @@ impl GraphView {
                             .prefix(Icon::new(IconName::Search).xsmall()),
                     ),
             )
+            .child({
+                // Ayuda de los operadores; si alguno no se entiende, el aviso.
+                let invalid = &self.parsed.invalid;
+                let (icon, tip) = if invalid.is_empty() {
+                    (IconName::Info, t("graph.search_help"))
+                } else {
+                    (
+                        IconName::CircleAlert,
+                        t_with("graph.search_invalid", &[("terms", &invalid.join(" "))]),
+                    )
+                };
+                Button::new("graph-search-help")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .hint(tip)
+            })
             .when_some(count, |this, count| {
                 this.child(
                     div()
@@ -562,6 +667,31 @@ impl GraphView {
                                 repo.update_filter(freekraken_repo_state::RefFilter::clear, cx);
                             });
                         })),
+                )
+            })
+            .when_some(pinned, |this, name| {
+                this.child(
+                    h_flex()
+                        .child(
+                            Button::new("graph-pinned")
+                                .xsmall()
+                                .outline()
+                                .icon(Icon::new(IconName::Pin))
+                                .label(name.clone())
+                                .disabled(!pinned_loaded)
+                                .tooltip(t_with("graph.pinned_jump", &[("name", &name)]))
+                                .on_click(cx.listener(|this, _, _, cx| this.jump_to_pinned(cx))),
+                        )
+                        .child(
+                            Button::new("graph-unpin")
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(IconName::PinOff))
+                                .hint(t("graph.unpin"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.repo.update(cx, |repo, cx| repo.set_pinned(None, cx));
+                                })),
+                        ),
                 )
             })
             .child({
@@ -655,6 +785,9 @@ impl GraphView {
                             settings.highlight_on_hover,
                             |s| s.highlight_on_hover = !s.highlight_on_hover,
                         ))
+                        .item(toggle("graph.minimap", settings.show_minimap, |s| {
+                            s.show_minimap = !s.show_minimap;
+                        }))
                         .separator()
                         .item(avatar_toggle("graph.avatars", avatars, (!avatars, network)))
                         .item(avatar_toggle(
@@ -664,6 +797,122 @@ impl GraphView {
                         ))
                     })
             })
+    }
+
+    /// Propuesta de generar el commit-graph en un historial grande que no lo
+    /// tiene: sin él, ordenar el historial obliga a leerlo entero.
+    fn render_commit_graph_banner(
+        &self,
+        snapshot: &RepoSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let busy = self.repo.read(cx).running().is_some();
+        if snapshot.commit_graph
+            || !snapshot.has_more
+            || snapshot.info.is_shallow
+            || self.commit_graph_dismissed
+            || busy
+        {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .bg(theme.secondary)
+                .border_b_1()
+                .border_color(theme.border)
+                .text_xs()
+                .child(Icon::new(IconName::Info).xsmall())
+                .child(div().flex_1().child(t("graph.commit_graph_missing")))
+                .child(
+                    Button::new("graph-write-commit-graph")
+                        .xsmall()
+                        .primary()
+                        .label(t("graph.commit_graph_write"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.repo.update(cx, |repo, cx| {
+                                repo.run(freekraken_repo_state::Operation::WriteCommitGraph, cx);
+                            });
+                        })),
+                )
+                .child(
+                    Button::new("graph-dismiss-commit-graph")
+                        .xsmall()
+                        .ghost()
+                        .label(t("graph.commit_graph_dismiss"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_graph_dismissed = true;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    /// Minimapa del historial cargado: coincidencias, HEAD, selección y la
+    /// parte visible (GRAPH-21).
+    fn render_minimap(
+        &self,
+        snapshot: &RepoSnapshot,
+        selected: Option<NodeId>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let total = snapshot.items.len();
+        let head = snapshot.refs.head.oid();
+        let mut marks: Vec<MinimapMark> = self
+            .matches
+            .iter()
+            .map(|&row| MinimapMark {
+                row,
+                color: theme.warning,
+                strong: false,
+            })
+            .collect();
+        for (row, item) in snapshot.items.iter().enumerate() {
+            if head.is_some() && item.oid() == head {
+                marks.push(MinimapMark {
+                    row,
+                    color: theme.success,
+                    strong: true,
+                });
+            }
+            if selected == Some(item.node_id()) {
+                marks.push(MinimapMark {
+                    row,
+                    color: theme.primary,
+                    strong: true,
+                });
+            }
+        }
+        let visible = {
+            let state = self.scroll.0.borrow();
+            let base = &state.base_handle;
+            let height = f32::from(base.bounds().size.height);
+            let row = f32::from(self.row_height).max(1.0);
+            let first = -f32::from(base.offset().y) / row;
+            (height > 0.0).then(|| first..first + height / row)
+        };
+        let view = cx.entity();
+        freekraken_ui::minimap(
+            "graph-minimap",
+            total,
+            Arc::new(marks),
+            visible,
+            MinimapColors {
+                background: theme.secondary,
+                viewport: theme.muted_foreground.opacity(0.25),
+            },
+            move |row, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.scroll.scroll_to_item(row, ScrollStrategy::Center);
+                    cx.notify();
+                });
+            },
+        )
     }
 
     fn render_header(&self, graph_width: Pixels, cx: &App) -> impl IntoElement {
@@ -844,7 +1093,8 @@ impl Render for GraphView {
         let lanes = f32::from(snapshot.max_width().clamp(1, 24));
         let graph_width = px(lanes * LANE_WIDTH + 2.0 * GRAPH_PAD);
         let list_snapshot: Arc<RepoSnapshot> = snapshot.clone();
-        let query = search::normalize(&self.query(cx));
+        let has_query = !self.parsed.is_empty();
+        let matches = self.matches.clone();
         let author = self.author.clone();
         let hovered = self.hovered_row;
         let ctx = std::rc::Rc::new(RowContext {
@@ -881,7 +1131,7 @@ impl Render for GraphView {
                         let is_selected = selected == Some(item.node_id());
                         // El commit seleccionado nunca se atenúa.
                         let dimmed = !is_selected
-                            && ((!query.is_empty() && !search::matches(&item, &query))
+                            && ((has_query && matches.binary_search(&ix).is_err())
                                 || author.as_ref().is_some_and(|a| {
                                     search::author_email(&item).as_ref() != Some(a)
                                 })
@@ -913,8 +1163,17 @@ impl Render for GraphView {
         .track_scroll(&self.scroll)
         .flex_1();
 
-        base.child(self.render_header(graph_width, cx))
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
             .child(list)
+            .when(self.settings.show_minimap, |this| {
+                this.child(self.render_minimap(&snapshot, selected, cx))
+            });
+        base.children(self.render_commit_graph_banner(&snapshot, cx))
+            .child(self.render_header(graph_width, cx))
+            .child(body)
             .children(Self::render_footer(&snapshot, cx))
     }
 }
@@ -1103,6 +1362,8 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
         let repo = ctx.repo.clone();
         let name = label.name.clone();
         let highlight = ctx.settings.highlight_on_hover;
+        let view = ctx.view.clone();
+        let activated = label.clone();
         h_flex()
             .id(("ref-pill", data.ix))
             .min_w_0()
@@ -1129,6 +1390,12 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
                 this.child(Icon::new(IconName::Check).xsmall().text_color(color))
             })
             .child(div().truncate().child(label.name.clone()))
+            .on_click(move |event, _, cx| {
+                if event.click_count() >= 2 {
+                    let label = activated.clone();
+                    view.update(cx, |_, cx| cx.emit(GraphViewEvent::LabelActivated(label)));
+                }
+            })
             .when_some(dragged, |this, dragged| {
                 this.cursor_grab()
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))

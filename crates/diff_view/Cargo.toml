@@ -15,7 +15,15 @@ freekraken-settings.workspace = true
 freekraken-ui.workspace = true
 # `syntect`: resaltado de sintaxis en Rust puro (sin compilar gramáticas en C).
 gpui-kit = { workspace = true, features = ["syntect"] }
+# Modo diferencia de imágenes y AVIF (DIFF-08).
+image.workspace = true
+resvg.workspace = true
 tracing.workspace = true
+
+[features]
+# Previsualizar AVIF. Decodifica con dav1d (BSD-2), que se enlaza desde el
+# sistema: hace falta `libdav1d` y `pkg-config` al compilar (ver docs/PLAN.md).
+avif = ["image/avif-native"]
 
 [dev-dependencies]
 freekraken-git-gix.workspace = true

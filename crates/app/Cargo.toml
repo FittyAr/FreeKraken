@@ -14,6 +14,9 @@ path = "src/main.rs"
 [features]
 # Compilación para la tienda de Microsoft: sin actualizador propio.
 msstore = []
+# Previsualizar imágenes AVIF en el diff. Decodifica con dav1d (BSD-2), que se
+# enlaza desde el sistema: hace falta `libdav1d` (y `pkg-config`) al compilar.
+avif = ["freekraken-workspace/avif"]
 
 [dependencies]
 freekraken-updater.workspace = true

@@ -12,7 +12,7 @@ use freekraken_git::{
 };
 use freekraken_graph::{GraphLayout, Node, Row};
 
-use crate::filter::RefFilter;
+use crate::filter::{RefFilter, RefKey};
 
 /// Identidad de un nodo del grafo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +67,13 @@ pub struct RepoSnapshot {
     pub has_more: bool,
     /// Merge, rebase o similar a medias.
     pub in_progress: Option<InProgress>,
+    /// El repo tiene commit-graph (si falta, se propone generarlo).
+    pub commit_graph: bool,
+    /// Primera página aproximada (por fecha) mientras se calcula el orden
+    /// exacto en segundo plano.
+    pub approximate: bool,
+    /// Commit de la rama fijada en el carril 0, si está cargada (GRAPH-12).
+    pub pinned: Option<Oid>,
 }
 
 impl RepoSnapshot {
@@ -78,7 +85,7 @@ impl RepoSnapshot {
     /// Copia con un status nuevo: añade, actualiza o quita la fila WIP sin
     /// volver a leer el historial.
     #[must_use]
-    pub fn with_working(&self, working: Arc<WorkingStatus>, pinned: Option<Oid>) -> Self {
+    pub fn with_working(&self, working: Arc<WorkingStatus>) -> Self {
         let status = working.summary();
         let mut items: Vec<GraphItem> = self
             .items
@@ -89,7 +96,7 @@ impl RepoSnapshot {
         if !status.is_clean() {
             items.insert(0, GraphItem::Wip(status.clone()));
         }
-        let rows = layout_items(&items, self.refs.head.oid(), pinned);
+        let rows = layout_items(&items, self.refs.head.oid(), self.pinned);
         let (owners, owner_labels) = compute_owners(&items, &self.labels);
         Self {
             info: self.info.clone(),
@@ -103,6 +110,9 @@ impl RepoSnapshot {
             owner_labels,
             has_more: self.has_more,
             in_progress: InProgress::detect(&self.info.git_dir),
+            commit_graph: self.commit_graph,
+            approximate: self.approximate,
+            pinned: self.pinned,
         }
     }
 
@@ -154,8 +164,9 @@ impl RepoSnapshot {
 pub struct SnapshotOptions {
     /// Commits a cargar (GRAPH-14: 2 000 por defecto).
     pub commit_limit: usize,
-    /// Rama fijada en el carril 0 (GRAPH-12).
-    pub pinned: Option<Oid>,
+    /// Rama fijada en el carril 0 (GRAPH-12). Se guarda por nombre para que
+    /// el carril siga a la rama cuando avanza.
+    pub pinned: Option<RefKey>,
     /// Refs ocultas o en modo «solo» (GRAPH-11).
     pub filter: RefFilter,
 }
@@ -171,9 +182,32 @@ impl Default for SnapshotOptions {
 }
 
 /// Lee refs, status y los primeros commits, y calcula el layout del grafo.
+///
+/// Si el orden exacto exige leer todo el historial (repo grande sin
+/// commit-graph), la primera página puede ser aproximada
+/// ([`RepoSnapshot::approximate`]): se pinta enseguida y luego se sustituye
+/// por la de [`build_exact_snapshot`].
 pub fn build_snapshot(
     reader: &dyn RepoReader,
     options: &SnapshotOptions,
+    cancel: &AtomicBool,
+) -> Result<RepoSnapshot> {
+    build(reader, options, false, cancel)
+}
+
+/// Como [`build_snapshot`], siempre con el orden topológico exacto.
+pub fn build_exact_snapshot(
+    reader: &dyn RepoReader,
+    options: &SnapshotOptions,
+    cancel: &AtomicBool,
+) -> Result<RepoSnapshot> {
+    build(reader, options, true, cancel)
+}
+
+fn build(
+    reader: &dyn RepoReader,
+    options: &SnapshotOptions,
+    exact: bool,
     cancel: &AtomicBool,
 ) -> Result<RepoSnapshot> {
     let info = reader.info();
@@ -183,22 +217,29 @@ pub fn build_snapshot(
 
     let visible = options.filter.apply(&refs);
     let tips = options.filter.tips(&refs);
-    let mut commits = if tips.is_empty() {
-        Vec::new()
+    let (mut commits, exact) = if tips.is_empty() {
+        (Vec::new(), true)
     } else {
-        reader.log(
-            &LogQuery {
-                tips,
-                limit: Some(options.commit_limit.saturating_add(1)),
-            },
-            cancel,
-        )?
+        let query = LogQuery {
+            tips,
+            limit: Some(options.commit_limit.saturating_add(1)),
+        };
+        if exact || options.commit_limit == usize::MAX {
+            (reader.log(&query, cancel)?, true)
+        } else {
+            reader.log_quick(&query, cancel)?
+        }
     };
     let has_more = commits.len() > options.commit_limit;
     commits.truncate(options.commit_limit);
 
     let items = assemble_items(commits, &visible, &status);
-    let rows = layout_items(&items, refs.head.oid(), options.pinned);
+    let pinned = options
+        .pinned
+        .as_ref()
+        .and_then(|key| key.target(&refs))
+        .filter(|oid| items.iter().any(|i| i.oid() == Some(*oid)));
+    let rows = layout_items(&items, refs.head.oid(), pinned);
     let labels = visible.labels();
     let (owners, owner_labels) = compute_owners(&items, &labels);
 
@@ -215,6 +256,9 @@ pub fn build_snapshot(
         owner_labels,
         has_more,
         in_progress,
+        commit_graph: reader.has_commit_graph(),
+        approximate: !exact,
+        pinned,
     })
 }
 
@@ -385,6 +429,54 @@ mod tests {
     }
 
     #[test]
+    fn pinned_branch_follows_its_tip_into_lane_zero() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Base");
+        let main = repo.current_branch();
+        repo.branch("feature");
+        repo.checkout("feature");
+        repo.commit("f", "1\n", "Feature uno");
+        repo.checkout(&main);
+        repo.commit("a", "2\n", "Main dos");
+
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let options = SnapshotOptions {
+            pinned: Some(RefKey::Local("feature".into())),
+            ..SnapshotOptions::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let lane_of = |snapshot: &RepoSnapshot, message: &str| {
+            let ix = snapshot
+                .items
+                .iter()
+                .position(|i| matches!(i, GraphItem::Commit(c) if c.summary == message))
+                .unwrap();
+            snapshot.rows[ix].lane
+        };
+        let snapshot = build_snapshot(&reader, &options, &cancel).unwrap();
+        assert_eq!(lane_of(&snapshot, "Feature uno"), 0);
+        assert_ne!(lane_of(&snapshot, "Main dos"), 0);
+
+        // La rama avanza: el carril 0 la acompaña.
+        repo.checkout("feature");
+        repo.commit("f", "2\n", "Feature dos");
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let snapshot = build_snapshot(&reader, &options, &cancel).unwrap();
+        assert_eq!(lane_of(&snapshot, "Feature dos"), 0);
+        assert_eq!(lane_of(&snapshot, "Feature uno"), 0);
+        // Y el WIP no la mueve.
+        let dirty = snapshot.with_working(Arc::new(WorkingStatus {
+            staged: vec![],
+            unstaged: vec![freekraken_git::WipFile {
+                path: "f".into(),
+                old_path: None,
+                status: freekraken_git::FileStatus::Modified,
+            }],
+        }));
+        assert_eq!(lane_of(&dirty, "Feature dos"), 0);
+    }
+
+    #[test]
     fn with_status_toggles_the_wip_row() {
         let repo = TestRepo::new();
         repo.commit("a", "1\n", "Uno");
@@ -394,16 +486,13 @@ mod tests {
             old_path: None,
             status: freekraken_git::FileStatus::Modified,
         };
-        let dirty = clean.with_working(
-            Arc::new(WorkingStatus {
-                staged: vec![],
-                unstaged: vec![file("a"), file("b")],
-            }),
-            None,
-        );
+        let dirty = clean.with_working(Arc::new(WorkingStatus {
+            staged: vec![],
+            unstaged: vec![file("a"), file("b")],
+        }));
         assert_eq!(kinds(&dirty), vec!["wip 2", "Uno"]);
         assert_eq!(dirty.rows.len(), 2);
-        let clean_again = dirty.with_working(Arc::default(), None);
+        let clean_again = dirty.with_working(Arc::default());
         assert_eq!(kinds(&clean_again), vec!["Uno"]);
     }
 

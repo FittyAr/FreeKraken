@@ -20,6 +20,7 @@ jiff.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+freekraken-git-gix.workspace = true
 freekraken-test-support.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true

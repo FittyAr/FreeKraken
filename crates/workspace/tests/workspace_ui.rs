@@ -666,6 +666,36 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
     assert!(ws.read_with(h.cx, |w, _| !w.is_palette_open()));
 }
 
+/// Ctrl+Mayús+H busca un archivo y abre su historial (HIST-03).
+#[gpui::test]
+fn file_finder_opens_the_history(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("archivos");
+    repo.commit("src/modulo/lib.rs", "1\n", "Código");
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    h.cx.simulate_keystrokes(&primary("shift-h"));
+    h.cx.run_until_parked();
+    let all = ws.read_with(h.cx, |w, _| w.palette_labels());
+    assert_eq!(all.len(), 2, "{all:?}");
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_palette_query("modlib", window, cx);
+    });
+    h.cx.run_until_parked();
+    let labels = ws.read_with(h.cx, |w, _| w.palette_labels());
+    assert_eq!(labels.first().map(String::as_str), Some("lib.rs"));
+    ws.update_in(h.cx, |w, window, cx| w.confirm_palette(0, window, cx));
+    h.cx.run_until_parked();
+    let history = ws.read_with(h.cx, |w, _| w.active_history()).unwrap();
+    assert_eq!(
+        history.read_with(h.cx, |v, _| v.path().map(std::path::Path::to_path_buf)),
+        Some(std::path::PathBuf::from("src/modulo/lib.rs"))
+    );
+}
+
 #[gpui::test]
 fn tabs_close_cycle_and_restore(cx: &mut TestAppContext) {
     let h = open(cx);

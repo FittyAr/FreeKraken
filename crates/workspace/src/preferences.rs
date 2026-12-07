@@ -275,7 +275,7 @@ impl Workspace {
                     .item(item(
                         "prefs.general.initial_commits",
                         f.number(
-                            (100.0, 100_000.0, 100.0),
+                            (500.0, 100_000.0, 100.0),
                             |s| f64::from(s.general.initial_graph_commits),
                             |s, v| s.general.initial_graph_commits = to_u32(v),
                         ),
@@ -391,6 +391,10 @@ impl Workspace {
                             |s| s.graph.highlight_on_hover,
                             |s, v| s.graph.highlight_on_hover = v,
                         ),
+                    ))
+                    .item(item(
+                        "prefs.graph.minimap",
+                        f.switch(|s| s.graph.show_minimap, |s, v| s.graph.show_minimap = v),
                     )),
             )
             .group(
@@ -433,6 +437,7 @@ impl Workspace {
                                 ("side_by_side", "prefs.diff.image_side_by_side"),
                                 ("swipe", "prefs.diff.image_swipe"),
                                 ("onion_skin", "prefs.diff.image_onion_skin"),
+                                ("difference", "prefs.diff.image_difference"),
                             ]),
                             |s| variant_key(&s.diff.image_mode),
                             |s, v| {
@@ -449,6 +454,18 @@ impl Workspace {
                             |s| f64::from(s.diff.context_lines),
                             |s, v| s.diff.context_lines = to_u32(v),
                         ),
+                    ))
+                    .item(item(
+                        "prefs.diff.tab_size",
+                        f.number(
+                            (1.0, 16.0, 1.0),
+                            |s| f64::from(s.diff.tab_size),
+                            |s, v| s.diff.tab_size = u8::try_from(to_u32(v)).unwrap_or(4),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.diff.minimap",
+                        f.switch(|s| s.diff.show_minimap, |s, v| s.diff.show_minimap = v),
                     )),
             );
 
