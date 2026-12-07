@@ -126,6 +126,13 @@ pub struct CloneOptions {
     /// Sin blobs hasta que hagan falta (`--filter=blob:none`).
     pub blobless: bool,
     pub recurse_submodules: bool,
+    /// Historial desde esta fecha (`--shallow-since`, formato de git).
+    pub shallow_since: Option<String>,
+    /// Sparse checkout en modo cono con estos directorios (vacío: solo los
+    /// archivos de la raíz).
+    pub sparse: Option<Vec<String>>,
+    /// Opciones de `git clone` escritas a mano, ya separadas.
+    pub extra_args: Vec<String>,
 }
 
 /// Estado de la firma de un commit (`%G?`).
@@ -150,6 +157,27 @@ impl SignatureStatus {
 /// Ruta con barras normales, como la espera git en el índice.
 fn git_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Rutas de las líneas `ruta:N: leftover conflict marker` de
+/// `git diff --check`, sin repetir. El resto de avisos (espacios) se ignora.
+pub(crate) fn leftover_markers(text: &str) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_suffix(": leftover conflict marker") else {
+            continue;
+        };
+        let Some((path, number)) = rest.rsplit_once(':') else {
+            continue;
+        };
+        if number.chars().all(|c| c.is_ascii_digit()) {
+            let path = PathBuf::from(path);
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
 }
 
 /// Comillas simples para `sh` (`GIT_SEQUENCE_EDITOR` lo ejecuta un shell).
@@ -210,8 +238,17 @@ impl GitCli {
         result
     }
 
+    /// Aplica `commits` sobre la rama actual. Si alguno es un merge, se toma
+    /// su primer padre como base (`-m 1`, que git acepta también en los
+    /// commits normales).
     pub fn cherry_pick(&self, commits: &[Oid]) -> Result<CmdOutput> {
         let mut args: Vec<String> = vec!["cherry-pick".into()];
+        if commits
+            .iter()
+            .any(|c| self.resolve(&format!("{c}^2")).is_some())
+        {
+            args.extend(["-m".into(), "1".into()]);
+        }
         args.extend(commits.iter().map(ToString::to_string));
         self.run(&args, None)
     }
@@ -240,6 +277,29 @@ impl GitCli {
         self.run(&["rebase", "--continue"], None)
     }
 
+    /// Mensaje que git propone para el merge a medias o el squash recién
+    /// hecho (`MERGE_MSG` o `SQUASH_MSG`), sin las líneas de comentario.
+    pub fn pending_merge_message(&self) -> Option<String> {
+        let dir = self.git_dir().ok()?;
+        let text = ["MERGE_MSG", "SQUASH_MSG"]
+            .iter()
+            .find_map(|f| std::fs::read_to_string(dir.join(f)).ok())?;
+        let message = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let message = message.trim();
+        (!message.is_empty()).then(|| message.to_owned())
+    }
+
+    /// Termina el merge a medias con `message` en lugar del propuesto.
+    pub fn continue_merge_with(&self, message: &str) -> Result<CmdOutput> {
+        let dir = self.git_dir()?;
+        std::fs::write(dir.join("MERGE_MSG"), format!("{}\n", message.trim_end()))?;
+        self.sequence_continue(Sequence::Merge)
+    }
+
     pub fn sequence_abort(&self, sequence: Sequence) -> Result<CmdOutput> {
         self.run(&[sequence.command(), "--abort"], None)
     }
@@ -253,6 +313,23 @@ impl GitCli {
     }
 
     // ── Conflictos ─────────────────────────────────────────────────────────
+
+    /// Archivos con marcas de conflicto olvidadas (`git diff --check`): en
+    /// lo preparado (`cached`) o en el árbol de trabajo.
+    pub fn conflict_markers(&self, cached: bool) -> Result<Vec<PathBuf>> {
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--check",
+            "--no-color",
+        ];
+        if cached {
+            args.push("--cached");
+        }
+        let (_, out) = self.run_code(&args)?;
+        Ok(leftover_markers(&out.stdout))
+    }
 
     /// Hay archivos en conflicto en el índice.
     pub fn has_conflicts(&self) -> Result<bool> {
@@ -723,10 +800,24 @@ pub fn clone(
     if options.recurse_submodules {
         args.push("--recurse-submodules".into());
     }
+    if let Some(since) = options.shallow_since.as_deref().map(str::trim)
+        && !since.is_empty()
+    {
+        args.push(format!("--shallow-since={since}").into());
+    }
+    if options.sparse.is_some() {
+        args.push("--sparse".into());
+    }
+    args.extend(options.extra_args.iter().map(Into::into));
     args.push("--end-of-options".into());
     args.push(options.url.clone().into());
     args.push(options.dest.as_os_str().to_owned());
-    git.run_with_progress(&args, cancel, on_progress)
+    let mut out = git.run_with_progress(&args, cancel, on_progress)?;
+    if let Some(dirs) = options.sparse.as_ref().filter(|d| !d.is_empty()) {
+        let set = base.at(options.dest.clone()).sparse_checkout_set(dirs)?;
+        out.stderr.push_str(&set.stderr);
+    }
+    Ok(out)
 }
 
 /// Crea un repositorio vacío en `path`.

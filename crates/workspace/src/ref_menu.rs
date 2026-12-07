@@ -100,7 +100,7 @@ impl Workspace {
                 self.prompt_gitflow_start(*kind, window, cx);
             }
             RefMenu::Gitflow(GitflowItem::Branch { kind, name, .. }) => {
-                self.prompt_gitflow_finish(*kind, name.clone(), false, window, cx);
+                self.prompt_gitflow_finish(*kind, name.clone(), false, false, window, cx);
             }
             RefMenu::Submodule(path) => {
                 let root = self
@@ -780,20 +780,28 @@ impl Workspace {
                 branch,
                 current,
             }) => {
-                let finish = |rebase: bool| -> MenuAction {
+                let finish = |rebase: bool, keep: bool| -> MenuAction {
                     let (kind, name) = (*kind, name.clone());
                     Rc::new(
                         move |this: &mut Workspace,
                               window: &mut Window,
                               cx: &mut Context<Workspace>| {
-                            this.prompt_gitflow_finish(kind, name.clone(), rebase, window, cx);
+                            this.prompt_gitflow_finish(
+                                kind,
+                                name.clone(),
+                                rebase,
+                                keep,
+                                window,
+                                cx,
+                            );
                         },
                     )
                 };
-                entries.push(Some((t("gitflow.finish"), finish(false))));
+                entries.push(Some((t("gitflow.finish"), finish(false, false))));
                 if *kind == freekraken_repo_state::FlowKind::Feature {
-                    entries.push(Some((t("gitflow.finish_rebase"), finish(true))));
+                    entries.push(Some((t("gitflow.finish_rebase"), finish(true, false))));
                 }
+                entries.push(Some((t("gitflow.finish_keep"), finish(false, true))));
                 if !current {
                     let target = branch.clone();
                     entries.push(None);

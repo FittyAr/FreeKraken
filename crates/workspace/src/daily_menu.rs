@@ -44,7 +44,7 @@ pub(crate) fn local_branch(
                 this.run_operation(
                     Operation::FastForward {
                         branch: n.clone(),
-                        target: u.clone(),
+                        to: u.clone(),
                     },
                     cx,
                 );

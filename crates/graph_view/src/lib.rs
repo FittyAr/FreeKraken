@@ -116,11 +116,46 @@ pub enum GraphViewEvent {
     /// Doble clic en la etiqueta de una rama, propia o fantasma (GRAPH-09):
     /// cambiar a ella.
     LabelActivated(RefLabel),
-    /// Se soltó una rama sobre una fila: fusionar o hacer rebase.
+    /// Se soltó una rama sobre una fila: fusionar, rebase, avance rápido…
     RefDropped {
         source: DraggedRef,
         target: DropTarget,
     },
+    /// Se soltó un commit sobre una fila con una rama local: cherry-pick.
+    CommitDropped {
+        commit: DraggedCommit,
+        target: DropTarget,
+    },
+}
+
+/// Commit que se arrastra desde el grafo (sobre una rama: cherry-pick).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedCommit {
+    pub oid: freekraken_git::Oid,
+    pub summary: String,
+}
+
+impl Render for DraggedCommit {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .max_w(px(360.))
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .child(Icon::new(IconName::GitCommitHorizontal).xsmall())
+            .child(
+                div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .child(self.oid.short(7)),
+            )
+            .child(div().truncate().child(self.summary.clone()))
+    }
 }
 
 /// Rama que se arrastra (desde el grafo o el panel izquierdo).
@@ -160,24 +195,34 @@ impl Render for DraggedRef {
 pub enum DropTarget {
     /// Una fila con una rama local: se suelta sobre esa rama.
     Branch { name: String, current: bool },
-    /// Un commit sin ramas locales.
+    /// Una rama remota (`origin/tema`) sin ramas locales en la fila.
+    RemoteBranch {
+        name: String,
+        oid: freekraken_git::Oid,
+    },
+    /// Un commit sin ramas.
     Commit(freekraken_git::Oid),
 }
 
-/// Dónde cae una rama soltada sobre una fila con estas etiquetas.
+/// Dónde cae una rama soltada sobre una fila con estas etiquetas: la rama
+/// local de la fila, si no la remota y si no el commit.
 pub fn drop_target(item: &GraphItem, labels: &[RefLabel]) -> Option<DropTarget> {
     let GraphItem::Commit(commit) = item else {
         return None;
     };
-    Some(
-        labels
-            .iter()
-            .find(|l| l.kind == RefKind::LocalBranch)
-            .map_or(DropTarget::Commit(commit.oid), |label| DropTarget::Branch {
-                name: label.name.clone(),
-                current: label.is_head,
-            }),
-    )
+    let local = labels.iter().find(|l| l.kind == RefKind::LocalBranch);
+    let remote = labels.iter().find(|l| l.kind == RefKind::RemoteBranch);
+    Some(match (local, remote) {
+        (Some(label), _) => DropTarget::Branch {
+            name: label.name.clone(),
+            current: label.is_head,
+        },
+        (None, Some(label)) => DropTarget::RemoteBranch {
+            name: label.name.clone(),
+            oid: commit.oid,
+        },
+        (None, None) => DropTarget::Commit(commit.oid),
+    })
 }
 
 /// Construye el menú contextual de una fila del grafo.
@@ -1218,6 +1263,18 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
     let view = ctx.view.clone();
     let hover_view = ctx.view.clone();
     let drop = drop_target(&data.item, &data.labels).map(|target| (target, ctx.view.clone()));
+    // Un commit solo se suelta sobre una rama local (cherry-pick).
+    let commit_drop = drop
+        .clone()
+        .filter(|(target, _)| matches!(target, DropTarget::Branch { .. }));
+    // Las filas de commit se arrastran (los commits sobre una rama).
+    let dragged_commit = match &data.item {
+        GraphItem::Commit(c) => Some(DraggedCommit {
+            oid: c.oid,
+            summary: c.summary.clone(),
+        }),
+        _ => None,
+    };
     let s = &ctx.settings;
 
     h_flex()
@@ -1254,6 +1311,19 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                     };
                     view.update(cx, |_, cx| cx.emit(event));
                 })
+        })
+        .when_some(commit_drop, |this, (target, view)| {
+            this.drag_over::<DraggedCommit>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                .on_drop(move |dragged: &DraggedCommit, _, cx| {
+                    let event = GraphViewEvent::CommitDropped {
+                        commit: dragged.clone(),
+                        target: target.clone(),
+                    };
+                    view.update(cx, |_, cx| cx.emit(event));
+                })
+        })
+        .when_some(dragged_commit, |this, dragged| {
+            this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
         })
         .on_hover(move |hovered, _, cx| {
             hover_view.update(cx, |this, cx| {
@@ -1638,12 +1708,21 @@ mod tests {
         let oid: Oid = "1111111111111111111111111111111111111111".parse().unwrap();
         let item = commit(oid);
         assert_eq!(drop_target(&item, &[]), Some(DropTarget::Commit(oid)));
-        // Las remotas y los tags no son destino: queda el commit.
+        // Los tags no son destino: queda el commit.
+        let tag = [label(RefKind::Tag, "v1", false)];
+        assert_eq!(drop_target(&item, &tag), Some(DropTarget::Commit(oid)));
+        // Sin rama local, la remota.
         let remote = [
-            label(RefKind::RemoteBranch, "origin/main", false),
             label(RefKind::Tag, "v1", false),
+            label(RefKind::RemoteBranch, "origin/main", false),
         ];
-        assert_eq!(drop_target(&item, &remote), Some(DropTarget::Commit(oid)));
+        assert_eq!(
+            drop_target(&item, &remote),
+            Some(DropTarget::RemoteBranch {
+                name: "origin/main".into(),
+                oid
+            })
+        );
         let labels = [
             label(RefKind::RemoteBranch, "origin/main", false),
             label(RefKind::LocalBranch, "main", true),

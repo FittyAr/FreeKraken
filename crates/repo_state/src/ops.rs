@@ -117,6 +117,23 @@ pub enum Operation {
         steps: Vec<RebaseStep>,
     },
     CherryPick(Vec<Oid>),
+    /// Cambia a `branch` y aplica `commits` encima (soltar commits sobre
+    /// otra rama).
+    CherryPickOnto {
+        branch: String,
+        commits: Vec<Oid>,
+        changes: LocalChanges,
+    },
+    /// Avance rápido de la rama local `branch` hasta `to`.
+    FastForward {
+        branch: String,
+        to: String,
+    },
+    /// Mueve una rama que no es la actual a `to` (`git branch -f`).
+    MoveBranch {
+        branch: String,
+        to: String,
+    },
     Revert {
         commit: Oid,
         mainline: Option<u32>,
@@ -126,6 +143,10 @@ pub enum Operation {
         mode: ResetMode,
     },
     Continue(Sequence),
+    /// Termina el merge a medias con este mensaje.
+    ContinueMerge {
+        message: String,
+    },
     /// Continúa un rebase detenido en un `edit`, juntando con ese commit
     /// todos los cambios del árbol de trabajo.
     ContinueEdit,
@@ -177,6 +198,10 @@ pub enum Operation {
     },
     /// Sparse checkout en modo cone con estos directorios; `None` lo quita.
     SparseCheckout(Option<Vec<String>>),
+    /// Vuelve a aplicar las carpetas del sparse checkout.
+    SparseReapply,
+    /// Completa la historia de un clon superficial.
+    Unshallow,
     GitflowInit(GitflowConfig),
     GitflowStart {
         kind: FlowKind,
@@ -186,11 +211,6 @@ pub enum Operation {
         kind: FlowKind,
         name: String,
         options: FinishOptions,
-    },
-    /// Avanza `branch` hasta `target` sin cambiar a ella (BR-07).
-    FastForward {
-        branch: String,
-        target: String,
     },
     /// Avanza las ramas que siguen a un upstream por delante (BR-08); la
     /// actual solo con `include_current`.
@@ -287,6 +307,19 @@ impl Operation {
             Operation::Rebase { onto, .. } => one("ops.rebase", onto),
             Operation::RebaseInteractive { .. } => t("ops.rebase_interactive"),
             Operation::CherryPick(commits) => count_label("ops.cherry_pick", commits.len()),
+            Operation::CherryPickOnto {
+                branch, commits, ..
+            } => freekraken_i18n::t_count(
+                "ops.cherry_pick_onto",
+                commits.len(),
+                &[("branch", branch)],
+            ),
+            Operation::FastForward { branch, to } => {
+                t_with("ops.fast_forward_to", &[("branch", branch), ("to", to)])
+            }
+            Operation::MoveBranch { branch, to } => {
+                t_with("ops.move_branch", &[("branch", branch), ("to", to)])
+            }
             Operation::Revert { commit, .. } => one("ops.revert", &commit.short(7)),
             Operation::Reset { target, mode } => {
                 let key = match mode {
@@ -296,7 +329,9 @@ impl Operation {
                 };
                 one(key, &target.short(7))
             }
-            Operation::Continue(_) | Operation::ContinueEdit => t("ops.continue"),
+            Operation::Continue(_) | Operation::ContinueEdit | Operation::ContinueMerge { .. } => {
+                t("ops.continue")
+            }
             Operation::Abort(_) => t("ops.abort"),
             Operation::Skip(_) => t("ops.skip"),
             Operation::Resolve { paths, .. } => count_label("ops.resolve", paths.len()),
@@ -315,10 +350,11 @@ impl Operation {
             Operation::FetchRefspec { remote, .. } => one("ops.fetch_ref", remote),
             Operation::SparseCheckout(Some(_)) => t("ops.sparse"),
             Operation::SparseCheckout(None) => t("ops.sparse_off"),
+            Operation::SparseReapply => t("ops.sparse_reapply"),
+            Operation::Unshallow => t("ops.unshallow"),
             Operation::GitflowInit(_) => t("ops.gitflow_init"),
             Operation::GitflowStart { name, .. } => one("ops.gitflow_start", name),
             Operation::GitflowFinish { name, .. } => one("ops.gitflow_finish", name),
-            Operation::FastForward { branch, .. } => one("ops.fast_forward", branch),
             Operation::FastForwardTracking { .. } => t("ops.fast_forward_tracking"),
             Operation::RemoveRemote(name) => one("ops.remove_remote", name),
             Operation::RenameRemote { old, new } => {
@@ -365,11 +401,14 @@ impl Operation {
             Operation::Merge { .. } => "merge",
             Operation::Rebase { .. } => "rebase",
             Operation::RebaseInteractive { .. } => "rebase_interactive",
-            Operation::CherryPick(_) => "cherry_pick",
+            Operation::CherryPick(_) | Operation::CherryPickOnto { .. } => "cherry_pick",
+            Operation::FastForward { .. } => "fast_forward",
+            Operation::MoveBranch { .. } => "move_branch",
             Operation::Revert { .. } => "revert",
             Operation::Reset { .. } => "reset",
             Operation::Continue(_) => "continue",
             Operation::ContinueEdit => "continue_edit",
+            Operation::ContinueMerge { .. } => "continue_merge",
             Operation::Abort(_) => "abort",
             Operation::Skip(_) => "skip",
             Operation::Resolve { .. } | Operation::WriteResolution { .. } => "resolve",
@@ -383,11 +422,11 @@ impl Operation {
             Operation::WriteCommitGraph => "write_commit_graph",
             Operation::AddRemote { .. } => "add_remote",
             Operation::FetchRefspec { .. } => "fetch_ref",
-            Operation::SparseCheckout(_) => "sparse_checkout",
+            Operation::SparseCheckout(_) | Operation::SparseReapply => "sparse_checkout",
+            Operation::Unshallow => "unshallow",
             Operation::GitflowInit(_) => "gitflow_init",
             Operation::GitflowStart { .. } => "gitflow_start",
             Operation::GitflowFinish { .. } => "gitflow_finish",
-            Operation::FastForward { .. } => "fast_forward",
             Operation::FastForwardTracking { .. } => "fast_forward_tracking",
             Operation::RemoveRemote(_) => "remove_remote",
             Operation::RenameRemote { .. } => "rename_remote",
@@ -415,13 +454,16 @@ impl Operation {
                 | Operation::Rebase { .. }
                 | Operation::RebaseInteractive { .. }
                 | Operation::CherryPick(_)
+                | Operation::CherryPickOnto { .. }
+                | Operation::FastForward { .. }
+                | Operation::MoveBranch { .. }
                 | Operation::Revert { .. }
                 | Operation::Reset { .. }
                 | Operation::Continue(Sequence::Merge | Sequence::CherryPick | Sequence::Revert)
+                | Operation::ContinueMerge { .. }
                 | Operation::GitflowInit(_)
                 | Operation::GitflowStart { .. }
                 | Operation::GitflowFinish { .. }
-                | Operation::FastForward { .. }
                 | Operation::FastForwardTracking { .. }
                 | Operation::AnnotateTag { .. }
         )
@@ -441,6 +483,7 @@ impl Operation {
                 | Operation::Maintenance
                 | Operation::WriteCommitGraph
                 | Operation::FetchRefspec { .. }
+                | Operation::Unshallow
         )
     }
 
@@ -526,11 +569,26 @@ impl Operation {
             Operation::Rebase { onto, branch } => git.rebase(onto, branch.as_deref()),
             Operation::RebaseInteractive { base, steps } => git.rebase_interactive(base, steps),
             Operation::CherryPick(commits) => git.cherry_pick(commits),
+            Operation::CherryPickOnto {
+                branch,
+                commits,
+                changes,
+            } => git.cherry_pick_onto(branch, commits, *changes),
+            Operation::FastForward { branch, to } => git.fast_forward(branch, to),
+            Operation::MoveBranch { branch, to } => git.move_branch(branch, to),
             Operation::Revert { commit, mainline } => git.revert(*commit, *mainline),
             Operation::Reset { target, mode } => git.reset(*mode, *target),
-            Operation::Continue(sequence) => git.sequence_continue(*sequence),
+            Operation::Continue(sequence) => git
+                .sequence_continue(*sequence)
+                .and_then(|out| resume_gitflow(git, out)),
             Operation::ContinueEdit => git.continue_edit(),
-            Operation::Abort(sequence) => git.sequence_abort(*sequence),
+            Operation::ContinueMerge { message } => git
+                .continue_merge_with(message)
+                .and_then(|out| resume_gitflow(git, out)),
+            Operation::Abort(sequence) => {
+                git.gitflow_forget();
+                git.sequence_abort(*sequence)
+            }
             Operation::Skip(sequence) => git.sequence_skip(*sequence),
             Operation::Resolve {
                 paths,
@@ -556,6 +614,8 @@ impl Operation {
             }
             Operation::SparseCheckout(Some(dirs)) => git.sparse_checkout_set(dirs),
             Operation::SparseCheckout(None) => git.sparse_checkout_disable(),
+            Operation::SparseReapply => git.sparse_checkout_reapply(),
+            Operation::Unshallow => git.unshallow(cancel, on_progress),
             Operation::GitflowInit(config) => git.gitflow_init(config),
             Operation::GitflowStart { kind, name } => git.gitflow_start(*kind, name),
             Operation::GitflowFinish {
@@ -563,9 +623,6 @@ impl Operation {
                 name,
                 options,
             } => git.gitflow_finish(*kind, name, options),
-            Operation::FastForward { branch, target } => git
-                .fast_forward_branch(branch, target)
-                .map(|_| CmdOutput::default()),
             Operation::FastForwardTracking { include_current } => git
                 .fast_forward_tracking(*include_current)
                 .map(|moved| CmdOutput {
@@ -592,6 +649,18 @@ impl Operation {
             }
             Operation::AnnotateTag { name, message } => git.annotate_tag(name, message),
         }
+    }
+}
+
+/// Tras continuar un merge o un rebase, sigue con el final de gitflow que
+/// se había detenido en él (si lo hay).
+fn resume_gitflow(git: &GitCli, out: CmdOutput) -> Result<CmdOutput> {
+    match git.gitflow_resume()? {
+        Some(more) => Ok(CmdOutput {
+            stdout: [out.stdout, more.stdout].concat(),
+            stderr: [out.stderr, more.stderr].concat(),
+        }),
+        None => Ok(out),
     }
 }
 

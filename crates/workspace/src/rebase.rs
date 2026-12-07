@@ -293,6 +293,46 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_interactive_rebase_from(base, base.to_string(), base.short(7), window, cx);
+    }
+
+    /// Rebase interactivo de la rama actual sobre `onto` (otra rama o un
+    /// commit): la lista son los commits desde la base común.
+    pub fn open_interactive_rebase_onto(
+        &mut self,
+        onto: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let git = tab.repo.read(cx).git().clone();
+        let rev = onto.clone();
+        let task = cx.background_spawn(async move { git.merge_base("HEAD", &rev) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(base) => {
+                    let shown = onto
+                        .parse::<Oid>()
+                        .map_or_else(|_| onto.clone(), |o| o.short(7));
+                    this.open_interactive_rebase_from(base, onto.clone(), shown, window, cx);
+                }
+                Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Editor con los commits de `base` (excluido) a HEAD, que se
+    /// reaplicarán sobre `onto` (`shown` en el título).
+    fn open_interactive_rebase_from(
+        &mut self,
+        base: Oid,
+        onto: String,
+        shown: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.active_tab() else { return };
         let repo = tab.repo.read(cx);
         let Some(snapshot) = repo.snapshot().cloned() else {
@@ -325,6 +365,7 @@ impl Workspace {
             let start = {
                 let this = this.clone();
                 let editor = editor.clone();
+                let onto = onto.clone();
                 Button::new("rebase-start")
                     .primary()
                     .label(t("rebase.start"))
@@ -333,7 +374,7 @@ impl Workspace {
                         let _ = this.update(cx, |this, cx| {
                             this.run_operation(
                                 Operation::RebaseInteractive {
-                                    base: base.to_string(),
+                                    base: onto.clone(),
                                     steps,
                                 },
                                 cx,
@@ -343,7 +384,7 @@ impl Workspace {
                     })
             };
             dialog
-                .title(t_count("rebase.title", count, &[("base", &base.short(7))]))
+                .title(t_count("rebase.title", count, &[("base", &shown)]))
                 .w(px(760.))
                 .children(notes.iter().map(|note| {
                     div()

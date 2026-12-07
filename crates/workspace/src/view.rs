@@ -1123,6 +1123,7 @@ impl Render for DraggedTab {
 }
 
 /// Menú contextual de una pestaña.
+#[allow(clippy::too_many_lines, reason = "una entrada por acción")]
 fn tab_menu(
     view: Entity<Workspace>,
     ix: usize,
@@ -1131,6 +1132,7 @@ fn tab_menu(
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, cx| {
         let sparse = view.read(cx).sparse_dirs(ix, cx);
+        let shallow = view.read(cx).is_shallow(ix);
         let item =
             |key: &str, action: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
                 let view = view.clone();
@@ -1202,6 +1204,28 @@ fn tab_menu(
                         this.prompt_sparse_checkout(window, cx);
                     });
                 })
+            })
+            .when(sparse.is_some(), |menu| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(t("tabs.menu.sparse_reapply")).on_click(
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.activate_tab(ix, window, cx);
+                            this.run_operation(freekraken_repo_state::Operation::SparseReapply, cx);
+                        });
+                    },
+                ))
+            })
+            .when(shallow, |menu| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(t("tabs.menu.unshallow")).on_click(
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.activate_tab(ix, window, cx);
+                            this.run_operation(freekraken_repo_state::Operation::Unshallow, cx);
+                        });
+                    },
+                ))
             })
             .when(sparse.is_some(), |menu| {
                 let view = view.clone();
@@ -1364,6 +1388,16 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &crate::actions::MergeBranch, window, cx| {
+                    this.open_branch_picker(crate::BranchPurpose::Merge, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::RebaseBranch, window, cx| {
+                    this.open_branch_picker(crate::BranchPurpose::Rebase, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::actions::ContinueOperation, window, cx| {
                     this.sequence_step(crate::SequenceStep::Continue, window, cx);
                 }),
@@ -1380,9 +1414,14 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &crate::actions::ApplyPatchFile, window, cx| {
-                    this.apply_patch_prompt(window, cx);
+                    this.apply_patch_prompt(true, window, cx);
                 }),
             )
+            .on_action(cx.listener(
+                |this, _: &crate::actions::ApplyPatchToWorkingTree, window, cx| {
+                    this.apply_patch_prompt(false, window, cx);
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &crate::actions::UpdateSubmodules, _, cx| {
                     this.run_operation(freekraken_repo_state::Operation::UpdateSubmodules, cx);

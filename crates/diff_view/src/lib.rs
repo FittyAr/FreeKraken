@@ -53,7 +53,7 @@ use binary::BinaryContent;
 /// Contexto de teclado de la vista.
 pub const CONTEXT: &str = "DiffView";
 /// Contexto de la caja de búsqueda (Esc la cierra en vez de cerrar el diff).
-const SEARCH_CONTEXT: &str = "DiffSearch";
+pub(crate) const SEARCH_CONTEXT: &str = "DiffSearch";
 
 actions!(
     diff_view,
@@ -64,7 +64,8 @@ actions!(
         PreviousChange,
         NextChange,
         SearchDiff,
-        CloseSearch
+        CloseSearch,
+        OpenExternalDiff
     ]
 );
 
@@ -83,6 +84,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f7", NextChange, ctx),
         KeyBinding::new("shift-f7", PreviousChange, ctx),
         KeyBinding::new(find, SearchDiff, ctx),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-d"
+            } else {
+                "ctrl-d"
+            },
+            OpenExternalDiff,
+            ctx,
+        ),
         KeyBinding::new("escape", CloseSearch, Some(SEARCH_CONTEXT)),
     ]);
 }
@@ -151,6 +161,13 @@ pub enum DiffViewEvent {
         patch: String,
         cached: bool,
         reverse: bool,
+    },
+    /// Abrir el archivo en la herramienta de diff externa (Ctrl+D):
+    /// `commit` nuevo (`None`, el árbol de trabajo) contra `base`.
+    External {
+        path: PathBuf,
+        commit: Option<Oid>,
+        base: Option<Oid>,
     },
 }
 
@@ -885,6 +902,58 @@ impl DiffView {
         });
     }
 
+    /// Diff de un commit con su padre, de texto: sus bloques se pueden
+    /// revertir en el árbol de trabajo (DIFF-12).
+    pub fn can_revert_lines(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|t| t.wip.is_none() && t.base.is_none() && !t.commit.is_zero())
+            && self.can_pick_lines()
+    }
+
+    /// Deshace en el árbol de trabajo las líneas elegidas del commit (como
+    /// descartar: el parche invertido, aplicado al revés).
+    pub fn revert_picks(&mut self, picks: &[(usize, Vec<usize>)], cx: &mut Context<Self>) {
+        if !self.can_revert_lines() {
+            return;
+        }
+        let Some(diff) = self.file_diff() else { return };
+        let Some(patch) = partial_patch_picks(diff, picks, true) else {
+            return;
+        };
+        self.state
+            .update(cx, |state, cx| state.set_selected_lines(None, cx));
+        cx.emit(DiffViewEvent::ApplyPatch {
+            patch,
+            cached: false,
+            reverse: true,
+        });
+    }
+
+    /// Revierte el bloque de cambios `block` del commit.
+    pub fn revert_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        let Some(diff) = self.file_diff() else { return };
+        let Some(pick) = change_blocks(diff).into_iter().nth(block) else {
+            return;
+        };
+        self.revert_picks(&[pick], cx);
+    }
+
+    /// Pide abrir el archivo en la herramienta de diff externa.
+    pub fn open_in_diff_tool(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else { return };
+        let (commit, base) = match target.wip {
+            Some(_) => (None, None),
+            None if target.is_workdir() => (None, target.base),
+            None => (Some(target.commit), target.base),
+        };
+        cx.emit(DiffViewEvent::External {
+            path: target.path.clone(),
+            commit,
+            base,
+        });
+    }
+
     /// Aplica a las líneas seleccionadas la acción del lado del WIP.
     pub fn apply_selection(&mut self, discard: bool, cx: &mut Context<Self>) {
         let picks = self.selection_picks(cx);
@@ -1043,6 +1112,7 @@ impl DiffView {
             })
     }
 
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let diff = self.file_diff();
@@ -1136,6 +1206,37 @@ impl DiffView {
             .when_some(self.wip_side(), |this, side| {
                 this.child(self.render_wip_actions(side, cx))
             })
+            .when(self.can_revert_lines(), |this| {
+                let selected = !self.selection_picks(cx).is_empty();
+                this.child(if selected {
+                    Button::new("diff-revert-lines")
+                        .small()
+                        .outline()
+                        .icon(Icon::new(IconName::Undo2))
+                        .label(t("diff.revert_lines"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let picks = this.selection_picks(cx);
+                            this.revert_picks(&picks, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t("diff.revert_hint"))
+                        .into_any_element()
+                })
+            })
+            .child(
+                Button::new("diff-external")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ExternalLink))
+                    .hint(t("diff.external"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_in_diff_tool(cx))),
+            )
             .child(self.render_controls(cx))
     }
 
@@ -1548,6 +1649,9 @@ impl DiffView {
                             })
                             .into_any_element()
                     }
+                    None if self.can_revert_lines() => {
+                        self.with_revert_markers(diff, cx).into_any_element()
+                    }
                     None => diff.into_any_element(),
                 };
                 match minimap {
@@ -1566,6 +1670,39 @@ impl DiffView {
 }
 
 impl DiffView {
+    /// Botón en el gutter al inicio de cada bloque del commit para
+    /// revertirlo en el árbol de trabajo.
+    fn with_revert_markers(&self, diff: Diff, cx: &mut Context<Self>) -> Diff {
+        let positions = Rc::new(self.block_positions(cx));
+        if positions.is_empty() {
+            return diff;
+        }
+        let tooltip: SharedString = t("diff.revert_block").into();
+        let markers: Vec<DiffGutterMarker> = positions
+            .iter()
+            .enumerate()
+            .map(|(ix, pos)| {
+                DiffGutterMarker::new(("revert-block", ix), pos.clone()).with_label(tooltip.clone())
+            })
+            .collect();
+        let this = cx.entity().downgrade();
+        diff.gutter_markers(markers)
+            .render_gutter_marker(move |marker, _, _| {
+                let block = positions.iter().position(|p| p == marker.position());
+                let this = this.clone();
+                Button::new(marker.id().clone())
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Undo2))
+                    .tooltip(marker.label().clone())
+                    .on_click(move |_, _, cx| {
+                        if let Some(block) = block {
+                            let _ = this.update(cx, |this, cx| this.revert_block(block, cx));
+                        }
+                    })
+            })
+    }
+
     /// Botón en el gutter al inicio de cada bloque para stagearlo o quitarlo.
     fn with_block_markers(&self, diff: Diff, side: WipSide, cx: &mut Context<Self>) -> Diff {
         let positions = Rc::new(self.block_positions(cx));
@@ -1673,6 +1810,9 @@ impl Render for DiffView {
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_change(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| {
                 this.step_change(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenExternalDiff, _, cx| {
+                this.open_in_diff_tool(cx);
             }))
             .on_action(cx.listener(|this, _: &SearchDiff, window, cx| {
                 this.open_search(window, cx);

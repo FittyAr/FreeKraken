@@ -18,18 +18,74 @@ use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
-use gpui::component::input::{Editor, EditorState, InputEvent};
+use gpui::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
-use crate::{CloseDiff, NextFile, PreviousFile, message, neighbor};
+use crate::search::{self, Match};
+use crate::{
+    CloseDiff, CloseSearch, NextFile, PreviousFile, SEARCH_CONTEXT, SearchDiff, message, neighbor,
+};
+
+/// Lado de un bloque en el que está una línea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Ours,
+    Theirs,
+    Base,
+}
+
+/// Una línea de los bloques en conflicto: bloque, lado y número de línea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LinePos {
+    pub hunk: usize,
+    pub side: Side,
+    pub line: usize,
+}
+
+/// Coincidencias de `query` en las líneas de los bloques (actual, entrante
+/// y base, en ese orden dentro de cada bloque).
+pub(crate) fn find_in_conflicts(doc: &ConflictDoc, query: &str) -> Vec<Match<LinePos>> {
+    let lines = doc.conflicts().enumerate().flat_map(|(hunk, h)| {
+        side_lines(hunk, Side::Ours, &h.ours)
+            .chain(side_lines(hunk, Side::Theirs, &h.theirs))
+            .chain(side_lines(
+                hunk,
+                Side::Base,
+                h.base.as_deref().unwrap_or_default(),
+            ))
+    });
+    search::find(lines, query)
+}
+
+fn side_lines(hunk: usize, side: Side, lines: &[String]) -> impl Iterator<Item = (LinePos, &str)> {
+    lines
+        .iter()
+        .enumerate()
+        .map(move |(line, text)| (LinePos { hunk, side, line }, text.as_str()))
+}
+
+/// Búsqueda abierta en los bloques.
+struct ConflictSearch {
+    input: Entity<InputState>,
+    matches: Vec<Match<LinePos>>,
+    current: Option<usize>,
+    _subscription: Subscription,
+}
+
+/// Cómo se resalta una línea: coincide con la búsqueda, o es la actual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Match,
+    Current,
+}
 
 /// Lado que se toma entero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +146,10 @@ pub struct ConflictView {
     /// cosa, se retocó a mano.
     generated: String,
     error: Option<SharedString>,
+    /// Búsqueda en los bloques (Ctrl+F); el editor de la salida tiene la
+    /// suya propia.
+    search: Option<ConflictSearch>,
+    blocks_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _subscription: Subscription,
 }
@@ -104,7 +164,7 @@ impl Focusable for ConflictView {
 
 impl ConflictView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let output = cx.new(|cx| EditorState::new(window, cx));
+        let output = cx.new(|cx| EditorState::new(window, cx).searchable(true));
         let subscription = cx.subscribe(&output, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -121,6 +181,8 @@ impl ConflictView {
             pending: None,
             generated: String::new(),
             error: None,
+            search: None,
+            blocks_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
@@ -160,8 +222,177 @@ impl ConflictView {
         self.path = Some(path);
         self.files = files;
         self.set_generated(text.to_owned(), cx);
+        self.refresh_search(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    // ── Búsqueda ───────────────────────────────────────────────────────────
+
+    /// Abre la búsqueda en los bloques (o la enfoca si ya estaba abierta).
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.content, Content::Text { doc: Some(_), .. }) {
+            return;
+        }
+        if self.search.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(t("conflict.search_placeholder"))
+            });
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        this.refresh_search(cx);
+                        this.step_match(0, cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        this.step_match(if *shift { -1 } else { 1 }, cx);
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+            self.search = Some(ConflictSearch {
+                input,
+                matches: Vec::new(),
+                current: None,
+                _subscription: subscription,
+            });
+        }
+        if let Some(search) = &self.search {
+            let focus = search.input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Cierra la búsqueda y devuelve el foco a la herramienta.
+    pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    /// Escribe una búsqueda, como si la tecleara el usuario.
+    pub fn set_search_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        if let Some(search) = &self.search {
+            search.input.update(cx, |input, cx| {
+                input.set_value(query.to_owned(), window, cx);
+            });
+        }
+        self.refresh_search(cx);
+        self.step_match(0, cx);
+    }
+
+    /// Coincidencias y la actual (con el bloque en que está), si hay
+    /// búsqueda abierta.
+    pub fn search_results(&self) -> Option<(usize, Option<(usize, usize)>)> {
+        self.search.as_ref().map(|s| {
+            let current = s
+                .current
+                .and_then(|ix| s.matches.get(ix).map(|m| (ix, m.line.hunk)));
+            (s.matches.len(), current)
+        })
+    }
+
+    /// Salta a la coincidencia siguiente (`1`), anterior (`-1`) o primera.
+    pub fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        search.current = search::step(search.current, search.matches.len(), delta);
+        if let Some(m) = search.current.and_then(|ix| search.matches.get(ix)) {
+            self.blocks_scroll.scroll_to_item(m.line.hunk);
+        }
+        cx.notify();
+    }
+
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self
+            .search
+            .as_ref()
+            .map(|s| s.input.read(cx).value().to_string())
+        else {
+            return;
+        };
+        let matches = match &self.content {
+            Content::Text { doc: Some(doc), .. } => find_in_conflicts(doc, &query),
+            _ => Vec::new(),
+        };
+        if let Some(search) = &mut self.search {
+            search.current = search.current.filter(|ix| *ix < matches.len());
+            search.matches = matches;
+        }
+    }
+
+    fn render_search(search: &ConflictSearch, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let total = search.matches.len();
+        let count = match (search.current, total) {
+            (_, 0) if search.input.read(cx).value().is_empty() => String::new(),
+            (_, 0) => t("diff.search_none"),
+            (current, _) => t_with(
+                "diff.search_count",
+                &[
+                    ("n", &current.map_or(0, |ix| ix + 1).to_string()),
+                    ("total", &total.to_string()),
+                ],
+            ),
+        };
+        h_flex()
+            .key_context(SEARCH_CONTEXT)
+            .on_action(cx.listener(|this, _: &CloseSearch, window, cx| {
+                this.close_search(window, cx);
+            }))
+            .h(px(34.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .child(
+                div().w(px(320.)).flex_shrink_1().child(
+                    Input::new(&search.input)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).xsmall()),
+                ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count),
+            )
+            .child(
+                Button::new("conflict-prev-match")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::ChevronUp))
+                    .hint(t("diff.previous_match"))
+                    .disabled(total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
+            )
+            .child(
+                Button::new("conflict-next-match")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::ChevronDown))
+                    .hint(t("diff.next_match"))
+                    .disabled(total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("conflict-close-search")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .hint(t("diff.close_search"))
+                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+            )
     }
 
     /// Muestra las versiones de un conflicto que no es de texto.
@@ -190,6 +421,7 @@ impl ConflictView {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
         if self.path.take().is_some() {
             self.content = Content::Text {
                 doc: None,
@@ -462,6 +694,7 @@ impl ConflictView {
         total: usize,
         hunk: &ConflictHunk,
         choice: &HunkChoice,
+        hit: &dyn Fn(LinePos) -> Option<Hit>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -510,12 +743,24 @@ impl ConflictView {
                 })
                 .children(lines.iter().enumerate().map(|(line, text)| {
                     let checked = picks.get(line).copied().unwrap_or(false);
+                    let found = hit(LinePos {
+                        hunk: ix,
+                        side: if theirs { Side::Theirs } else { Side::Ours },
+                        line,
+                    });
                     h_flex()
                         .id(ElementId::NamedInteger(id.clone(), line as u64))
                         .px_2()
                         .gap_2()
                         .cursor_pointer()
                         .when(checked, |row| row.bg(color.opacity(0.14)))
+                        .when_some(found, |row, found| {
+                            row.bg(theme.warning.opacity(if found == Hit::Current {
+                                0.45
+                            } else {
+                                0.2
+                            }))
+                        })
                         .hover(|row| row.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_line(ix, theirs, line, cx);
@@ -601,12 +846,24 @@ impl ConflictView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(t("conflict.base"))
-                            .children(base.iter().map(|line| {
+                            .children(base.iter().enumerate().map(|(line, text)| {
+                                let found = hit(LinePos {
+                                    hunk: ix,
+                                    side: Side::Base,
+                                    line,
+                                });
                                 div()
+                                    .when_some(found, |row, found| {
+                                        row.bg(theme.warning.opacity(if found == Hit::Current {
+                                            0.45
+                                        } else {
+                                            0.2
+                                        }))
+                                    })
                                     .font_family(theme.mono_font_family.clone())
                                     .whitespace_nowrap()
                                     .overflow_hidden()
-                                    .child(line.trim_end_matches(['\n', '\r']).to_owned())
+                                    .child(text.trim_end_matches(['\n', '\r']).to_owned())
                             })),
                     )
                 },
@@ -623,10 +880,39 @@ impl ConflictView {
                 choices,
             } => {
                 let total = choices.len();
+                let hits: Vec<(LinePos, Hit)> = self.search.as_ref().map_or_default(|search| {
+                    search
+                        .matches
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, m)| {
+                            let hit = if search.current == Some(ix) {
+                                Hit::Current
+                            } else {
+                                Hit::Match
+                            };
+                            (m.line, hit)
+                        })
+                        .collect()
+                });
+                let hit = move |pos: LinePos| {
+                    let mut found = None;
+                    for (line, hit) in &hits {
+                        if *line == pos {
+                            if *hit == Hit::Current {
+                                return Some(Hit::Current);
+                            }
+                            found = Some(Hit::Match);
+                        }
+                    }
+                    found
+                };
                 doc.conflicts()
                     .zip(choices)
                     .enumerate()
-                    .map(|(ix, (hunk, choice))| Self::render_hunk(ix, total, hunk, choice, cx))
+                    .map(|(ix, (hunk, choice))| {
+                        Self::render_hunk(ix, total, hunk, choice, &hit, cx)
+                    })
                     .collect()
             }
             _ => Vec::new(),
@@ -674,6 +960,7 @@ impl ConflictView {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(&self.blocks_scroll)
                         .children(blocks),
                 )
             })
@@ -830,7 +1117,11 @@ impl Render for ConflictView {
             .on_action(cx.listener(|this, _: &CloseDiff, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SearchDiff, window, cx| {
+                this.open_search(window, cx);
+            }))
             .child(self.render_toolbar(cx))
+            .children(self.search.as_ref().map(|s| Self::render_search(s, cx)))
             .children(hint.map(|hint| {
                 div()
                     .px_3()
@@ -848,6 +1139,28 @@ impl Render for ConflictView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_lines_in_every_side_of_every_block() {
+        let text = "inicio\n<<<<<<< HEAD\nnombre = uno\n||||||| base\nnombre = cero\n=======\nNombre = dos\notra\n>>>>>>> tema\nmedio nombre\n<<<<<<< HEAD\nnada\n=======\nnombre final\n>>>>>>> tema\n";
+        let doc = ConflictDoc::parse(text).unwrap();
+        let found: Vec<LinePos> = find_in_conflicts(&doc, "NOMBRE")
+            .into_iter()
+            .map(|m| m.line)
+            .collect();
+        let pos = |hunk, side, line| LinePos { hunk, side, line };
+        // Las líneas comunes («medio nombre») no cuentan: no son conflicto.
+        assert_eq!(
+            found,
+            [
+                pos(0, Side::Ours, 0),
+                pos(0, Side::Theirs, 0),
+                pos(0, Side::Base, 0),
+                pos(1, Side::Theirs, 0),
+            ]
+        );
+        assert!(find_in_conflicts(&doc, "").is_empty());
+    }
 
     #[test]
     fn sizes_are_readable() {

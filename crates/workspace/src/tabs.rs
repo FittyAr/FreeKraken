@@ -259,6 +259,9 @@ impl Workspace {
                     GraphViewEvent::LabelActivated(label) => {
                         this.on_label_activated(label, window, cx);
                     }
+                    GraphViewEvent::CommitDropped { commit, target } => {
+                        this.on_commit_dropped(commit, target, window, cx);
+                    }
                     GraphViewEvent::SettingsChanged(graph) => {
                         let graph = graph.clone();
                         for tab in &this.tabs {
@@ -519,6 +522,10 @@ impl Workspace {
             }
             DiffViewEvent::WipFile { path, action, .. } => {
                 self.wip_action(vec![path.clone()], *action, window, cx);
+            }
+            DiffViewEvent::External { path, commit, base } => {
+                let (path, commit, base) = (path.clone(), *commit, *base);
+                self.launch_difftool(&path, commit, base, window, cx);
             }
             DiffViewEvent::ApplyPatch {
                 patch,

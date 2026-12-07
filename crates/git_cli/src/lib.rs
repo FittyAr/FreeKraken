@@ -11,6 +11,7 @@ mod config;
 mod daily;
 mod flow;
 mod journal;
+mod moves;
 mod ops;
 mod progress;
 mod runner;
@@ -25,7 +26,7 @@ pub use config::{
     server_of, verify_key,
 };
 pub use daily::{FastForwarded, stale_lock_file};
-pub use flow::{FinishOptions, FlowKind, GitflowConfig};
+pub use flow::{FinishOptions, FlowKind, GitflowConfig, PendingFinish};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message};
 pub use progress::{Progress, ProgressParser};

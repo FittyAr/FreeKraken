@@ -90,6 +90,63 @@ impl Default for FinishOptions {
     }
 }
 
+/// Archivo en `.git` con el final de gitflow detenido por conflictos.
+const PENDING_FILE: &str = "freekraken-gitflow-finish";
+
+/// Un final de gitflow que se detuvo por conflictos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFinish {
+    pub kind: FlowKind,
+    /// Nombre sin el prefijo.
+    pub name: String,
+    pub options: FinishOptions,
+}
+
+impl PendingFinish {
+    /// Una línea por campo; el mensaje del tag, al final, puede tener varias.
+    fn encode(&self) -> String {
+        let kind = match self.kind {
+            FlowKind::Feature => "feature",
+            FlowKind::Release => "release",
+            FlowKind::Hotfix => "hotfix",
+        };
+        let flag = |b: bool| if b { "1" } else { "0" };
+        let mut text = format!(
+            "{kind}\n{}\n{}\n{}\n",
+            self.name,
+            flag(self.options.delete_branch),
+            flag(self.options.rebase)
+        );
+        if let Some(message) = &self.options.tag_message {
+            text.push_str(message);
+        }
+        text
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(5, '\n');
+        let kind = match parts.next()? {
+            "feature" => FlowKind::Feature,
+            "release" => FlowKind::Release,
+            "hotfix" => FlowKind::Hotfix,
+            _ => return None,
+        };
+        let name = parts.next()?.to_owned();
+        let delete_branch = parts.next()? == "1";
+        let rebase = parts.next()? == "1";
+        let tag_message = parts.next().filter(|m| !m.is_empty()).map(str::to_owned);
+        (!name.is_empty()).then_some(Self {
+            kind,
+            name,
+            options: FinishOptions {
+                delete_branch,
+                rebase,
+                tag_message,
+            },
+        })
+    }
+}
+
 const CONFIG_KEYS: [&str; 6] = [
     "gitflow.branch.master",
     "gitflow.branch.develop",
@@ -133,6 +190,13 @@ impl GitCli {
             &["sparse-checkout", "set", "--cone", "--stdin"],
             Some(input.as_bytes()),
         )
+    }
+
+    /// Vuelve a aplicar las reglas del sparse checkout: quita del árbol de
+    /// trabajo lo que quedó fuera (tras un merge con conflictos, un
+    /// checkout de otra herramienta…) y trae lo que falta.
+    pub fn sparse_checkout_reapply(&self) -> Result<CmdOutput> {
+        self.run(&["sparse-checkout", "reapply"], None)
     }
 
     /// Vuelve a tener todos los archivos en el árbol de trabajo.
@@ -229,9 +293,75 @@ impl GitCli {
 
     /// Termina `<prefijo><name>`: una feature se fusiona en integración; una
     /// release o un hotfix, en producción (con un tag) y en integración. Cada
-    /// paso ya hecho se salta, así que tras resolver los conflictos de un
-    /// merge se puede volver a pedir.
+    /// paso ya hecho se salta. Si un paso se detiene por conflictos, queda
+    /// apuntado: al continuar ese merge o rebase, [`GitCli::gitflow_resume`]
+    /// sigue con el resto.
     pub fn gitflow_finish(
+        &self,
+        kind: FlowKind,
+        name: &str,
+        options: &FinishOptions,
+    ) -> Result<CmdOutput> {
+        let result = self.gitflow_finish_steps(kind, name, options);
+        match &result {
+            Ok(_) => self.gitflow_forget(),
+            Err(_) if self.sequence_in_progress() => {
+                if let Ok(dir) = self.git_dir() {
+                    let pending = PendingFinish {
+                        kind,
+                        name: name.trim().to_owned(),
+                        options: options.clone(),
+                    };
+                    let _ = std::fs::write(dir.join(PENDING_FILE), pending.encode());
+                }
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    /// El final de gitflow que se detuvo por conflictos, si lo hay.
+    pub fn gitflow_pending(&self) -> Option<PendingFinish> {
+        let dir = self.git_dir().ok()?;
+        let text = std::fs::read_to_string(dir.join(PENDING_FILE)).ok()?;
+        PendingFinish::decode(&text)
+    }
+
+    /// Olvida el final pendiente (al abortar la operación que lo detuvo).
+    pub fn gitflow_forget(&self) {
+        if let Ok(dir) = self.git_dir() {
+            let _ = std::fs::remove_file(dir.join(PENDING_FILE));
+        }
+    }
+
+    /// Sigue con el final de gitflow pendiente, si lo hay y ya no queda
+    /// ninguna operación a medias.
+    pub fn gitflow_resume(&self) -> Result<Option<CmdOutput>> {
+        if self.sequence_in_progress() {
+            return Ok(None);
+        }
+        let Some(pending) = self.gitflow_pending() else {
+            return Ok(None);
+        };
+        self.gitflow_finish(pending.kind, &pending.name, &pending.options)
+            .map(Some)
+    }
+
+    /// Hay un merge, rebase o cherry-pick a medias.
+    fn sequence_in_progress(&self) -> bool {
+        self.git_dir().is_ok_and(|dir| {
+            [
+                "MERGE_HEAD",
+                "rebase-merge",
+                "rebase-apply",
+                "CHERRY_PICK_HEAD",
+            ]
+            .iter()
+            .any(|f| dir.join(f).exists())
+        })
+    }
+
+    fn gitflow_finish_steps(
         &self,
         kind: FlowKind,
         name: &str,
@@ -316,7 +446,7 @@ impl GitCli {
         )
     }
 
-    fn is_ancestor(&self, ancestor: &str, of: &str) -> bool {
+    pub(crate) fn is_ancestor(&self, ancestor: &str, of: &str) -> bool {
         self.run_code(&["merge-base", "--is-ancestor", ancestor, of])
             .is_ok_and(|(code, _)| code == Some(0))
     }
@@ -333,6 +463,42 @@ impl GitCli {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_finishes_round_trip() {
+        let pending = PendingFinish {
+            kind: FlowKind::Release,
+            name: "1.0".into(),
+            options: FinishOptions {
+                delete_branch: false,
+                rebase: false,
+                tag_message: Some("Versión\n\ncon cuerpo".into()),
+            },
+        };
+        assert_eq!(PendingFinish::decode(&pending.encode()), Some(pending));
+        assert_eq!(PendingFinish::decode("otra\nx\n1\n0\n"), None);
+    }
+
+    #[test]
+    fn finishing_can_keep_the_branch() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n", "Inicio");
+        let git = cli(&repo);
+        git.gitflow_init(&GitflowConfig::default()).unwrap();
+        git.gitflow_start(FlowKind::Feature, "x").unwrap();
+        repo.commit("x.txt", "x\n", "X");
+        let keep = FinishOptions {
+            delete_branch: false,
+            ..FinishOptions::default()
+        };
+        git.gitflow_finish(FlowKind::Feature, "x", &keep).unwrap();
+        assert_eq!(repo.current_branch(), "develop");
+        assert_eq!(repo.git(&["show", "develop:x.txt"]), "x");
+        assert!(
+            repo.git(&["branch", "--list", "feature/x"])
+                .contains("feature/x")
+        );
+    }
+
     use super::*;
     use freekraken_test_support::TestRepo;
     use pretty_assertions::assert_eq;
@@ -364,6 +530,15 @@ mod tests {
         git.sparse_checkout_set(&["src".into()]).unwrap();
         assert!(repo.path().join("src/lib.rs").exists());
         assert!(!repo.path().join("docs/a.md").exists());
+
+        // Un archivo que vuelve a aparecer fuera de las carpetas elegidas
+        // se quita al reaplicar.
+        repo.git(&["update-index", "--no-skip-worktree", "docs/a.md"]);
+        repo.git(&["checkout", "--", "docs/a.md"]);
+        assert!(repo.path().join("docs/a.md").exists());
+        git.sparse_checkout_reapply().unwrap();
+        assert!(!repo.path().join("docs/a.md").exists());
+        assert!(repo.path().join("src/lib.rs").exists());
 
         git.sparse_checkout_disable().unwrap();
         assert_eq!(git.sparse_checkout().unwrap(), None);
@@ -462,11 +637,16 @@ mod tests {
                 .is_err()
         );
         assert!(git.has_conflicts().unwrap());
+        let pending = git.gitflow_pending().unwrap();
+        assert_eq!(pending.name, "x");
+        assert_eq!(pending.kind, FlowKind::Feature);
+        // Con el merge a medias no se retoma.
+        assert!(git.gitflow_resume().unwrap().is_none());
         git.resolve_with(&["a.txt".into()], crate::ConflictSide::Theirs)
             .unwrap();
         git.sequence_continue(crate::Sequence::Merge).unwrap();
-        git.gitflow_finish(FlowKind::Feature, "x", &FinishOptions::default())
-            .unwrap();
+        assert!(git.gitflow_resume().unwrap().is_some());
+        assert_eq!(git.gitflow_pending(), None);
         assert_eq!(repo.git(&["show", "develop:a.txt"]), "feature");
         assert_ne!(
             repo.git_output(&["rev-parse", "--verify", "feature/x"])

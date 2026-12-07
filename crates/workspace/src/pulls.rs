@@ -694,7 +694,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_pull_form(branch, None, window, cx);
+        self.open_pull_form(branch, None, None, window, cx);
+    }
+
+    /// Diálogo para abrir un PR desde `branch` en `base` (sin el remoto; por
+    /// defecto, la rama por defecto).
+    pub(crate) fn open_create_pull_into(
+        &mut self,
+        branch: &str,
+        base: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_pull_form(branch, base, None, window, cx);
     }
 
     /// Formulario de PR desde `branch`, relleno con `prefill` si viene de un
@@ -702,6 +714,7 @@ impl Workspace {
     fn open_pull_form(
         &mut self,
         branch: &str,
+        base: Option<&str>,
         prefill: Option<&NewPullRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -723,9 +736,14 @@ impl Workspace {
             return;
         };
         // La API quiere el nombre de la rama en el servidor, sin el remoto.
-        let target = crate::sequence::default_branch(&snapshot).map_or_else(
-            || "main".to_owned(),
-            |name| strip_remote(&name, &hosting.remote).to_owned(),
+        let target = base.map_or_else(
+            || {
+                crate::sequence::default_branch(&snapshot).map_or_else(
+                    || "main".to_owned(),
+                    |name| strip_remote(&name, &hosting.remote).to_owned(),
+                )
+            },
+            str::to_owned,
         );
         let title = snapshot
             .refs
@@ -879,7 +897,7 @@ impl Workspace {
                     // Lo escrito no se pierde: el formulario vuelve a abrirse.
                     if this.active_tab().is_some_and(|tab| tab.repo == repo) {
                         let branch = attempt.source_branch.clone();
-                        this.open_pull_form(&branch, Some(&attempt), window, cx);
+                        this.open_pull_form(&branch, None, Some(&attempt), window, cx);
                     }
                 }
             });
