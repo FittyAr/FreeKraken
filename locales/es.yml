@@ -12,6 +12,7 @@ tabs:
     open_editor: "Abrir en el editor externo"
     open_terminal: "Abrir en una terminal externa"
     maintenance: "Mantenimiento"
+    close_group: "Cerrar el grupo"
   home: "Inicio"
   launchpad: "Launchpad"
   new_tab: "Nueva pestaña"
@@ -852,6 +853,7 @@ prefs:
     avatars_image: "Avatar"
     avatars_initials: "Iniciales"
     absolute_dates: "Fechas absolutas"
+    group_worktree_tabs: "Agrupar las pestañas de los worktrees de un repo"
   graph:
     title: "Grafo y diff"
     show_refs: "Mostrar ramas y etiquetas"

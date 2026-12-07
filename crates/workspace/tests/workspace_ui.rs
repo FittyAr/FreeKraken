@@ -1359,3 +1359,58 @@ fn submodule_conflicts_show_the_commits_and_keep_one(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     assert_eq!(repo.git(&["rev-parse", "HEAD:sub"]), theirs);
 }
+
+fn tab_names(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    ws.read_with(cx, Workspace::open_repo_paths)
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[gpui::test]
+fn worktree_tabs_open_next_to_their_repo_and_move_together(cx: &mut TestAppContext) {
+    let main = sample_repo("principal");
+    let other = sample_repo("otro");
+    main.branch("tema");
+    let wt_dir = tempfile::tempdir().unwrap();
+    let wt = wt_dir.path().join("wt-tema");
+    main.git(&["worktree", "add", "--quiet", wt.to_str().unwrap(), "tema"]);
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    let paths = vec![main.path().to_path_buf(), other.path().to_path_buf()];
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(paths, window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_paths(vec![wt.clone()], window, cx);
+    });
+    h.cx.run_until_parked();
+
+    let name = |path: std::path::PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    let (main_name, other_name) = (name(canonical(&main)), name(canonical(&other)));
+    let wt_name = "wt-tema".to_owned();
+    // El worktree queda junto a su repo, no al final, y es su grupo.
+    assert_eq!(
+        tab_names(&ws, h.cx),
+        [main_name.clone(), wt_name.clone(), other_name.clone()]
+    );
+    assert_eq!(ws.read_with(h.cx, |w, cx| w.tab_group(0, cx)), [0, 1]);
+    assert_eq!(ws.read_with(h.cx, |w, cx| w.tab_group(2, cx)), [2]);
+
+    // Al mover el grupo sobre otra pestaña, se mueve entero.
+    ws.update_in(h.cx, |w, window, cx| w.move_tab(0, 2, window, cx));
+    assert_eq!(
+        tab_names(&ws, h.cx),
+        [other_name.clone(), main_name.clone(), wt_name.clone()]
+    );
+    // Una pestaña suelta no parte el grupo: cae antes de él.
+    ws.update_in(h.cx, |w, window, cx| w.move_tab(0, 2, window, cx));
+    assert_eq!(
+        tab_names(&ws, h.cx),
+        [main_name.clone(), wt_name.clone(), other_name.clone()]
+    );
+
+    // Cerrar el grupo cierra el repo y su worktree.
+    ws.update_in(h.cx, |w, window, cx| w.close_tab_group(1, window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(tab_names(&ws, h.cx), [other_name]);
+}

@@ -12,6 +12,7 @@ tabs:
     open_editor: "Open in external editor"
     open_terminal: "Open in external terminal"
     maintenance: "Maintenance"
+    close_group: "Close the group"
   home: "Home"
   launchpad: "Launchpad"
   new_tab: "New tab"
@@ -852,6 +853,7 @@ prefs:
     avatars_image: "Avatar"
     avatars_initials: "Initials"
     absolute_dates: "Absolute dates"
+    group_worktree_tabs: "Group the tabs of a repo's worktrees"
   graph:
     title: "Graph and diff"
     show_refs: "Show branches and tags"

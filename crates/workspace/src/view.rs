@@ -464,8 +464,23 @@ impl Workspace {
         };
         let view = cx.entity();
         let titles = self.tab_titles(cx);
+        // Worktrees de un mismo repo: borde inferior común con un color por
+        // grupo y separación con el resto.
+        let groups: Vec<Option<(usize, bool)>> = (0..self.tabs.len())
+            .map(|ix| {
+                let group = self.tab_group(ix, cx);
+                (group.len() > 1).then(|| {
+                    let first = group[0];
+                    (first, group.last() == Some(&ix))
+                })
+            })
+            .collect();
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let tab_path = tab.repo.read(cx).path().to_path_buf();
+            let info = tab.repo.read(cx).reader().info();
+            let is_worktree = info.git_dir != info.common_dir;
+            let group = groups[ix];
+            let group_size = self.tab_group(ix, cx).len();
             let active = self.active == Some(ix) && !self.home.open;
             let title = titles[ix].clone();
             let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
@@ -512,7 +527,19 @@ impl Workspace {
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)),
                 )
-                .child(Icon::new(IconName::FolderGit2).xsmall())
+                .when_some(group, |this, (first, last)| {
+                    this.border_b_2()
+                        .border_color(freekraken_ui::lane_color(first, cx.theme().is_dark()))
+                        .when(last, gpui::Styled::mr_2)
+                })
+                .child(
+                    Icon::new(if is_worktree {
+                        IconName::GitBranch
+                    } else {
+                        IconName::FolderGit2
+                    })
+                    .xsmall(),
+                )
                 .child(div().max_w(px(180.)).truncate().child(title))
                 .child(
                     Button::new(("close-tab", ix))
@@ -525,7 +552,7 @@ impl Workspace {
                             this.close_tab(ix, window, cx);
                         })),
                 )
-                .context_menu(tab_menu(view.clone(), ix, tab_path.clone()))
+                .context_menu(tab_menu(view.clone(), ix, tab_path.clone(), group_size))
         });
         TitleBar::new().child(
             h_flex()
@@ -1060,6 +1087,7 @@ fn tab_menu(
     view: Entity<Workspace>,
     ix: usize,
     path: PathBuf,
+    group_size: usize,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, _| {
         let item =
@@ -1072,6 +1100,9 @@ fn tab_menu(
         let copy_path = path.clone();
         let reveal_path = path.clone();
         menu.item(item("tabs.menu.close", Workspace::close_tab))
+            .when(group_size > 1, |menu| {
+                menu.item(item("tabs.menu.close_group", Workspace::close_tab_group))
+            })
             .item(item("tabs.menu.close_others", Workspace::close_other_tabs))
             .item(item(
                 "tabs.menu.close_right",
