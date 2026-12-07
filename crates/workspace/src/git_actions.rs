@@ -157,13 +157,19 @@ impl Workspace {
             .and_then(|tab| tab.repo.read(cx).snapshot().cloned())
     }
 
-    pub(crate) fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.jj_undo(window, cx) {
+            return;
+        }
         if let Some(tab) = self.active_tab() {
             tab.repo.update(cx, freekraken_repo_state::Repository::undo);
         }
     }
 
-    pub(crate) fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.jj_redo(window, cx) {
+            return;
+        }
         if let Some(tab) = self.active_tab() {
             tab.repo.update(cx, freekraken_repo_state::Repository::redo);
         }

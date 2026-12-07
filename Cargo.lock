@@ -2835,6 +2835,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "freekraken-jj-cli"
+version = "0.3.0"
+dependencies = [
+ "freekraken-git",
+ "freekraken-test-support",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "freekraken-jj-view"
+version = "0.3.0"
+dependencies = [
+ "freekraken-diff-view",
+ "freekraken-git",
+ "freekraken-git-gix",
+ "freekraken-graph",
+ "freekraken-graph-view",
+ "freekraken-i18n",
+ "freekraken-jj-cli",
+ "freekraken-settings",
+ "freekraken-test-support",
+ "freekraken-ui",
+ "gpui-kit",
+ "pretty_assertions",
+ "tracing",
+]
+
+[[package]]
 name = "freekraken-launcher"
 version = "0.3.0"
 dependencies = [
@@ -3009,6 +3042,8 @@ dependencies = [
  "freekraken-history-view",
  "freekraken-hosting",
  "freekraken-i18n",
+ "freekraken-jj-cli",
+ "freekraken-jj-view",
  "freekraken-launcher",
  "freekraken-plugins",
  "freekraken-repo-state",

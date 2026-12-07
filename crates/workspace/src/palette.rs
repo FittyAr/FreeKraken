@@ -519,6 +519,11 @@ impl Workspace {
                 action("palette.pop", IconName::ArchiveRestore, Box::new(PopStash)),
                 action("palette.undo", IconName::Undo2, Box::new(Undo)),
                 action("palette.redo", IconName::Redo2, Box::new(Redo)),
+                action(
+                    "jj.palette",
+                    IconName::GitCommitHorizontal,
+                    Box::new(crate::jj::ToggleJjView),
+                ),
                 action("palette.close_tab", IconName::X, Box::new(CloseTab)),
                 action(
                     "palette.next_tab",

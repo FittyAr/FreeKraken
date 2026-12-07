@@ -179,5 +179,6 @@ pub fn init(cx: &mut App) {
     freekraken_diff_view::init(cx);
     freekraken_editor_view::init(cx);
     freekraken_history_view::init(cx);
+    freekraken_jj_view::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

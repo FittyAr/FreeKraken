@@ -1,0 +1,29 @@
+[package]
+name = "freekraken-jj-view"
+description = "Vista Jujutsu de FreeKraken: grafo de changes, detalle, bookmarks y operation log de un repo jj colocado."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+freekraken-diff-view.workspace = true
+freekraken-git.workspace = true
+freekraken-graph.workspace = true
+freekraken-graph-view.workspace = true
+freekraken-i18n.workspace = true
+freekraken-jj-cli.workspace = true
+freekraken-settings.workspace = true
+freekraken-ui.workspace = true
+gpui-kit.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+freekraken-git-gix.workspace = true
+freekraken-test-support.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

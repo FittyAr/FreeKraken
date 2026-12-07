@@ -27,6 +27,8 @@ freekraken-graph-view = { path = "crates/graph_view" }
 freekraken-history-view = { path = "crates/history_view" }
 freekraken-hosting = { path = "crates/hosting" }
 freekraken-i18n = { path = "crates/i18n" }
+freekraken-jj-cli = { path = "crates/jj_cli" }
+freekraken-jj-view = { path = "crates/jj_view" }
 freekraken-ai = { path = "crates/ai" }
 freekraken-updater = { path = "crates/updater" }
 freekraken-launcher = { path = "crates/launcher" }
