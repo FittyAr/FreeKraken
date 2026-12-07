@@ -995,6 +995,17 @@ prefs:
   title: "Preferencias"
   close: "Cerrar las preferencias"
   saved_hint: "Los cambios se aplican y guardan al momento"
+  profile:
+    title: "Perfil"
+    description: "Perfil en uso: %{profile}. Estos datos son solo de este perfil."
+    avatar: "Avatar"
+    avatar_hint: "Un emoji o hasta dos letras. Vacío: la inicial del nombre del perfil."
+    git_name: "Nombre de git"
+    git_name_hint: "Con nombre y email, los commits de este perfil los usan en lugar de la identidad global. La configurada en cada repo sigue mandando."
+    git_email: "Email de git"
+    git_email_hint: "Se guarda en un archivo de configuración de git propio del perfil, que incluye tu configuración global."
+    switch: "Perfiles"
+    switch_button: "Cambiar, crear o renombrar…"
   general:
     title: "General"
     language: "Idioma"
@@ -1185,6 +1196,15 @@ profiles:
   hint: "Cada perfil tiene sus preferencias, cuentas, repos recientes y pestañas. El cambio es inmediato y guarda las pestañas del perfil actual."
   failed: "No se pudo abrir el perfil: %{error}"
   switched: "Perfil en uso: %{profile}"
+  rename: "Renombrar el perfil"
+  rename_title: "Renombrar el perfil %{profile}"
+  rename_current: "No se puede renombrar el perfil en uso: cambia antes a otro."
+  rename_failed: "No se pudo renombrar: el nombre no es válido o ya existe otro perfil con él."
+  rename_unavailable: "Los perfiles no están disponibles en esta ventana."
+  renamed: "Perfil %{old} renombrado a %{new}"
+  edit_current: "Avatar e identidad de git del perfil en uso…"
+  identity_failed: "No se pudo aplicar la identidad de git del perfil"
+  current_hint: "Perfil en uso: %{profile}. Clic para cambiar de perfil"
 
 guide:
   progress: "Tutorial · paso %{n} de %{total}"

@@ -193,6 +193,7 @@ impl Workspace {
             placeholder_locale: freekraken_i18n::locale(),
             _subscriptions: subscriptions,
         };
+        this.apply_profile_identity(cx);
         this.reload_repos(cx);
         this.load_accounts();
         if this.services.watch_files {
@@ -351,7 +352,11 @@ impl Workspace {
                     .update(cx, |view, cx| view.set_settings(diff, cx));
             }
         }
+        let profile_changed = settings.profile != self.settings.profile;
         self.settings = settings;
+        if profile_changed {
+            self.apply_profile_identity(cx);
+        }
         cx.notify();
     }
 
@@ -621,14 +626,36 @@ impl Workspace {
                         ),
                 )
                 .child(
-                    Button::new("toggle-theme")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(theme_icon))
-                        .hint(t("toolbar.toggle_theme"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_theme(&ToggleTheme, window, cx);
-                        })),
+                    h_flex()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .when(self.services.profiles.is_some(), |this| {
+                            // El perfil en uso, con su avatar: abre el
+                            // selector de perfiles.
+                            this.child(
+                                Button::new("profile-switcher")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(self.profile_avatar())
+                                    .hint(t_with(
+                                        "profiles.current_hint",
+                                        &[("profile", &self.profile_label())],
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_profile_picker(window, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("toggle-theme")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(theme_icon))
+                                .hint(t("toolbar.toggle_theme"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.on_toggle_theme(&ToggleTheme, window, cx);
+                                })),
+                        ),
                 ),
         )
     }

@@ -995,6 +995,17 @@ prefs:
   title: "Preferences"
   close: "Close preferences"
   saved_hint: "Changes are applied and saved immediately"
+  profile:
+    title: "Profile"
+    description: "Profile in use: %{profile}. These details belong to this profile only."
+    avatar: "Avatar"
+    avatar_hint: "An emoji or up to two letters. Empty: the initial of the profile name."
+    git_name: "Git name"
+    git_name_hint: "With a name and email, this profile's commits use them instead of the global identity. The one set in each repo still wins."
+    git_email: "Git email"
+    git_email_hint: "It's stored in a git configuration file of the profile's own, which includes your global configuration."
+    switch: "Profiles"
+    switch_button: "Switch, create or rename…"
   general:
     title: "General"
     language: "Language"
@@ -1185,6 +1196,15 @@ profiles:
   hint: "Each profile has its own settings, accounts, recent repos and tabs. Switching is immediate and saves the current profile's tabs."
   failed: "Couldn't open the profile: %{error}"
   switched: "Profile in use: %{profile}"
+  rename: "Rename the profile"
+  rename_title: "Rename the profile %{profile}"
+  rename_current: "The profile in use can't be renamed: switch to another one first."
+  rename_failed: "Couldn't rename: the name isn't valid or another profile already has it."
+  rename_unavailable: "Profiles aren't available in this window."
+  renamed: "Profile %{old} renamed to %{new}"
+  edit_current: "Avatar and git identity of the profile in use…"
+  identity_failed: "Couldn't apply the profile's git identity"
+  current_hint: "Profile in use: %{profile}. Click to switch profiles"
 
 guide:
   progress: "Tutorial · step %{n} of %{total}"
