@@ -955,7 +955,16 @@ impl Workspace {
                 h_flex()
                     .gap_3()
                     .child(t_with("status.zoom", &[("percent", &percent)]))
-                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                    .child(
+                        Button::new("status-about")
+                            .ghost()
+                            .xsmall()
+                            .label(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .hint(t("status.about"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_about(window, cx);
+                            })),
+                    ),
             )
     }
 }
@@ -1360,6 +1369,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::actions::OpenPreferences, _, cx| {
                     this.toggle_preferences(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ShowAbout, window, cx| {
+                    this.open_about(window, cx);
                 }),
             )
             .on_action(

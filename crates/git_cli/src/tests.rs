@@ -782,3 +782,14 @@ fn remotes_are_added_and_pull_refs_fetched() {
     .unwrap();
     assert_eq!(repo.git(&["rev-parse", "pr/1"]), head);
 }
+
+#[test]
+fn reports_the_git_version_without_the_prefix() {
+    let repo = TestRepo::new();
+    let version = cli(&repo).version().expect("git está instalado");
+    assert!(!version.starts_with("git"), "{version}");
+    assert!(
+        version.starts_with(|c: char| c.is_ascii_digit()),
+        "{version}"
+    );
+}

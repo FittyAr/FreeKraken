@@ -6,6 +6,7 @@
 
 extern crate gpui_kit as gpui;
 
+mod about;
 pub mod actions;
 mod ai;
 mod bulk;
@@ -34,5 +35,5 @@ pub use actions::{CONTEXT, init};
 pub use bulk::{BulkAction, BulkSummary};
 pub use palette::PaletteMode;
 pub use sequence::SequenceStep;
-pub use services::{AskpassRequests, Services};
+pub use services::{AskpassRequests, Services, UpdateRunner, UpdateSupport};
 pub use view::Workspace;

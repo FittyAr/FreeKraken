@@ -34,6 +34,25 @@ pub struct Services {
     pub tokens: Arc<dyn freekraken_hosting::TokenStore>,
     /// Claves de API del asistente de IA (llavero del sistema).
     pub ai_keys: Arc<dyn freekraken_ai::KeyStore>,
+    /// Cómo se actualiza esta compilación (lo muestra «Acerca de»).
+    pub updates: UpdateSupport,
+}
+
+/// Busca e instala la última versión publicada. Recibe el repositorio
+/// configurado (`None`: el oficial) y devuelve la versión instalada, `None`
+/// si ya es la última, o el error listo para mostrar. Bloquea: llamar desde
+/// un hilo de fondo.
+pub type UpdateRunner = Arc<dyn Fn(Option<&str>) -> Result<Option<String>, String> + Send + Sync>;
+
+/// Cómo se actualiza la app.
+#[derive(Clone)]
+pub enum UpdateSupport {
+    /// Con el actualizador propio.
+    Builtin(UpdateRunner),
+    /// Desde la tienda en la que se instaló.
+    Store,
+    /// No se actualiza sola (compilaciones de desarrollo y tests).
+    Unavailable,
 }
 
 /// Cola de preguntas de askpass; la toma la primera ventana.
@@ -79,6 +98,7 @@ impl Services {
             askpass: None,
             tokens: Arc::new(freekraken_hosting::MemoryStore::default()),
             ai_keys: Arc::new(freekraken_ai::MemoryKeys::default()),
+            updates: UpdateSupport::Unavailable,
         })
     }
 }

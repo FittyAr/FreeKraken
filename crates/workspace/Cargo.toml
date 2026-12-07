@@ -29,6 +29,7 @@ freekraken-repo-state.workspace = true
 freekraken-settings.workspace = true
 freekraken-telemetry.workspace = true
 freekraken-ui.workspace = true
+freekraken-updater.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true

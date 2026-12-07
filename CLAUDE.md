@@ -19,6 +19,7 @@ Cliente Git de escritorio en Rust + GPUI (vía `gpui-kit`). Leer `docs/PLAN.md` 
 - Tests: `cargo nextest run --workspace`.
 - Antes de terminar un cambio: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, `cargo deny check`, `cargo machete`, `typos`.
 - Snapshots de `insta`: revisar el `.snap.new` antes de aceptarlo.
+- Tras cambiar dependencias, regenerar la lista de librerías de «Acerca de»: `UPDATE_THIRD_PARTY=1 cargo nextest run -p freekraken-workspace third_party` (un test falla si está desactualizada).
 
 ## Notas de GPUI / gpui-kit 0.12
 

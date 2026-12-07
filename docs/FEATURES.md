@@ -333,7 +333,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ONB-02 | Vista sin repos: clonar, crear, añadir, tutorial | 1 |
 | ONB-03 | Repo tutorial guiado: editor → rama → editar → commit → push → PR | 5 |
 | UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda | 5 |
-| UPD-02 | Diálogo «Acerca de», licencias de terceros, enlaces de soporte | 5 |
+| UPD-02 | Diálogo «Acerca de» (paleta y versión de la barra de estado): versión, plataforma y git, enlaces de soporte, copiar la información para un reporte, buscar actualizaciones a mano, licencia propia y lista filtrable de librerías de terceros con su licencia | 5 |
 | ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar) | 2 |
 
 ---

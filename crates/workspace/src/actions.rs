@@ -66,6 +66,7 @@ actions!(
         ExplainCommit,
         SetAiKey,
         OpenPreferences,
+        ShowAbout,
     ]
 );
 

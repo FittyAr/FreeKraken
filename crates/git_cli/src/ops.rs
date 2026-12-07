@@ -208,6 +208,14 @@ impl GitCli {
         (!value.is_empty()).then_some(value)
     }
 
+    /// Versión del binario `git` (`2.47.1`), o `None` si no se encuentra.
+    pub fn version(&self) -> Option<String> {
+        let out = self.run(&["--version"], None).ok()?;
+        let line = out.stdout.trim();
+        let version = line.strip_prefix("git version ").unwrap_or(line).trim();
+        (!version.is_empty()).then(|| version.to_owned())
+    }
+
     /// Guarda una clave en la configuración global del usuario.
     pub fn global_config_set(&self, key: &str, value: &str) -> Result<()> {
         self.run(&["config", "--global", key, value], None)

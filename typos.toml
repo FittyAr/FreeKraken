@@ -54,6 +54,8 @@ inmutable = "inmutable"
 mata = "mata"
 mis = "mis"
 momento = "momento"
+normales = "normales"
+oficial = "oficial"
 programa = "programa"
 recorre = "recorre"
 rela = "rela"
@@ -69,4 +71,4 @@ visibles = "visibles"
 
 [files]
 # La prosa en español (Markdown) no se revisa; solo código y configuración.
-extend-exclude = ["locales/*.yml", "*.md", "*.lock", "*.snap"]
+extend-exclude = ["locales/*.yml", "*.md", "*.lock", "*.snap", "third_party.tsv"]

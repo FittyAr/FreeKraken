@@ -355,6 +355,7 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
     }
 
     let (askpass_env, askpass) = start_askpass();
+    let cache_dir = paths.cache_dir.clone();
     let services = Services {
         usage,
         crash_reports,
@@ -368,6 +369,7 @@ fn bootstrap(paths: AppPaths) -> anyhow::Result<Bootstrap> {
         askpass,
         tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
         ai_keys: std::sync::Arc::new(freekraken_ai::KeyringKeys),
+        updates: updates::support(cache_dir),
     };
     Ok(Bootstrap {
         services,

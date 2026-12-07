@@ -405,6 +405,11 @@ impl Workspace {
                     IconName::FolderGit2,
                     Box::new(crate::actions::OpenTutorial),
                 ),
+                action(
+                    "palette.about",
+                    IconName::Info,
+                    Box::new(crate::actions::ShowAbout),
+                ),
                 action("palette.stash", IconName::Archive, Box::new(StashChanges)),
                 action("palette.pop", IconName::ArchiveRestore, Box::new(PopStash)),
                 action("palette.undo", IconName::Undo2, Box::new(Undo)),
