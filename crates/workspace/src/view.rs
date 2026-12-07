@@ -88,6 +88,8 @@ pub struct Workspace {
     pub(crate) last_bulk: Option<crate::bulk::BulkSummary>,
     /// Pantalla de preferencias abierta (con las apps detectadas al abrirla).
     pub(crate) preferences: Option<crate::preferences::DetectedApps>,
+    /// Gitflow, sparse checkout y predicción de conflictos de cada repo.
+    pub(crate) extras: std::collections::HashMap<EntityId, crate::flow::RepoExtras>,
     _settings_watcher: Option<SettingsWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
@@ -166,6 +168,7 @@ impl Workspace {
             terminal_open: false,
             ai_busy: false,
             preferences: None,
+            extras: std::collections::HashMap::new(),
             bulk: None,
             last_bulk: None,
             left_open: true,
@@ -744,6 +747,7 @@ impl Workspace {
                     .tooltip(t("toolbar.terminal_tip"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
+            .children(self.render_prediction(cx))
             .child(div().flex_1())
             .child(
                 Button::new("launchpad")
@@ -1089,7 +1093,8 @@ fn tab_menu(
     path: PathBuf,
     group_size: usize,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    move |menu, _, _| {
+    move |menu, _, cx| {
+        let sparse = view.read(cx).sparse_dirs(ix, cx);
         let item =
             |key: &str, action: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
                 let view = view.clone();
@@ -1147,6 +1152,34 @@ fn tab_menu(
                         this.run_maintenance(cx);
                     });
                 })
+            })
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t(if sparse.is_some() {
+                    "tabs.menu.sparse_edit"
+                } else {
+                    "tabs.menu.sparse"
+                }))
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.prompt_sparse_checkout(window, cx);
+                    });
+                })
+            })
+            .when(sparse.is_some(), |menu| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(t("tabs.menu.sparse_off")).on_click(
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.activate_tab(ix, window, cx);
+                            this.run_operation(
+                                freekraken_repo_state::Operation::SparseCheckout(None),
+                                cx,
+                            );
+                        });
+                    },
+                ))
             })
     }
 }

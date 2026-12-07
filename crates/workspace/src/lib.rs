@@ -11,6 +11,7 @@ pub mod actions;
 mod ai;
 mod bulk;
 mod detail;
+mod flow;
 mod git_actions;
 mod home;
 mod hosting;
@@ -33,6 +34,7 @@ mod wip;
 
 pub use actions::{CONTEXT, init};
 pub use bulk::{BulkAction, BulkSummary};
+pub use flow::Prediction;
 pub use palette::PaletteMode;
 pub use sequence::SequenceStep;
 pub use services::{AskpassRequests, Services, UpdateRunner, UpdateSupport};

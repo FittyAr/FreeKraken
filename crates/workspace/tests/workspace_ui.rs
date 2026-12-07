@@ -1360,6 +1360,54 @@ fn submodule_conflicts_show_the_commits_and_keep_one(cx: &mut TestAppContext) {
     assert_eq!(repo.git(&["rev-parse", "HEAD:sub"]), theirs);
 }
 
+#[gpui::test]
+fn the_toolbar_predicts_conflicts_with_the_target_branch(cx: &mut TestAppContext) {
+    use freekraken_workspace::Prediction;
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "nuestro\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "suyo\n", "Tema");
+    repo.checkout("main");
+    repo.git(&["branch", "vieja", "main~1"]);
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    // Sin remoto no hay rama por defecto: no hay indicador.
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::None
+    );
+
+    ws.update(h.cx, |w, cx| {
+        w.set_prediction_target(Some("tema".into()), cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::Conflicts {
+            target: "tema".into(),
+            files: vec!["a.txt".into()]
+        }
+    );
+
+    // Una rama que ya está en la actual: al día.
+    ws.update(h.cx, |w, cx| {
+        w.set_prediction_target(Some("vieja".into()), cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::UpToDate {
+            target: "vieja".into()
+        }
+    );
+}
+
 fn tab_names(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     ws.read_with(cx, Workspace::open_repo_paths)
         .iter()
@@ -1413,4 +1461,62 @@ fn worktree_tabs_open_next_to_their_repo_and_move_together(cx: &mut TestAppConte
     ws.update_in(h.cx, |w, window, cx| w.close_tab_group(1, window, cx));
     h.cx.run_until_parked();
     assert_eq!(tab_names(&ws, h.cx), [other_name]);
+}
+
+#[gpui::test]
+fn sparse_checkout_and_gitflow_run_from_the_workspace(cx: &mut TestAppContext) {
+    use freekraken_repo_state::{FinishOptions, FlowKind, GitflowConfig, Operation};
+
+    let repo = TestRepo::new();
+    repo.commit("raiz.txt", "r\n", "Raíz");
+    repo.commit("docs/a.md", "a\n", "Docs");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, cx| w.sparse_dirs(0, cx)), None);
+
+    let run = |op: Operation, h: &mut Harness<'_>| {
+        h.workspace.update(h.cx, |w, cx| w.run_operation(op, cx));
+        h.cx.run_until_parked();
+    };
+    let mut h = h;
+    run(Operation::SparseCheckout(Some(vec!["src".into()])), &mut h);
+    assert!(!repo.path().join("docs/a.md").exists());
+    assert_eq!(
+        ws.read_with(h.cx, |w, cx| w.sparse_dirs(0, cx)),
+        Some(vec!["src".to_owned()])
+    );
+    run(Operation::SparseCheckout(None), &mut h);
+    assert!(repo.path().join("docs/a.md").exists());
+
+    assert_eq!(ws.read_with(h.cx, |w, _| w.gitflow()), None);
+    run(Operation::GitflowInit(GitflowConfig::default()), &mut h);
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.gitflow()),
+        Some(GitflowConfig::default())
+    );
+    run(
+        Operation::GitflowStart {
+            kind: FlowKind::Feature,
+            name: "menu".into(),
+        },
+        &mut h,
+    );
+    assert_eq!(repo.current_branch(), "feature/menu");
+    repo.commit("menu.txt", "m\n", "Menú");
+    run(
+        Operation::GitflowFinish {
+            kind: FlowKind::Feature,
+            name: "menu".into(),
+            options: FinishOptions::default(),
+        },
+        &mut h,
+    );
+    assert_eq!(repo.current_branch(), "develop");
+    assert_eq!(repo.git(&["show", "develop:menu.txt"]), "m");
+    // Terminar una rama se puede deshacer como cualquier merge.
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    assert!(active.read_with(h.cx, |r, _| r.undo_label().is_some()));
 }

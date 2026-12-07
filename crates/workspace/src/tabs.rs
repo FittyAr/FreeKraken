@@ -404,6 +404,7 @@ impl Workspace {
                 }
             }
             RepoEvent::SnapshotChanged => {
+                self.refresh_extras(repo, cx);
                 self.sync_hosting(repo, false, cx);
                 self.sync_wip_diff(repo, window, cx);
                 self.sync_conflict_view(repo, window, cx);
@@ -659,6 +660,7 @@ impl Workspace {
         }
         let tab = self.tabs.remove(ix);
         self.logged_loads.remove(&tab.repo.entity_id());
+        self.extras.remove(&tab.repo.entity_id());
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active > ix => Some(active - 1),
