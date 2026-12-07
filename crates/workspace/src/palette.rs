@@ -251,6 +251,7 @@ impl Workspace {
             | "palette.open_terminal"
             | "palette.reveal"
             | "palette.maintenance"
+            | "palette.gc"
             | "palette.close_tab"
             | "palette.filter_refs" => tab.is_some(),
             _ => true,
@@ -393,6 +394,11 @@ impl Workspace {
                     "palette.maintenance",
                     IconName::Package,
                     Box::new(crate::actions::RunMaintenance),
+                ),
+                action(
+                    "palette.gc",
+                    IconName::Package,
+                    Box::new(crate::actions::RunGc),
                 ),
                 action(
                     "palette.ai_commit",

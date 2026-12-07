@@ -636,6 +636,15 @@ impl GitCli {
         self.run_with_progress(&["maintenance", "run"], cancel, on_progress)
     }
 
+    /// `git gc`: compacta los objetos y borra los inalcanzables caducados.
+    pub fn gc(
+        &self,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_with_progress(&["gc"], cancel, on_progress)
+    }
+
     // ── Remotos ────────────────────────────────────────────────────────────
 
     /// Añade el remoto `name` con `url`.

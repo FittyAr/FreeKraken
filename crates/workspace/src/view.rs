@@ -1208,6 +1208,15 @@ fn tab_menu(
             })
             .item({
                 let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.gc")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.run_gc(cx);
+                    });
+                })
+            })
+            .item({
+                let view = view.clone();
                 PopupMenuItem::new(t(if sparse.is_some() {
                     "tabs.menu.sparse_edit"
                 } else {

@@ -5,7 +5,7 @@ use gpui::{Context, Div, InteractiveElement as _, Stateful};
 use crate::Workspace;
 use crate::actions::{
     AiResolveConflict, AiStashChanges, ComposeCommits, ExplainBranch, ExplainRange,
-    ExplainWorkingChanges, SwitchProfile,
+    ExplainWorkingChanges, RunGc, SwitchProfile,
 };
 
 /// Añade los manejadores de las acciones a la raíz del workspace.
@@ -31,4 +31,5 @@ pub(crate) fn register(el: Stateful<Div>, cx: &mut Context<Workspace>) -> Statef
     .on_action(cx.listener(|this, _: &ExplainBranch, window, cx| {
         this.run_ai(crate::ai::AiAction::ExplainBranch, window, cx);
     }))
+    .on_action(cx.listener(|this, _: &RunGc, _, cx| this.run_gc(cx)))
 }

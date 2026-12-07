@@ -439,6 +439,11 @@ impl Workspace {
         self.run_operation(Operation::Maintenance, cx);
     }
 
+    /// `git gc` en el repo activo.
+    pub(crate) fn run_gc(&mut self, cx: &mut Context<Self>) {
+        self.run_operation(Operation::Gc, cx);
+    }
+
     #[allow(clippy::unused_self, reason = "firma de los manejadores de eventos")]
     pub(crate) fn on_terminal_event(&mut self, event: &TerminalEvent, cx: &mut Context<Self>) {
         // El título y el fin del shell se ven en las pestañas del panel.

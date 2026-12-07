@@ -1164,3 +1164,23 @@ fn staged_hunks_of_one_file_go_to_different_commits() {
             .starts_with("uno sin preparar\n")
     );
 }
+
+#[test]
+fn gc_packs_the_loose_objects() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Primero");
+    repo.commit("a.txt", "dos\n", "Segundo");
+    let git = cli(&repo);
+    let packs = |repo: &TestRepo| {
+        std::fs::read_dir(repo.path().join(".git/objects/pack")).map_or(0, |dir| {
+            dir.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "pack"))
+                .count()
+        })
+    };
+    assert_eq!(packs(&repo), 0);
+    git.gc(&AtomicBool::new(false), &mut no_progress).unwrap();
+    assert_eq!(packs(&repo), 1);
+    // Sigue siendo el mismo historial.
+    assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2");
+}

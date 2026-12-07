@@ -74,6 +74,7 @@ actions!(
         AiResolveConflict,
         ExplainWorkingChanges,
         ExplainBranch,
+        RunGc,
     ]
 );
 
