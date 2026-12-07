@@ -1192,3 +1192,102 @@ fn azure_collaborators_and_assigned_work_items() {
         wiql.body
     );
 }
+
+#[test]
+fn bitbucket_people_fall_back_to_repo_permissions() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/workspaces/eq/members",
+        403,
+        r#"{"error":{"message":"Forbidden"}}"#,
+    );
+    s.route(
+        "GET",
+        "/repositories/eq/app/permissions-config/users",
+        200,
+        r#"{"values":[{"permission":"write","user":{"display_name":"Ana","nickname":"ana",
+            "links":{"avatar":{"href":"https://bb.example/ana"}}}},
+            {"permission":"read","user":{"display_name":"Ana","nickname":"ana"}}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let people = bb
+        .collaborators(&repo(ProviderKind::Bitbucket, "eq", "app"))
+        .unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].login, "ana");
+    assert_eq!(people[0].name.as_deref(), Some("Ana"));
+    assert_eq!(
+        people[0].avatar_url.as_deref(),
+        Some("https://bb.example/ana")
+    );
+    // Sin ninguna de las dos listas, no hay colaboradores.
+    assert_eq!(
+        bb.collaborators(&repo(ProviderKind::Bitbucket, "otro", "x")),
+        Err(HostError::Unsupported)
+    );
+}
+
+#[test]
+fn bitbucket_account_items_scan_recent_repos() {
+    let s = MockServer::start();
+    s.route("GET", "/pullrequests/yo", 200, r#"{"values":[]}"#);
+    s.route("GET", "/user", 200, r#"{"username":"yo","uuid":"{me}"}"#);
+    s.route(
+        "GET",
+        "/repositories",
+        200,
+        r#"{"values":[{"full_name":"eq/app","has_issues":true},
+            {"full_name":"eq/roto","has_issues":true},
+            {"full_name":"eq/sin","has_issues":false}]}"#,
+    );
+    s.route(
+        "GET",
+        "/repositories/eq/app/pullrequests",
+        200,
+        r#"{"values":[{"id":3,"title":"Revisar","state":"OPEN","author":{"display_name":"Ana"},
+            "destination":{"repository":{"full_name":"eq/app"}}}]}"#,
+    );
+    s.route(
+        "GET",
+        "/repositories/eq/app/issues",
+        200,
+        r#"{"values":[{"id":8,"title":"Mía","state":"open","reporter":{"display_name":"Ana"}}]}"#,
+    );
+    s.route("GET", "/repositories/eq/roto/pullrequests", 500, "{}");
+    s.route(
+        "GET",
+        "/repositories/eq/sin/pullrequests",
+        200,
+        r#"{"values":[]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let mine = bb.my_items().unwrap();
+    assert_eq!(mine.pulls.len(), 1);
+    assert_eq!(mine.pulls[0].0, repo(ProviderKind::Bitbucket, "eq", "app"));
+    assert_eq!(mine.issues.len(), 1);
+    assert_eq!(mine.issues[0].1.number, 8);
+
+    let requests = s.requests();
+    let listing = requests
+        .iter()
+        .find(|r| r.target.starts_with("/repositories?"))
+        .unwrap();
+    assert!(listing.target.contains("pagelen=20"), "{}", listing.target);
+    assert!(listing.target.contains("sort=-updated_on"));
+    let reviewing = requests
+        .iter()
+        .find(|r| r.target.starts_with("/repositories/eq/app/pullrequests"))
+        .unwrap();
+    assert!(
+        reviewing.target.contains("reviewers.uuid"),
+        "{}",
+        reviewing.target
+    );
+    // Sin gestor de issues no se pregunta por ellas.
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.target.starts_with("/repositories/eq/sin/issues"))
+    );
+}

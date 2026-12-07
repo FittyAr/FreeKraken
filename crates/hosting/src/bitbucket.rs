@@ -10,6 +10,11 @@ use crate::{
 };
 use crate::{AccountItems, IssueUpdate, PullUpdate, Review, ReviewVerdict};
 
+/// Repos recorridos al buscar PRs con revisión pedida e issues asignadas:
+/// Bitbucket no tiene una búsqueda global, así que se miran los repos de la
+/// cuenta cambiados más recientemente. Lo de repos más antiguos no aparece.
+const MAX_SCANNED_REPOS: &str = "20";
+
 pub(crate) struct Bitbucket {
     http: Http,
     host: String,
@@ -179,8 +184,27 @@ impl Host for Bitbucket {
         })
     }
 
-    /// Los PRs abiertos de la cuenta. Las issues de Bitbucket no tienen una
-    /// búsqueda por asignado fuera de cada repo.
+    /// Miembros del workspace del repo o, si no se pueden ver, los usuarios
+    /// con permiso en el repo.
+    fn collaborators(&self, repo: &RepoRef) -> Result<Vec<User>> {
+        let mut users: Vec<User> = Vec::new();
+        for v in self.members(repo)? {
+            let login = user_login(&v);
+            if login.is_empty() || users.iter().any(|u| u.login == login) {
+                continue;
+            }
+            users.push(User {
+                login,
+                name: v.opt_string("/display_name"),
+                avatar_url: v.opt_string("/links/avatar/href"),
+            });
+        }
+        Ok(users)
+    }
+
+    /// Los PRs abiertos propios en todos los repos y, en los
+    /// [`MAX_SCANNED_REPOS`] repos cambiados más recientemente, los PRs con
+    /// revisión pedida y las issues asignadas. Un repo que falla se salta.
     fn my_items(&self) -> Result<AccountItems> {
         let mut items = AccountItems::default();
         let pulls = self.http.get_all(
@@ -203,6 +227,54 @@ impl Host for Bitbucket {
             };
             items.pulls.push((repo, pull_of(v)));
         }
+        let uuid = self.http.get("user", &[])?.string("/uuid");
+        let repos = self.http.get(
+            "repositories",
+            &[
+                ("role", "member"),
+                ("sort", "-updated_on"),
+                ("pagelen", MAX_SCANNED_REPOS),
+            ],
+        )?;
+        let reviewing = format!(r#"reviewers.uuid="{uuid}" AND state="OPEN""#);
+        let assigned = format!(r#"assignee.uuid="{uuid}" AND (state="new" OR state="open")"#);
+        for v in repos.list("/values") {
+            let Some((owner, name)) = v.str_at("/full_name").and_then(|f| f.split_once('/')) else {
+                continue;
+            };
+            let repo = RepoRef {
+                kind: ProviderKind::Bitbucket,
+                host: self.host.clone(),
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+            };
+            let query = |rest: &str, q: &str| {
+                self.http
+                    .get(
+                        &Self::repo_path(&repo, rest),
+                        &[("q", q), ("pagelen", "50")],
+                    )
+                    .map(|page| {
+                        page.list("/values")
+                            .into_iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+            };
+            if let Ok(pulls) = query("pullrequests", &reviewing) {
+                for pr in &pulls {
+                    items.pulls.push((repo.clone(), pull_of(pr)));
+                }
+            }
+            if v.bool_at("/has_issues")
+                && let Ok(issues) = query("issues", &assigned)
+            {
+                for issue in &issues {
+                    items.issues.push((repo.clone(), issue_of(issue)));
+                }
+            }
+        }
+        items.dedup();
         Ok(items)
     }
 

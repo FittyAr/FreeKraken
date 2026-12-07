@@ -489,6 +489,19 @@ fn bitbucket_full_flow() {
         200,
         &format!(r#"{{"values":[{pull}]}}"#),
     );
+    s.route(
+        "GET",
+        "/workspaces/eq/members",
+        200,
+        r#"{"values":[{"user":{"display_name":"Ana","nickname":"ana"}}]}"#,
+    );
+    s.route("GET", "/user", 200, r#"{"username":"yo","uuid":"{yo}"}"#);
+    s.route(
+        "GET",
+        "/repositories",
+        200,
+        r#"{"values":[{"full_name":"eq/app","has_issues":true}]}"#,
+    );
 
     let kind = ProviderKind::Bitbucket;
     let host = connect(&account(kind, &s), "yo:clave");
@@ -505,12 +518,15 @@ fn bitbucket_full_flow() {
     );
     assert_eq!(flow.verdicts, [("Luis".into(), ReviewVerdict::Approve)]);
     assert_eq!(flow.issue_edits, Ok(()));
-    // Bitbucket no tiene lista de colaboradores por repo: `@` usa los
-    // autores ya vistos.
-    assert_eq!(flow.people, Err(HostError::Unsupported));
+    // Las personas son los miembros del workspace.
+    assert_eq!(flow.people.unwrap(), ["ana"]);
     let mine = flow.mine.unwrap();
+    // El PR propio también sale al buscar revisiones en el repo: una vez.
+    assert_eq!(mine.pulls.len(), 1);
     assert_eq!(mine.pulls[0].0, target);
-    assert!(mine.issues.is_empty());
+    // Las issues asignadas se buscan repo a repo.
+    assert_eq!(mine.issues.len(), 1);
+    assert_eq!(mine.issues[0].0, target);
 }
 
 #[test]
