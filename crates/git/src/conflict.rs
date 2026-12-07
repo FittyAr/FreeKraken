@@ -40,6 +40,9 @@ pub struct HunkChoice {
     /// Se eligió algo (aunque sea no conservar nada). Un bloque sin decidir
     /// se escribe con sus marcas.
     pub decided: bool,
+    /// Texto propio para el bloque en lugar de las líneas elegidas (por
+    /// ejemplo, una propuesta aceptada), ya partido en líneas con su fin.
+    pub custom: Option<Vec<String>>,
 }
 
 /// Resolución de un bloque entero.
@@ -60,7 +63,42 @@ impl HunkChoice {
             ours: vec![false; hunk.ours.len()],
             theirs: vec![false; hunk.theirs.len()],
             decided: false,
+            custom: None,
         }
+    }
+
+    /// Resuelve el bloque con un texto propio. Los saltos de línea se
+    /// adaptan a los del bloque (`\r\n` si sus líneas lo usan) y se añade
+    /// uno al final si las líneas del bloque lo llevaban.
+    pub fn set_custom(&mut self, hunk: &ConflictHunk, text: &str) {
+        let sample = hunk.ours.iter().chain(&hunk.theirs);
+        let crlf = sample.clone().any(|line| line.ends_with("\r\n"));
+        let ending = if crlf { "\r\n" } else { "\n" };
+        let needs_final = sample
+            .clone()
+            .last()
+            .is_none_or(|line| line.ends_with('\n'));
+        let mut lines: Vec<String> = text
+            .split_inclusive('\n')
+            .map(|line| {
+                let body = line.trim_end_matches(['\n', '\r']);
+                if line.ends_with('\n') {
+                    format!("{body}{ending}")
+                } else {
+                    body.to_owned()
+                }
+            })
+            .collect();
+        if needs_final
+            && let Some(last) = lines.last_mut()
+            && !last.ends_with('\n')
+        {
+            last.push_str(ending);
+        }
+        self.ours.iter_mut().for_each(|line| *line = false);
+        self.theirs.iter_mut().for_each(|line| *line = false);
+        self.custom = Some(lines);
+        self.decided = true;
     }
 
     /// Toma el bloque entero de un modo.
@@ -73,6 +111,7 @@ impl HunkChoice {
         };
         self.ours.iter_mut().for_each(|line| *line = ours);
         self.theirs.iter_mut().for_each(|line| *line = theirs);
+        self.custom = None;
         self.decided = true;
     }
 
@@ -85,13 +124,14 @@ impl HunkChoice {
         };
         if let Some(value) = side.get_mut(line) {
             *value = !*value;
+            self.custom = None;
             self.decided = true;
         }
     }
 
     /// El modo de bloque que coincide con la selección, si coincide con uno.
     pub fn as_pick(&self) -> Option<ConflictPick> {
-        if !self.decided {
+        if !self.decided || self.custom.is_some() {
             return None;
         }
         let all = |side: &[bool]| side.iter().all(|v| *v);
@@ -213,7 +253,13 @@ impl ConflictDoc {
             match segment {
                 Segment::Common(lines) => out.extend(lines.iter().map(String::as_str)),
                 Segment::Conflict(hunk) => {
-                    if let Some(choice) = choices.get(ix).filter(|c| c.decided) {
+                    if let Some(custom) = choices
+                        .get(ix)
+                        .filter(|c| c.decided)
+                        .and_then(|c| c.custom.as_ref())
+                    {
+                        push_lines(&mut out, custom);
+                    } else if let Some(choice) = choices.get(ix).filter(|c| c.decided) {
                         let picked = |lines: &[String], picks: &[bool]| {
                             lines
                                 .iter()
@@ -349,6 +395,32 @@ mod tests {
         choices[1].toggle(false, 0);
         assert_eq!(doc.render(&choices), "uno\nA2\nC1\ndos\n");
         assert!(!has_conflict_markers(&doc.render(&choices)));
+    }
+
+    #[test]
+    fn blocks_take_custom_text_until_something_else_is_picked() {
+        let doc = ConflictDoc::parse(DIFF3).unwrap();
+        let hunks: Vec<_> = doc.conflicts().cloned().collect();
+        let mut choices = doc.undecided();
+        choices[0].set_custom(&hunks[0], "A1\nC2");
+        choices[1].pick(ConflictPick::Ours);
+        // Se añade el salto de línea final que llevaban las líneas.
+        assert_eq!(doc.render(&choices), "uno\nA1\nC2\ndos\nX\n");
+        assert!(choices[0].decided);
+        assert_eq!(choices[0].as_pick(), None);
+        // Elegir otra cosa olvida el texto propio.
+        choices[0].pick(ConflictPick::Theirs);
+        assert_eq!(doc.render(&choices), "uno\nC1\nC2\ndos\nX\n");
+        choices[0].set_custom(&hunks[0], "");
+        assert_eq!(doc.render(&choices), "uno\ndos\nX\n");
+        choices[0].toggle(false, 0);
+        assert_eq!(doc.render(&choices), "uno\nA1\ndos\nX\n");
+
+        let crlf = ConflictDoc::parse("<<<<<<< a\r\nx\r\n=======\r\ny\r\n>>>>>>> b\r\n").unwrap();
+        let hunk = crlf.conflicts().next().unwrap().clone();
+        let mut choices = crlf.undecided();
+        choices[0].set_custom(&hunk, "x\ny\n");
+        assert_eq!(crlf.render(&choices), "x\r\ny\r\n");
     }
 
     #[test]
