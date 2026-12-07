@@ -66,7 +66,7 @@ fn run(host: &dyn Host, repo: &RepoRef, pr: u64, issue: u64) -> Flow {
             &NewIssue {
                 title: "Falla".into(),
                 body: "Pasos".into(),
-                labels: Vec::new(),
+                ..NewIssue::default()
             },
         )?;
         assert_eq!(created.number, issue);
@@ -253,7 +253,8 @@ fn gitlab_full_flow() {
     let mr = r#"{"iid":7,"title":"Tema","state":"opened","author":{"username":"ana",
         "avatar_url":"https://gitlab.example/ana.png"},"source_branch":"tema",
         "target_branch":"main","sha":"abc","web_url":"u",
-        "references":{"full":"grupo/app!7"},"reviewers":[{"username":"yo"}]}"#;
+        "references":{"full":"grupo/app!7"},"reviewers":[{"username":"yo"}],
+        "head_pipeline":{"id":40,"status":"failed"}}"#;
     s.route(
         "GET",
         &format!("{p}/merge_requests"),
@@ -283,6 +284,7 @@ fn gitlab_full_flow() {
     s.route("POST", &format!("{p}/merge_requests/7/notes"), 201, "{}");
     s.route("POST", &format!("{p}/merge_requests/7/approve"), 201, "{}");
     s.route("PUT", &format!("{p}/merge_requests/7/merge"), 200, "{}");
+    s.route("POST", &format!("{p}/pipelines/40/retry"), 201, "{}");
     let issue = r#"{"iid":5,"title":"Falla","state":"opened","author":{"username":"yo"},
         "web_url":"i","references":{"full":"grupo/app#5"}}"#;
     s.route("GET", &format!("{p}/issues"), 200, &format!("[{issue}]"));
@@ -325,8 +327,8 @@ fn gitlab_full_flow() {
     );
     assert_eq!(flow.verdicts, [("luis".into(), ReviewVerdict::Approve)]);
     assert_eq!(flow.issue_edits, Ok(()));
-    // GitLab no relanza checks desde la app.
-    assert_eq!(flow.rerun, Err(HostError::Unsupported));
+    // Relanzar reintenta el pipeline de la rama del MR.
+    assert_eq!(flow.rerun, Ok(()));
     assert_eq!(flow.people.unwrap(), ["ana"]);
     let mine = flow.mine.unwrap();
     assert_eq!(mine.pulls, [(target.clone(), mine.pulls[0].1.clone())]);
@@ -341,6 +343,7 @@ fn gitlab_full_flow() {
         &[
             ("POST", &format!("{p}/merge_requests/7/approve")),
             ("PUT", &format!("{p}/merge_requests/7/merge")),
+            ("POST", &format!("{p}/pipelines/40/retry")),
         ],
     );
 }
@@ -489,6 +492,19 @@ fn bitbucket_full_flow() {
         200,
         &format!(r#"{{"values":[{pull}]}}"#),
     );
+    s.route(
+        "GET",
+        "/workspaces/eq/members",
+        200,
+        r#"{"values":[{"user":{"display_name":"Ana","nickname":"ana"}}]}"#,
+    );
+    s.route("GET", "/user", 200, r#"{"username":"yo","uuid":"{yo}"}"#);
+    s.route(
+        "GET",
+        "/repositories",
+        200,
+        r#"{"values":[{"full_name":"eq/app","has_issues":true}]}"#,
+    );
 
     let kind = ProviderKind::Bitbucket;
     let host = connect(&account(kind, &s), "yo:clave");
@@ -505,12 +521,15 @@ fn bitbucket_full_flow() {
     );
     assert_eq!(flow.verdicts, [("Luis".into(), ReviewVerdict::Approve)]);
     assert_eq!(flow.issue_edits, Ok(()));
-    // Bitbucket no tiene lista de colaboradores por repo: `@` usa los
-    // autores ya vistos.
-    assert_eq!(flow.people, Err(HostError::Unsupported));
+    // Las personas son los miembros del workspace.
+    assert_eq!(flow.people.unwrap(), ["ana"]);
     let mine = flow.mine.unwrap();
+    // El PR propio también sale al buscar revisiones en el repo: una vez.
+    assert_eq!(mine.pulls.len(), 1);
     assert_eq!(mine.pulls[0].0, target);
-    assert!(mine.issues.is_empty());
+    // Las issues asignadas se buscan repo a repo.
+    assert_eq!(mine.issues.len(), 1);
+    assert_eq!(mine.issues[0].0, target);
 }
 
 #[test]
@@ -586,11 +605,14 @@ fn azure_full_flow() {
         .unwrap();
     host.merge_pull_request(&target, 7, MergeMethod::Squash)
         .unwrap();
-    // Los work items no están cubiertos.
-    assert_eq!(
-        host.issues(&target, ListState::Open),
-        Err(HostError::Unsupported)
+    // Las issues son los work items del proyecto.
+    s.route(
+        "POST",
+        "/Proyecto/_apis/wit/wiql",
+        200,
+        r#"{"workItems":[]}"#,
     );
+    assert_eq!(host.issues(&target, ListState::Open), Ok(Vec::new()));
     let mine = host.my_items().unwrap();
     // Creador y revisor devuelven el mismo PR: aparece una vez.
     assert_eq!(mine.pulls.len(), 1);

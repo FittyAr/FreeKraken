@@ -752,7 +752,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let host = self.host_for(account);
-        let task = cx.background_spawn(async move { host?.create_repo(&name, private) });
+        let new = freekraken_hosting::NewRepo {
+            name,
+            private,
+            ..freekraken_hosting::NewRepo::default()
+        };
+        let task = cx.background_spawn(async move { host?.create_repo(&new) });
         let branch = self.current_branch(cx);
         let repo = repo.clone();
         cx.spawn_in(window, async move |this, cx| {

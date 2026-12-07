@@ -16,6 +16,7 @@ mod http;
 mod remote;
 mod store;
 mod watch;
+mod web;
 
 #[cfg(test)]
 mod e2e;
@@ -29,6 +30,7 @@ pub use device::{DeviceCode, DeviceFlow, DevicePoll};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
 pub use watch::{PullFilter, WatchEvent, Watched, watch_events};
+pub use web::{WebTarget, web_url};
 
 use std::sync::Arc;
 
@@ -200,6 +202,21 @@ pub struct RemoteRepo {
     pub fork: bool,
     pub description: Option<String>,
     pub default_branch: Option<String>,
+    /// Archivado: solo lectura en el proveedor.
+    pub archived: bool,
+    /// URL de clonado del repo del que es fork, si el proveedor la da (en
+    /// los listados suele faltar; en la ficha de un repo, no).
+    pub parent_clone_url: Option<String>,
+}
+
+impl RemoteRepo {
+    /// Dueño: lo que va antes de la última `/` de `full_name` (usuario,
+    /// organización, `grupo/subgrupo` o `organización/proyecto`).
+    pub fn owner(&self) -> &str {
+        self.full_name
+            .rsplit_once('/')
+            .map_or("", |(owner, _)| owner)
+    }
 }
 
 /// Estado de un PR.
@@ -310,6 +327,10 @@ pub struct Issue {
     /// Avatar del autor en el proveedor.
     #[serde(default)]
     pub author_avatar: Option<String>,
+    /// Personas asignadas (su login). Bitbucket y Azure DevOps admiten una
+    /// sola.
+    #[serde(default)]
+    pub assignees: Vec<String>,
 }
 
 /// Datos para crear un PR.
@@ -322,6 +343,9 @@ pub struct NewPullRequest {
     pub draft: bool,
     pub reviewers: Vec<String>,
     pub labels: Vec<String>,
+    /// Personas asignadas (su login). Bitbucket y Azure DevOps no tienen
+    /// asignados en los PRs: ahí se ignoran.
+    pub assignees: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -329,6 +353,20 @@ pub struct NewIssue {
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
+    /// Personas asignadas (su login). En Bitbucket y Azure DevOps solo
+    /// cuenta la primera.
+    pub assignees: Vec<String>,
+}
+
+/// Datos para crear un repo en el proveedor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewRepo {
+    pub name: String,
+    pub description: Option<String>,
+    pub private: bool,
+    /// Organización, grupo o workspace donde crearlo (uno de
+    /// [`Host::owners`]); `None` crea el repo en la cuenta del usuario.
+    pub owner: Option<String>,
 }
 
 /// Cómo fusionar un PR en el proveedor.
@@ -368,8 +406,18 @@ pub trait Host: Send + Sync {
     fn issues(&self, repo: &RepoRef, state: ListState) -> Result<Vec<Issue>>;
     fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue>;
     fn comment(&self, repo: &RepoRef, thread: Thread, body: &str) -> Result<()>;
-    fn create_repo(&self, name: &str, private: bool) -> Result<RemoteRepo>;
+    fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo>;
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo>;
+    /// Organizaciones, grupos o workspaces donde la cuenta puede crear
+    /// repos, además de la suya.
+    fn owners(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Versión y capacidades del servidor, para adaptar la app a las
+    /// instancias propias.
+    fn server_info(&self) -> Result<ServerInfo> {
+        Err(HostError::Unsupported)
+    }
     /// Relanza los checks fallidos de un PR.
     fn rerun_checks(&self, _repo: &RepoRef, _number: u64) -> Result<()> {
         Err(HostError::Unsupported)
@@ -380,6 +428,16 @@ pub trait Host: Send + Sync {
     }
     /// Cambia el título, la descripción o el estado de una issue.
     fn update_issue(&self, _repo: &RepoRef, _number: u64, _update: &IssueUpdate) -> Result<Issue> {
+        Err(HostError::Unsupported)
+    }
+    /// Cambia el título, la descripción o el estado (cerrar o reabrir) de un
+    /// PR.
+    fn update_pull_request(
+        &self,
+        _repo: &RepoRef,
+        _number: u64,
+        _update: &PullUpdate,
+    ) -> Result<PullRequest> {
         Err(HostError::Unsupported)
     }
     /// Revisiones de un PR, de la más antigua a la más nueva.
@@ -471,6 +529,28 @@ pub struct IssueUpdate {
     pub title: Option<String>,
     pub body: Option<String>,
     /// `Some(false)` la cierra; `Some(true)` la reabre.
+    pub open: Option<bool>,
+    /// Sustituye a los asignados; `Some(vec![])` los quita todos. En
+    /// Bitbucket y Azure DevOps solo cuenta el primero.
+    pub assignees: Option<Vec<String>>,
+}
+
+/// Versión y capacidades del servidor del proveedor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServerInfo {
+    /// Versión del servidor; `None` en los servicios en la nube que no la
+    /// publican (github.com).
+    pub version: Option<String>,
+    /// Rasgos detectados (`enterprise`, `forgejo`, `hosted`, `onPremises`…).
+    pub features: Vec<String>,
+}
+
+/// Cambios de un PR: solo se envían los campos con valor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullUpdate {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    /// `Some(false)` lo cierra sin fusionar; `Some(true)` lo reabre.
     pub open: Option<bool>,
 }
 
