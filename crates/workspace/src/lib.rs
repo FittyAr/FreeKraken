@@ -10,6 +10,7 @@ mod about;
 pub mod actions;
 mod ai;
 mod bulk;
+mod co_authors;
 mod detail;
 mod git_actions;
 mod home;

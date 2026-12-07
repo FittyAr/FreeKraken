@@ -47,6 +47,8 @@ pub(crate) struct CommitBox {
     pub no_verify: bool,
     pub signoff: bool,
     pub allow_empty: bool,
+    /// Co-autores, aparte del mensaje (se escriben como trailers).
+    pub co_authors: crate::co_authors::CoAuthors,
     /// Filtro de las listas de archivos.
     pub filter: Entity<InputState>,
     /// Plantilla del repo (`commit.template`), para volver a ponerla tras
@@ -103,6 +105,7 @@ impl CommitBox {
             no_verify: false,
             signoff,
             allow_empty: false,
+            co_authors: crate::co_authors::CoAuthors::new(window, cx),
             filter: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.filter"))),
             template: None,
             filtered: std::cell::RefCell::default(),
@@ -133,6 +136,7 @@ impl CommitBox {
         self.amend = false;
         self.allow_empty = false;
         self.no_verify = false;
+        self.co_authors.set(Vec::new(), window, cx);
         match self.template.clone() {
             Some(template) => {
                 let (summary, body) = freekraken_git::split_message(&template);
@@ -191,6 +195,20 @@ impl CommitBox {
         } else {
             format!("{summary}\n\n{body}")
         }
+    }
+
+    /// Mensaje del commit: el de la caja con los co-autores como trailers.
+    pub fn full_message(&self, cx: &App) -> String {
+        freekraken_git::with_co_authors(&self.message(cx), &self.co_authors.people)
+    }
+
+    /// Pone un mensaje completo en la caja: los `Co-authored-by` del final
+    /// pasan al campo de co-autores.
+    pub(crate) fn load_message(&mut self, message: &str, window: &mut Window, cx: &mut App) {
+        let (message, people) = freekraken_git::take_co_authors(message);
+        let (summary, body) = freekraken_git::split_message(&message);
+        self.set_message(summary, body.trim(), window, cx);
+        self.co_authors.set(people, window, cx);
     }
 
     pub(crate) fn set_message(&self, summary: &str, body: &str, window: &mut Window, cx: &mut App) {
@@ -408,12 +426,11 @@ impl Workspace {
 
     fn commit_with(&mut self, stage_all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else { return };
-        let message = tab.commit.message(cx);
-        let amend = tab.commit.amend;
-        if message.is_empty() {
+        if tab.commit.message(cx).is_empty() {
             crate::view::notify_error(window, t("wip.empty_message"), cx);
             return;
         }
+        let amend = tab.commit.amend;
         let allow_empty = tab.commit.allow_empty;
         let status = working(tab.repo.read(cx));
         let nothing = status.staged.is_empty() && (!stage_all || status.unstaged.is_empty());
@@ -422,7 +439,7 @@ impl Workspace {
             return;
         }
         let options = CommitOptions {
-            message,
+            message: tab.commit.full_message(cx),
             amend,
             signoff: tab.commit.signoff,
             no_verify: tab.commit.no_verify,
@@ -435,7 +452,7 @@ impl Workspace {
     }
 
     /// Activa o no «enmendar». Al activarlo con la caja vacía, se copia el
-    /// mensaje del último commit.
+    /// mensaje del último commit (y sus co-autores pasan a su campo).
     pub fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else { return };
         let Some(tab) = self.tabs.get_mut(ix) else {
@@ -448,9 +465,8 @@ impl Workspace {
             let head = repo.snapshot().and_then(|s| s.refs.head.oid());
             let detail = head.and_then(|oid| repo.reader().commit_detail(oid).ok());
             if let Some(detail) = detail {
-                let summary = detail.info.summary.clone();
-                tab.commit
-                    .set_message(&summary, detail.body.trim(), window, cx);
+                let message = format!("{}\n\n{}", detail.info.summary, detail.body);
+                tab.commit.load_message(&message, window, cx);
             }
         }
         cx.notify();
@@ -469,7 +485,7 @@ impl Workspace {
         }
     }
 
-    /// Mensaje que se usará en el próximo commit (para tests).
+    /// Mensaje de la caja de commit, sin los co-autores (para tests).
     pub fn commit_message(&self, cx: &App) -> Option<String> {
         self.active_tab().map(|tab| tab.commit.message(cx))
     }
@@ -548,8 +564,7 @@ impl Workspace {
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.repo == *repo)
                     && tab.commit.is_untouched(cx)
                 {
-                    let (summary, body) = freekraken_git::split_message(message);
-                    tab.commit.set_message(summary, body.trim(), window, cx);
+                    tab.commit.load_message(message, window, cx);
                 }
             }
             Err(err) if outcome.stopped => {
@@ -731,6 +746,7 @@ impl Workspace {
             )
             .child(Input::new(&commit.summary).small())
             .child(Textarea::new(&commit.body))
+            .child(self.render_co_authors(cx))
             .child(
                 Checkbox::new("wip-amend")
                     .label(t("wip.amend"))

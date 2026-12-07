@@ -439,6 +439,15 @@ checkout:
   keep: "Llevarlos"
   stash: "Guardarlos en un stash"
   discard: "Descartarlos"
+co_authors:
+  placeholder: "Añadir co-autor…"
+  search: "Buscar por nombre o correo"
+  none: "No hay más personas en el historial"
+  remove: "Quitar co-autor"
+  new: "Escribir otro co-autor"
+  new_title: "Nuevo co-autor"
+  new_placeholder: "Nombre <correo@ejemplo.com>"
+  invalid: "Escribe el co-autor como «Nombre <correo>»."
 askpass:
   title: "Git pide credenciales"
   yes: "Sí, confiar"

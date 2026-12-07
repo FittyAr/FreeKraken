@@ -267,7 +267,13 @@ impl Workspace {
             }
         });
         subscriptions.push(filter_changed);
+        subscriptions.push(cx.subscribe_in(
+            &commit.co_authors.picker,
+            window,
+            Self::on_co_author_picked,
+        ));
         self.load_commit_template(&repo, window, cx);
+        self.load_co_author_candidates(&repo, window, cx);
         self.tabs.push(RepoTab {
             repo,
             graph,

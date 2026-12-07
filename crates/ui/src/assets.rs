@@ -87,6 +87,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     Undo2,
     UnfoldVertical,
     User,
+    UserPlus,
     X,
 ]);
 
