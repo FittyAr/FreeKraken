@@ -43,6 +43,9 @@ pub trait JjBackend: Send + Sync {
     /// comando jj.
     fn snapshot(&self, revset: Option<&str>, limit: usize) -> Result<JjSnapshot>;
 
+    /// Descripción completa de `revision` (que debe ser una sola revisión).
+    fn description(&self, revision: &str) -> Result<String>;
+
     /// Archivos que cambia `commit` respecto a sus padres.
     fn changed_files(&self, commit: &str) -> Result<Vec<ChangedFile>>;
 

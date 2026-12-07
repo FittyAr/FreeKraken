@@ -2759,6 +2759,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "freekraken-jj-view"
+version = "0.3.0"
+dependencies = [
+ "freekraken-diff-view",
+ "freekraken-git",
+ "freekraken-git-gix",
+ "freekraken-graph",
+ "freekraken-graph-view",
+ "freekraken-i18n",
+ "freekraken-jj-cli",
+ "freekraken-settings",
+ "freekraken-test-support",
+ "freekraken-ui",
+ "gpui-kit",
+ "pretty_assertions",
+ "tracing",
+]
+
+[[package]]
 name = "freekraken-launcher"
 version = "0.3.0"
 dependencies = [

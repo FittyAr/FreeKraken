@@ -169,17 +169,6 @@ impl JjCli {
         let (_, stderr) = self.run(&["git", "init", "--colocate"])?;
         Ok(stderr)
     }
-
-    /// Descripción completa de `revision`.
-    pub fn description(&self, revision: &str) -> Result<String> {
-        let (stdout, _) = self.run(&[
-            "log",
-            "--no-graph",
-            "--template=description",
-            &format!("--revision={revision}"),
-        ])?;
-        Ok(stdout)
-    }
 }
 
 impl JjBackend for JjCli {
@@ -223,6 +212,16 @@ impl JjBackend for JjCli {
             operations,
             bookmarks,
         })
+    }
+
+    fn description(&self, revision: &str) -> Result<String> {
+        let (stdout, _) = self.run(&[
+            "log",
+            "--no-graph",
+            "--template=description",
+            &format!("--revision={revision}"),
+        ])?;
+        Ok(stdout)
     }
 
     fn changed_files(&self, commit: &str) -> Result<Vec<ChangedFile>> {
