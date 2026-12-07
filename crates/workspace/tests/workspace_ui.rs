@@ -847,7 +847,7 @@ fn merge_conflicts_are_resolved_in_the_conflict_tool(cx: &mut TestAppContext) {
     tool.update(h.cx, |tool, cx| {
         assert!(tool.is_open());
         assert_eq!(tool.counts(cx), (0, 1));
-        tool.resolve_all(gpui::component::diff::DiffConflictResolution::Both, cx);
+        tool.resolve_all(freekraken_git::ConflictPick::Both, cx);
         assert_eq!(tool.resolved_text(cx).as_deref(), Some("nuestro\nsuyo\n"));
     });
     let content = tool
@@ -1196,4 +1196,166 @@ fn interactive_rebase_stops_to_edit_and_continues_from_the_banner(cx: &mut TestA
     });
     assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "Dos\nUno\nBase");
     assert_eq!(repo.git(&["show", "HEAD~1:b.txt"]), "b editado");
+}
+
+/// Abre `repo` en un workspace nuevo y fusiona `tema` (con conflictos).
+fn open_and_merge<'a>(cx: &'a mut TestAppContext, repo: &TestRepo) -> Harness<'a> {
+    let h = open_with_env(cx, git_env(repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.merge_into_current(
+            "tema".into(),
+            freekraken_repo_state::MergeMode::Default,
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    h
+}
+
+#[gpui::test]
+fn conflicts_are_resolved_line_by_line_and_edited_by_hand(cx: &mut TestAppContext) {
+    use freekraken_git::ConflictPick;
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\nbase\ndos\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "uno\nA1\nA2\ndos\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "uno\nB1\nB2\ndos\n", "Tema");
+    repo.checkout("main");
+    let h = open_and_merge(cx, &repo);
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("a.txt".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+
+    tool.update(h.cx, |tool, cx| {
+        assert_eq!(tool.kind(), Some(freekraken_git::ConflictKind::Text));
+        assert_eq!(tool.counts(cx), (0, 1));
+        // Sin decidir no se puede guardar: quedan marcas.
+        assert_eq!(tool.resolved_text(cx), None);
+        // Una línea de cada lado.
+        tool.toggle_line(0, false, 1, cx);
+        tool.toggle_line(0, true, 0, cx);
+        assert_eq!(tool.counts(cx), (1, 1));
+        assert_eq!(
+            tool.resolved_text(cx).as_deref(),
+            Some("uno\nA2\nB1\ndos\n")
+        );
+        // El bloque entero cambia la selección.
+        tool.resolve_block(0, ConflictPick::Theirs, cx);
+        assert_eq!(
+            tool.resolved_text(cx).as_deref(),
+            Some("uno\nB1\nB2\ndos\n")
+        );
+    });
+    h.cx.run_until_parked();
+
+    // Retocar el resultado a mano: se guarda lo escrito.
+    tool.update_in(h.cx, |tool, window, cx| {
+        tool.set_output("uno\nmezcla a mano\ndos\n".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let content = tool.read_with(h.cx, |tool, cx| {
+        assert!(tool.is_edited(cx));
+        tool.resolved_text(cx).unwrap()
+    });
+    assert_eq!(content, "uno\nmezcla a mano\ndos\n");
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::Save {
+                path: "a.txt".into(),
+                content,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    assert!(!tool.read_with(h.cx, |tool, _| tool.is_open()));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["show", "HEAD:a.txt"]), "uno\nmezcla a mano\ndos");
+}
+
+#[gpui::test]
+fn binary_conflicts_show_both_versions_and_keep_one(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.binary_conflict("logo.png");
+    let h = open_and_merge(cx, &repo);
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("logo.png".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+    tool.read_with(h.cx, |tool, cx| {
+        assert_eq!(tool.kind(), Some(freekraken_git::ConflictKind::Binary));
+        // No hay texto que guardar: se elige una versión entera.
+        assert_eq!(tool.resolved_text(cx), None);
+    });
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::TakeSide {
+                path: "logo.png".into(),
+                side: freekraken_diff_view::ConflictChoice::Ours,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    assert!(!tool.read_with(h.cx, |tool, _| tool.is_open()));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        std::fs::read(repo.path().join("logo.png")).unwrap(),
+        b"\x89PNG\0nuestro"
+    );
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+}
+
+#[gpui::test]
+fn submodule_conflicts_show_the_commits_and_keep_one(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("README.md", "hola\n", "Inicio");
+    let [_, _, theirs] = repo.submodule_conflict("sub");
+    let h = open_and_merge(cx, &repo);
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("sub".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+    assert_eq!(
+        tool.read_with(h.cx, |tool, _| tool.kind()),
+        Some(freekraken_git::ConflictKind::Submodule)
+    );
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::TakeSide {
+                path: "sub".into(),
+                side: freekraken_diff_view::ConflictChoice::Theirs,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["rev-parse", "HEAD:sub"]), theirs);
 }

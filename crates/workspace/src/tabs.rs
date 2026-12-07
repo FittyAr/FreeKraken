@@ -215,7 +215,7 @@ impl Workspace {
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
         let blame = cx.new(|cx| BlameView::new(reader, cx));
-        let conflict = cx.new(ConflictView::new);
+        let conflict = cx.new(|cx| ConflictView::new(window, cx));
         let editor = cx.new(freekraken_editor_view::FileEditor::new);
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| {

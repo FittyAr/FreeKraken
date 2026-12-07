@@ -148,23 +148,23 @@ impl ConflictDoc {
                     if !common.is_empty() {
                         segments.push(Segment::Common(std::mem::take(&mut common)));
                     }
-                    hunk.markers[0] = line.to_owned();
+                    line.clone_into(&mut hunk.markers[0]);
                     state = State::Ours;
                 }
                 State::Common => common.push(line.to_owned()),
                 State::Ours if is_marker(line, "|||||||") => {
-                    hunk.markers[1] = line.to_owned();
+                    line.clone_into(&mut hunk.markers[1]);
                     hunk.base = Some(Vec::new());
                     state = State::Base;
                 }
                 State::Ours | State::Base if is_marker(line, "=======") => {
-                    hunk.markers[2] = line.to_owned();
+                    line.clone_into(&mut hunk.markers[2]);
                     state = State::Theirs;
                 }
                 State::Ours => hunk.ours.push(line.to_owned()),
                 State::Base => hunk.base.get_or_insert_with(Vec::new).push(line.to_owned()),
                 State::Theirs if is_marker(line, ">>>>>>>") => {
-                    hunk.markers[3] = line.to_owned();
+                    line.clone_into(&mut hunk.markers[3]);
                     segments.push(Segment::Conflict(std::mem::replace(
                         &mut hunk,
                         ConflictHunk {
@@ -211,33 +211,30 @@ impl ConflictDoc {
         let mut ix = 0;
         for segment in &self.segments {
             match segment {
-                Segment::Common(lines) => lines.iter().for_each(|l| out.push_str(l)),
+                Segment::Common(lines) => out.extend(lines.iter().map(String::as_str)),
                 Segment::Conflict(hunk) => {
-                    match choices.get(ix).filter(|c| c.decided) {
-                        Some(choice) => {
-                            let picked = |lines: &[String], picks: &[bool]| {
-                                lines
-                                    .iter()
-                                    .zip(picks)
-                                    .filter(|(_, keep)| **keep)
-                                    .map(|(line, _)| line.clone())
-                                    .collect::<Vec<_>>()
-                            };
-                            let mut lines = picked(&hunk.ours, &choice.ours);
-                            lines.extend(picked(&hunk.theirs, &choice.theirs));
-                            push_lines(&mut out, &lines);
+                    if let Some(choice) = choices.get(ix).filter(|c| c.decided) {
+                        let picked = |lines: &[String], picks: &[bool]| {
+                            lines
+                                .iter()
+                                .zip(picks)
+                                .filter(|(_, keep)| **keep)
+                                .map(|(line, _)| line.clone())
+                                .collect::<Vec<_>>()
+                        };
+                        let mut lines = picked(&hunk.ours, &choice.ours);
+                        lines.extend(picked(&hunk.theirs, &choice.theirs));
+                        push_lines(&mut out, &lines);
+                    } else {
+                        out.push_str(&hunk.markers[0]);
+                        out.extend(hunk.ours.iter().map(String::as_str));
+                        if let Some(base) = &hunk.base {
+                            out.push_str(&hunk.markers[1]);
+                            out.extend(base.iter().map(String::as_str));
                         }
-                        None => {
-                            out.push_str(&hunk.markers[0]);
-                            hunk.ours.iter().for_each(|l| out.push_str(l));
-                            if let Some(base) = &hunk.base {
-                                out.push_str(&hunk.markers[1]);
-                                base.iter().for_each(|l| out.push_str(l));
-                            }
-                            out.push_str(&hunk.markers[2]);
-                            hunk.theirs.iter().for_each(|l| out.push_str(l));
-                            out.push_str(&hunk.markers[3]);
-                        }
+                        out.push_str(&hunk.markers[2]);
+                        out.extend(hunk.theirs.iter().map(String::as_str));
+                        out.push_str(&hunk.markers[3]);
                     }
                     ix += 1;
                 }

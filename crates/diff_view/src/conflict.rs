@@ -1,20 +1,32 @@
-//! Herramienta de conflictos: muestra el archivo con las partes «nuestra»,
-//! «base» y «suya» de cada conflicto y deja elegir una resolución por
-//! bloque, o tomar un lado entero, antes de guardar y marcarlo resuelto.
+//! Herramienta de conflictos (CONF-02): arriba, cada bloque en conflicto
+//! con la parte actual a la izquierda y la entrante a la derecha, para
+//! elegir por bloque o línea a línea; abajo, el resultado en un editor que
+//! se puede retocar a mano antes de guardar y marcarlo resuelto.
+//!
+//! Los conflictos que no son de texto (binario, submódulo, un lado que borró
+//! el archivo) muestran sus versiones y se resuelven eligiendo una entera.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use freekraken_git::{
+    ConflictDoc, ConflictHunk, ConflictInfo, ConflictKind, ConflictPick, ConflictStage, HunkChoice,
+    has_conflict_markers,
+};
 use freekraken_i18n::{t, t_with};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffState};
-use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::checkbox::Checkbox;
+use gpui::component::input::{Editor, EditorState, InputEvent};
+use gpui::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::{CloseDiff, NextFile, PreviousFile, message, neighbor};
@@ -37,7 +49,7 @@ pub enum ConflictEvent {
         path: PathBuf,
         side: ConflictChoice,
     },
-    /// Guardar el resultado elegido bloque a bloque.
+    /// Guardar el resultado del editor.
     Save {
         path: PathBuf,
         content: String,
@@ -46,13 +58,37 @@ pub enum ConflictEvent {
     MarkResolved(PathBuf),
     /// Abrir la herramienta de merge externa.
     External(PathBuf),
+    /// Abrir una versión de un archivo binario con el programa del sistema.
+    OpenVersion {
+        path: PathBuf,
+        side: ConflictChoice,
+    },
+}
+
+/// Lo que se muestra del archivo abierto.
+enum Content {
+    /// Texto: los bloques (si quedan marcas) y lo elegido en cada uno.
+    Text {
+        doc: Option<ConflictDoc>,
+        choices: Vec<HunkChoice>,
+    },
+    /// Binario, submódulo o borrado: las versiones de cada lado.
+    Versions(ConflictInfo),
 }
 
 /// Herramienta de resolución de conflictos de un archivo.
 pub struct ConflictView {
     path: Option<PathBuf>,
     files: Arc<[PathBuf]>,
-    state: Entity<DiffState>,
+    content: Content,
+    /// El resultado, editable.
+    output: Entity<EditorState>,
+    /// Texto generado desde la selección que falta pasar al editor (hace
+    /// falta la ventana para escribirlo).
+    pending: Option<String>,
+    /// Lo último que se generó desde la selección: si el editor tiene otra
+    /// cosa, se retocó a mano.
+    generated: String,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
     _subscription: Subscription,
@@ -61,23 +97,29 @@ pub struct ConflictView {
 impl EventEmitter<ConflictEvent> for ConflictView {}
 
 impl Focusable for ConflictView {
-    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
 impl ConflictView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let state = cx.new(|cx| DiffState::new(Vec::new(), cx));
-        let subscription = cx.subscribe(&state, |_, _, event: &DiffEvent, cx| {
-            if matches!(event, DiffEvent::ConflictResolved(..)) {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let output = cx.new(|cx| EditorState::new(window, cx));
+        let subscription = cx.subscribe(&output, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
         Self {
             path: None,
             files: Arc::from([]),
-            state,
+            content: Content::Text {
+                doc: None,
+                choices: Vec::new(),
+            },
+            output,
+            pending: None,
+            generated: String::new(),
             error: None,
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
@@ -92,6 +134,15 @@ impl ConflictView {
         self.path.as_ref()
     }
 
+    /// Tipo del conflicto abierto.
+    pub fn kind(&self) -> Option<ConflictKind> {
+        self.path.as_ref()?;
+        Some(match &self.content {
+            Content::Text { .. } => ConflictKind::Text,
+            Content::Versions(info) => info.kind,
+        })
+    }
+
     /// Muestra `text` (el archivo con marcas de conflicto) de `path`.
     /// `files` son todos los archivos en conflicto, para navegar.
     pub fn open(
@@ -102,17 +153,32 @@ impl ConflictView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = path.display().to_string();
-        let parsed = DiffFile::parse_conflicts(name.clone(), text)
-            .or_else(|_| Ok::<_, ()>(DiffFile::unchanged(name, text)));
+        let doc = ConflictDoc::parse(text);
+        let choices = doc.as_ref().map_or_default(ConflictDoc::undecided);
+        self.content = Content::Text { doc, choices };
         self.error = None;
-        if let Ok(file) = parsed {
-            self.state
-                .update(cx, |state, cx| state.set_files([file], cx));
-        }
         self.path = Some(path);
         self.files = files;
-        window.focus(&self.state.read(cx).focus_handle(cx), cx);
+        self.set_generated(text.to_owned(), cx);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Muestra las versiones de un conflicto que no es de texto.
+    pub fn open_versions(
+        &mut self,
+        path: PathBuf,
+        info: ConflictInfo,
+        files: Arc<[PathBuf]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.content = Content::Versions(info);
+        self.error = None;
+        self.path = Some(path);
+        self.files = files;
+        self.set_generated(String::new(), cx);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -125,49 +191,105 @@ impl ConflictView {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.path.take().is_some() {
-            self.state
-                .update(cx, |state, cx| state.set_files(Vec::new(), cx));
+            self.content = Content::Text {
+                doc: None,
+                choices: Vec::new(),
+            };
+            self.set_generated(String::new(), cx);
             cx.emit(ConflictEvent::Closed);
             cx.notify();
         }
     }
 
     /// Conflictos del archivo y cuántos tienen ya resolución.
-    pub fn counts(&self, cx: &gpui::App) -> (usize, usize) {
-        let Some(path) = &self.path else {
+    pub fn counts(&self, _: &App) -> (usize, usize) {
+        if self.path.is_none() {
             return (0, 0);
-        };
-        let key = path.display().to_string();
-        let state = self.state.read(cx);
-        let total = state
-            .files()
-            .first()
-            .map_or(0, |file| file.conflicts().len());
-        let resolved = (0..total)
-            .filter(|ix| state.conflict_resolution(&key, *ix).is_some())
-            .count();
-        (resolved, total)
+        }
+        match &self.content {
+            Content::Text { choices, .. } => {
+                (choices.iter().filter(|c| c.decided).count(), choices.len())
+            }
+            Content::Versions(_) => (0, 1),
+        }
     }
 
-    /// Resuelve todos los bloques del mismo modo (sin guardar).
-    pub fn resolve_all(&mut self, resolution: DiffConflictResolution, cx: &mut Context<Self>) {
-        let Some(path) = &self.path else { return };
-        let key = path.display().to_string();
-        let (_, total) = self.counts(cx);
-        self.state.update(cx, |state, cx| {
-            for ix in 0..total {
-                state.resolve_conflict(&key, ix, Some(resolution), cx);
-            }
-        });
+    /// El resultado tal como está en el editor (o por escribir en él).
+    pub fn output_text(&self, cx: &App) -> String {
+        self.pending
+            .clone()
+            .unwrap_or_else(|| self.output.read(cx).value().to_string())
+    }
+
+    /// El resultado se retocó a mano después de la última elección.
+    pub fn is_edited(&self, cx: &App) -> bool {
+        self.pending.is_none() && self.output.read(cx).value().as_ref() != self.generated
+    }
+
+    /// El resultado para guardar, si ya no tiene marcas de conflicto.
+    pub fn resolved_text(&self, cx: &App) -> Option<String> {
+        if self.path.is_none() || !matches!(self.content, Content::Text { .. }) {
+            return None;
+        }
+        let text = self.output_text(cx);
+        (!has_conflict_markers(&text)).then_some(text)
+    }
+
+    /// Pone `text` como resultado, como si se hubiera escrito a mano (por
+    /// ejemplo, una sugerencia).
+    pub fn set_output(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.output
+            .update(cx, |state, cx| state.set_value(text, window, cx));
         cx.notify();
     }
 
-    /// El archivo con las resoluciones elegidas, si están todas.
-    pub fn resolved_text(&self, cx: &gpui::App) -> Option<String> {
-        let path = self.path.as_ref()?;
-        self.state
-            .read(cx)
-            .resolved_text(&path.display().to_string())
+    /// Resuelve todos los bloques del mismo modo (sin guardar).
+    pub fn resolve_all(&mut self, pick: ConflictPick, cx: &mut Context<Self>) {
+        self.update_choices(cx, |choices| {
+            for choice in choices.iter_mut() {
+                choice.pick(pick);
+            }
+        });
+    }
+
+    /// Resuelve el bloque `ix` entero.
+    pub fn resolve_block(&mut self, ix: usize, pick: ConflictPick, cx: &mut Context<Self>) {
+        self.update_choices(cx, |choices| {
+            if let Some(choice) = choices.get_mut(ix) {
+                choice.pick(pick);
+            }
+        });
+    }
+
+    /// Conserva o quita una línea del bloque `ix` (`theirs` para la
+    /// entrante).
+    pub fn toggle_line(&mut self, ix: usize, theirs: bool, line: usize, cx: &mut Context<Self>) {
+        self.update_choices(cx, |choices| {
+            if let Some(choice) = choices.get_mut(ix) {
+                choice.toggle(theirs, line);
+            }
+        });
+    }
+
+    fn update_choices(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut [HunkChoice])) {
+        let Content::Text {
+            doc: Some(doc),
+            choices,
+        } = &mut self.content
+        else {
+            return;
+        };
+        change(choices);
+        let text = doc.render(choices);
+        self.set_generated(text, cx);
+        cx.notify();
+    }
+
+    fn set_generated(&mut self, text: String, cx: &mut Context<Self>) {
+        self.generated.clone_from(&text);
+        self.pending = Some(text);
+        cx.notify();
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -183,17 +305,34 @@ impl ConflictView {
         }
     }
 
+    fn take_side(&self, side: ConflictChoice, cx: &mut Context<Self>) {
+        self.emit_with_path(cx, |path| ConflictEvent::TakeSide { path, side });
+    }
+
     #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (resolved, total) = self.counts(cx);
-        let ready = self.resolved_text(cx).is_some() && total > 0;
+        let is_text = matches!(self.content, Content::Text { .. });
+        let ready = self.resolved_text(cx).is_some();
+        let markers = is_text && !ready;
         let position = self
             .path
             .as_ref()
             .and_then(|p| self.files.iter().position(|f| f == p));
         let at_first = position.is_none_or(|ix| ix == 0);
         let at_last = position.is_none_or(|ix| ix + 1 >= self.files.len());
+        let progress = match &self.content {
+            Content::Versions(info) => t(kind_key(info.kind)),
+            Content::Text { .. } if total == 0 => t("conflict.none_left"),
+            Content::Text { .. } => t_with(
+                "conflict.progress",
+                &[
+                    ("resolved", &resolved.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            ),
+        };
         h_flex()
             .h(px(36.))
             .px_2()
@@ -231,45 +370,31 @@ impl ConflictView {
                     .rounded(theme.radius)
                     .bg(theme.muted)
                     .text_xs()
-                    .child(if total == 0 {
-                        t("conflict.none_left")
-                    } else {
-                        t_with(
-                            "conflict.progress",
-                            &[
-                                ("resolved", &resolved.to_string()),
-                                ("total", &total.to_string()),
-                            ],
-                        )
-                    }),
+                    .child(progress),
             )
             .child(div().flex_1())
-            .child(
-                Button::new("conflict-ours")
-                    .small()
-                    .ghost()
-                    .label(t("conflict.take_ours"))
-                    .tooltip(t("conflict.take_ours_tip"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.emit_with_path(cx, |path| ConflictEvent::TakeSide {
-                            path,
-                            side: ConflictChoice::Ours,
-                        });
-                    })),
-            )
-            .child(
-                Button::new("conflict-theirs")
-                    .small()
-                    .ghost()
-                    .label(t("conflict.take_theirs"))
-                    .tooltip(t("conflict.take_theirs_tip"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.emit_with_path(cx, |path| ConflictEvent::TakeSide {
-                            path,
-                            side: ConflictChoice::Theirs,
-                        });
-                    })),
-            )
+            .when(is_text, |this| {
+                this.child(
+                    Button::new("conflict-ours")
+                        .small()
+                        .ghost()
+                        .label(t("conflict.take_ours"))
+                        .tooltip(t("conflict.take_ours_tip"))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.take_side(ConflictChoice::Ours, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("conflict-theirs")
+                        .small()
+                        .ghost()
+                        .label(t("conflict.take_theirs"))
+                        .tooltip(t("conflict.take_theirs_tip"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.take_side(ConflictChoice::Theirs, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("conflict-external")
                     .small()
@@ -286,24 +411,30 @@ impl ConflictView {
                     .ghost()
                     .label(t("conflict.mark_resolved"))
                     .tooltip(t("conflict.mark_resolved_tip"))
-                    .disabled(total > 0)
+                    .disabled(is_text && total > 0)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.emit_with_path(cx, ConflictEvent::MarkResolved);
                     })),
             )
-            .child(
-                Button::new("conflict-save")
-                    .small()
-                    .primary()
-                    .flex_shrink_0()
-                    .label(t("conflict.save"))
-                    .disabled(!ready)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(content) = this.resolved_text(cx) {
-                            this.emit_with_path(cx, |path| ConflictEvent::Save { path, content });
-                        }
-                    })),
-            )
+            .when(is_text, |this| {
+                this.child(
+                    Button::new("conflict-save")
+                        .small()
+                        .primary()
+                        .flex_shrink_0()
+                        .label(t("conflict.save"))
+                        .when(markers, |b| b.tooltip(t("conflict.save_blocked")))
+                        .disabled(!ready)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(content) = this.resolved_text(cx) {
+                                this.emit_with_path(cx, |path| ConflictEvent::Save {
+                                    path,
+                                    content,
+                                });
+                            }
+                        })),
+                )
+            })
             .child(
                 Button::new("conflict-prev")
                     .ghost()
@@ -323,16 +454,372 @@ impl ConflictView {
                     .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
             )
     }
+
+    /// Un bloque: botones de bloque y las líneas de cada lado.
+    #[allow(clippy::too_many_lines, reason = "render declarativo del bloque")]
+    fn render_hunk(
+        ix: usize,
+        total: usize,
+        hunk: &ConflictHunk,
+        choice: &HunkChoice,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let current = choice.as_pick();
+        let block = |key: &'static str, pick: ConflictPick, cx: &mut Context<Self>| {
+            Button::new(ElementId::NamedInteger(key.into(), ix as u64))
+                .xsmall()
+                .ghost()
+                .label(t(key))
+                .selected(current == Some(pick))
+                .on_click(cx.listener(move |this, _, _, cx| this.resolve_block(ix, pick, cx)))
+        };
+        let side = |theirs: bool,
+                    lines: &[String],
+                    picks: &[bool],
+                    cx: &mut Context<Self>|
+         -> AnyElement {
+            let (title, color) = if theirs {
+                (t("conflict.theirs"), theme.info)
+            } else {
+                (t("conflict.ours"), theme.success)
+            };
+            let id: SharedString =
+                format!("conflict-{}-{ix}", if theirs { "b" } else { "a" }).into();
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .border_l_2()
+                .border_color(color)
+                .child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(title),
+                )
+                .when(lines.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child(t("conflict.side_empty")),
+                    )
+                })
+                .children(lines.iter().enumerate().map(|(line, text)| {
+                    let checked = picks.get(line).copied().unwrap_or(false);
+                    h_flex()
+                        .id(ElementId::NamedInteger(id.clone(), line as u64))
+                        .px_2()
+                        .gap_2()
+                        .cursor_pointer()
+                        .when(checked, |row| row.bg(color.opacity(0.14)))
+                        .hover(|row| row.bg(theme.list_hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_line(ix, theirs, line, cx);
+                        }))
+                        .child(
+                            Checkbox::new(ElementId::NamedInteger(
+                                format!("{id}-check").into(),
+                                line as u64,
+                            ))
+                            .checked(checked)
+                            .on_click(cx.listener(
+                                move |this, _: &bool, _, cx| {
+                                    this.toggle_line(ix, theirs, line, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_xs()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(text.trim_end_matches(['\n', '\r']).to_owned()),
+                        )
+                        .into_any_element()
+                }))
+                .into_any_element()
+        };
+        let ours = side(false, &hunk.ours, &choice.ours, cx);
+        let theirs = side(true, &hunk.theirs, &choice.theirs, cx);
+        v_flex()
+            .id(("conflict-hunk", ix))
+            .m_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if choice.decided {
+                theme.border
+            } else {
+                theme.danger
+            })
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted)
+                    .text_xs()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(t_with(
+                                "conflict.block",
+                                &[("n", &(ix + 1).to_string()), ("total", &total.to_string())],
+                            )),
+                    )
+                    .child(block("conflict.pick_ours", ConflictPick::Ours, cx))
+                    .child(block("conflict.pick_theirs", ConflictPick::Theirs, cx))
+                    .child(block("conflict.pick_both", ConflictPick::Both, cx))
+                    .child(block("conflict.pick_neither", ConflictPick::Neither, cx)),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .py_1()
+                    .gap_1()
+                    .child(ours)
+                    .child(theirs),
+            )
+            .when_some(
+                hunk.base.as_ref().filter(|b| !b.is_empty()),
+                |this, base| {
+                    this.child(
+                        v_flex()
+                            .px_2()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t("conflict.base"))
+                            .children(base.iter().map(|line| {
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(line.trim_end_matches(['\n', '\r']).to_owned())
+                            })),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+
+    fn render_text(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let edited = self.is_edited(cx);
+        let blocks: Vec<AnyElement> = match &self.content {
+            Content::Text {
+                doc: Some(doc),
+                choices,
+            } => {
+                let total = choices.len();
+                doc.conflicts()
+                    .zip(choices)
+                    .enumerate()
+                    .map(|(ix, (hunk, choice))| Self::render_hunk(ix, total, hunk, choice, cx))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let has_blocks = !blocks.is_empty();
+        let output = v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .border_y_1()
+                    .border_color(theme.border)
+                    .bg(theme.title_bar)
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(t("conflict.output")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(theme.muted_foreground)
+                            .child(t("conflict.output_hint")),
+                    )
+                    .when(edited, |this| {
+                        this.child(div().text_color(theme.warning).child(t("conflict.edited")))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(&self.output).h_full().bordered(false)),
+            );
+        v_flex()
+            .size_full()
+            .when(has_blocks, |this| {
+                this.child(
+                    v_flex()
+                        .id("conflict-blocks")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(blocks),
+                )
+            })
+            .child(output)
+            .into_any_element()
+    }
+
+    fn render_versions(info: &ConflictInfo, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let card = |side: ConflictChoice, stage: Option<&ConflictStage>, cx: &mut Context<Self>| {
+            let (title, color, id) = match side {
+                ConflictChoice::Ours => (t("conflict.ours"), theme.success, "ours"),
+                ConflictChoice::Theirs => (t("conflict.theirs"), theme.info, "theirs"),
+            };
+            let detail = match (info.kind, stage) {
+                (_, None) => t("conflict.deleted_side"),
+                (ConflictKind::Submodule, Some(stage)) => {
+                    let summary = stage
+                        .summary
+                        .clone()
+                        .unwrap_or_else(|| t("conflict.submodule_missing"));
+                    format!("{} · {summary}", stage.oid.short(10))
+                }
+                (_, Some(stage)) => stage.size.map_or_else(
+                    || stage.oid.short(10),
+                    |size| t_with("conflict.size", &[("size", &format_size(size))]),
+                ),
+            };
+            let keep_key = match (info.kind, stage) {
+                (_, None) => "conflict.keep_deleted",
+                (ConflictKind::Submodule, _) => "conflict.keep_commit",
+                _ => "conflict.keep_version",
+            };
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(color)
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_sm()
+                        .when(info.kind == ConflictKind::Submodule, |d| {
+                            d.font_family(theme.mono_font_family.clone())
+                        })
+                        .child(detail),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when(
+                            info.kind == ConflictKind::Binary && stage.is_some(),
+                            |this| {
+                                this.child(
+                                    Button::new(("conflict-open", side as usize))
+                                        .small()
+                                        .label(t("conflict.open_version"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.emit_with_path(cx, |path| {
+                                                ConflictEvent::OpenVersion { path, side }
+                                            });
+                                        })),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("conflict-keep-{id}")))
+                                .small()
+                                .primary()
+                                .label(t(keep_key))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.take_side(side, cx);
+                                })),
+                        ),
+                )
+                .into_any_element()
+        };
+        let ours = card(ConflictChoice::Ours, info.ours.as_ref(), cx);
+        let theirs = card(ConflictChoice::Theirs, info.theirs.as_ref(), cx);
+        let base = info.base.as_ref().map(|base| match info.kind {
+            ConflictKind::Submodule => {
+                t_with("conflict.base_commit", &[("sha", &base.oid.short(10))])
+            }
+            _ => t_with(
+                "conflict.base_size",
+                &[("size", &base.size.map_or_default(format_size))],
+            ),
+        });
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_3()
+            .child(div().text_sm().child(t(match info.kind {
+                ConflictKind::Submodule => "conflict.submodule_body",
+                ConflictKind::Deleted => "conflict.deleted_body",
+                _ => "conflict.binary_body",
+            })))
+            .child(h_flex().items_start().gap_3().child(ours).child(theirs))
+            .children(base.map(|base| {
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(base)
+            }))
+            .into_any_element()
+    }
+}
+
+/// Clave del nombre de cada tipo de conflicto.
+fn kind_key(kind: ConflictKind) -> &'static str {
+    match kind {
+        ConflictKind::Text => "conflict.kind_text",
+        ConflictKind::Binary => "conflict.kind_binary",
+        ConflictKind::Submodule => "conflict.kind_submodule",
+        ConflictKind::Deleted => "conflict.kind_deleted",
+    }
+}
+
+/// Tamaño legible en bytes, KB o MB.
+#[allow(clippy::cast_precision_loss, reason = "solo para mostrar")]
+fn format_size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
 }
 
 impl Render for ConflictView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.error {
-            Some(err) => message(err.clone(), cx),
-            None => Diff::new(&self.state)
-                .header_visible(false)
-                .size_full()
-                .into_any_element(),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.pending.take() {
+            self.output
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        let body = match (&self.error, &self.content) {
+            (Some(err), _) => message(err.clone(), cx),
+            (None, Content::Versions(info)) => Self::render_versions(&info.clone(), cx),
+            (None, Content::Text { .. }) => self.render_text(cx),
+        };
+        let hint = match &self.content {
+            Content::Text { doc: Some(_), .. } => Some(t("conflict.hint")),
+            Content::Text { doc: None, .. } => Some(t("conflict.hint_no_markers")),
+            Content::Versions(_) => None,
         };
         v_flex()
             .id("conflict-view")
@@ -344,7 +831,7 @@ impl Render for ConflictView {
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step(1, cx)))
             .child(self.render_toolbar(cx))
-            .child(
+            .children(hint.map(|hint| {
                 div()
                     .px_3()
                     .py_1()
@@ -352,8 +839,20 @@ impl Render for ConflictView {
                     .text_color(cx.theme().muted_foreground)
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(t("conflict.hint")),
-            )
+                    .child(hint)
+            }))
             .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_readable() {
+        assert_eq!(format_size(12), "12 B");
+        assert_eq!(format_size(2048), "2.0 KB");
+        assert_eq!(format_size(3 * 1_048_576), "3.0 MB");
     }
 }
