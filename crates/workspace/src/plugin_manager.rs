@@ -258,6 +258,10 @@ impl PluginManagerView {
         if new_permissions.is_empty() && !entry.requires_trust {
             self.install(entry, window, cx);
         } else {
+            // La confirmación se muestra en el detalle de «Disponibles»,
+            // también al actualizar desde «Instalados».
+            self.page = Page::Available;
+            self.selected = Some(entry.name.clone());
             self.confirm = Some(Confirm::Install(Box::new(entry)));
             cx.notify();
         }
