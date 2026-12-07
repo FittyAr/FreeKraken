@@ -10,6 +10,7 @@ mod history;
 mod oid;
 mod progress_state;
 mod refs;
+mod trailers;
 mod worktree;
 
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
@@ -21,6 +22,7 @@ pub use refs::{
     Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
     Worktree, sanitize_branch_name,
 };
+pub use trailers::{Person, take_co_authors, with_co_authors};
 pub use worktree::{
     LineSide, WipFile, WipSide, WorkingStatus, change_blocks, changes_between, partial_patch,
     partial_patch_picks,
@@ -177,6 +179,14 @@ pub trait RepoReader: Send + Sync {
 
     /// Blame de `path` tal como está en `commit`.
     fn blame(&self, commit: Oid, path: &Path) -> Result<Blame>;
+
+    /// Personas que aparecen en los últimos `limit` commits (autores y
+    /// co-autores) y en el `.mailmap`, con el nombre y el correo canónicos,
+    /// sin la identidad del usuario. Las más frecuentes primero.
+    fn authors(&self, limit: usize, cancel: &AtomicBool) -> Result<Vec<Person>> {
+        let _ = (limit, cancel);
+        Ok(Vec::new())
+    }
 }
 
 /// Extrae los `Co-authored-by: Nombre <email>` de un mensaje.

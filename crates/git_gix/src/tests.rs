@@ -498,3 +498,46 @@ fn blame_of_missing_file_is_not_found() {
         .unwrap_err();
     assert!(matches!(err, GitError::ObjectNotFound(_)));
 }
+
+#[test]
+fn authors_come_from_history_and_mailmap() {
+    use freekraken_git::Person;
+
+    let repo = TestRepo::new();
+    repo.git(&["config", "user.name", "Ana Prueba"]);
+    repo.git(&["config", "user.email", "ana@example.com"]);
+    repo.commit("a.txt", "1\n", "Base");
+    let by = |author: &str, message: &str| {
+        repo.git(&[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--author",
+            author,
+            "-m",
+            message,
+        ]);
+    };
+    by("Luis <luis@viejo.test>", "Uno");
+    by("Luis Pérez <luis@example.com>", "Dos");
+    by(
+        "Eva <eva@example.com>",
+        "Tres\n\nCo-authored-by: Bruno <bruno@example.com>",
+    );
+    // El .mailmap une los dos correos de Luis y añade a alguien sin commits.
+    repo.write(
+        ".mailmap",
+        "Luis Pérez <luis@example.com> <luis@viejo.test>\nZoe Ramos <zoe@example.com> <zoe@otro.test>\n",
+    );
+
+    let people = open(&repo).authors(100, &AtomicBool::new(false)).unwrap();
+    assert_eq!(
+        people,
+        vec![
+            Person::new("Luis Pérez", "luis@example.com"),
+            Person::new("Bruno", "bruno@example.com"),
+            Person::new("Eva", "eva@example.com"),
+            Person::new("Zoe Ramos", "zoe@example.com"),
+        ]
+    );
+}
