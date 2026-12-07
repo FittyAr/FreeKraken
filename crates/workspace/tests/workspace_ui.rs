@@ -899,7 +899,7 @@ fn merge_conflicts_are_resolved_in_the_conflict_tool(cx: &mut TestAppContext) {
     tool.update(h.cx, |tool, cx| {
         assert!(tool.is_open());
         assert_eq!(tool.counts(cx), (0, 1));
-        tool.resolve_all(gpui::component::diff::DiffConflictResolution::Both, cx);
+        tool.resolve_all(freekraken_git::ConflictPick::Both, cx);
         assert_eq!(tool.resolved_text(cx).as_deref(), Some("nuestro\nsuyo\n"));
     });
     let content = tool
@@ -1191,4 +1191,384 @@ fn toolbar_buttons_work_when_nothing_has_focus(cx: &mut TestAppContext) {
         .advance_clock(std::time::Duration::from_secs(1));
     h.cx.run_until_parked();
     assert!(h.cx.update(|window, cx| window.focused(cx).is_some()));
+}
+
+#[gpui::test]
+fn interactive_rebase_stops_to_edit_and_continues_from_the_banner(cx: &mut TestAppContext) {
+    use freekraken_repo_state::{Operation, RebaseAction, RebaseStep};
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let one = repo.commit("b.txt", "b\n", "Uno");
+    let two = repo.commit("c.txt", "c\n", "Dos");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    let steps = vec![
+        RebaseStep {
+            action: RebaseAction::Edit,
+            commit: one.parse().unwrap(),
+            message: None,
+        },
+        RebaseStep {
+            action: RebaseAction::Pick,
+            commit: two.parse().unwrap(),
+            message: None,
+        },
+    ];
+    ws.update(h.cx, |w, cx| {
+        w.run_operation(
+            Operation::RebaseInteractive {
+                base: "HEAD~2".into(),
+                steps,
+            },
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.read_with(h.cx, |r, _| {
+        let state = r.snapshot().unwrap().in_progress.clone().unwrap();
+        assert!(state.editing);
+        assert_eq!(state.subject.as_deref(), Some("Uno"));
+        assert!(r.last_outcome().unwrap().result.is_ok());
+    });
+
+    // Se cambia el árbol y «Continuar» lo junta con «Uno».
+    repo.write("b.txt", "b editado\n");
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    active.read_with(h.cx, |r, _| {
+        assert_eq!(r.snapshot().unwrap().in_progress, None);
+    });
+    assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "Dos\nUno\nBase");
+    assert_eq!(repo.git(&["show", "HEAD~1:b.txt"]), "b editado");
+}
+
+/// Abre `repo` en un workspace nuevo y fusiona `tema` (con conflictos).
+fn open_and_merge<'a>(cx: &'a mut TestAppContext, repo: &TestRepo) -> Harness<'a> {
+    let h = open_with_env(cx, git_env(repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.merge_into_current(
+            "tema".into(),
+            freekraken_repo_state::MergeMode::Default,
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    h
+}
+
+#[gpui::test]
+fn conflicts_are_resolved_line_by_line_and_edited_by_hand(cx: &mut TestAppContext) {
+    use freekraken_git::ConflictPick;
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\nbase\ndos\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "uno\nA1\nA2\ndos\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "uno\nB1\nB2\ndos\n", "Tema");
+    repo.checkout("main");
+    let h = open_and_merge(cx, &repo);
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("a.txt".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+
+    tool.update(h.cx, |tool, cx| {
+        assert_eq!(tool.kind(), Some(freekraken_git::ConflictKind::Text));
+        assert_eq!(tool.counts(cx), (0, 1));
+        // Sin decidir no se puede guardar: quedan marcas.
+        assert_eq!(tool.resolved_text(cx), None);
+        // Una línea de cada lado.
+        tool.toggle_line(0, false, 1, cx);
+        tool.toggle_line(0, true, 0, cx);
+        assert_eq!(tool.counts(cx), (1, 1));
+        assert_eq!(
+            tool.resolved_text(cx).as_deref(),
+            Some("uno\nA2\nB1\ndos\n")
+        );
+        // El bloque entero cambia la selección.
+        tool.resolve_block(0, ConflictPick::Theirs, cx);
+        assert_eq!(
+            tool.resolved_text(cx).as_deref(),
+            Some("uno\nB1\nB2\ndos\n")
+        );
+    });
+    h.cx.run_until_parked();
+
+    // Retocar el resultado a mano: se guarda lo escrito.
+    tool.update_in(h.cx, |tool, window, cx| {
+        tool.set_output("uno\nmezcla a mano\ndos\n".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let content = tool.read_with(h.cx, |tool, cx| {
+        assert!(tool.is_edited(cx));
+        tool.resolved_text(cx).unwrap()
+    });
+    assert_eq!(content, "uno\nmezcla a mano\ndos\n");
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::Save {
+                path: "a.txt".into(),
+                content,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    assert!(!tool.read_with(h.cx, |tool, _| tool.is_open()));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["show", "HEAD:a.txt"]), "uno\nmezcla a mano\ndos");
+}
+
+#[gpui::test]
+fn binary_conflicts_show_both_versions_and_keep_one(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.binary_conflict("logo.png");
+    let h = open_and_merge(cx, &repo);
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("logo.png".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+    tool.read_with(h.cx, |tool, cx| {
+        assert_eq!(tool.kind(), Some(freekraken_git::ConflictKind::Binary));
+        // No hay texto que guardar: se elige una versión entera.
+        assert_eq!(tool.resolved_text(cx), None);
+    });
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::TakeSide {
+                path: "logo.png".into(),
+                side: freekraken_diff_view::ConflictChoice::Ours,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    assert!(!tool.read_with(h.cx, |tool, _| tool.is_open()));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        std::fs::read(repo.path().join("logo.png")).unwrap(),
+        b"\x89PNG\0nuestro"
+    );
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+}
+
+#[gpui::test]
+fn submodule_conflicts_show_the_commits_and_keep_one(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("README.md", "hola\n", "Inicio");
+    let [_, _, theirs] = repo.submodule_conflict("sub");
+    let h = open_and_merge(cx, &repo);
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_conflict("sub".into(), window, cx);
+    });
+    h.cx.run_until_parked();
+    let tool = ws.read_with(h.cx, |w, _| w.active_conflict_view()).unwrap();
+    assert_eq!(
+        tool.read_with(h.cx, |tool, _| tool.kind()),
+        Some(freekraken_git::ConflictKind::Submodule)
+    );
+    ws.update_in(h.cx, |w, window, cx| {
+        w.on_conflict_event_for_tests(
+            &freekraken_diff_view::ConflictEvent::TakeSide {
+                path: "sub".into(),
+                side: freekraken_diff_view::ConflictChoice::Theirs,
+            },
+            window,
+            cx,
+        );
+    });
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.sequence_step(freekraken_workspace::SequenceStep::Continue, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["rev-parse", "HEAD:sub"]), theirs);
+}
+
+#[gpui::test]
+fn the_toolbar_predicts_conflicts_with_the_target_branch(cx: &mut TestAppContext) {
+    use freekraken_workspace::Prediction;
+
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("tema");
+    repo.commit("a.txt", "nuestro\n", "Main");
+    repo.checkout("tema");
+    repo.commit("a.txt", "suyo\n", "Tema");
+    repo.checkout("main");
+    repo.git(&["branch", "vieja", "main~1"]);
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    // Sin remoto no hay rama por defecto: no hay indicador.
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::None
+    );
+
+    ws.update(h.cx, |w, cx| {
+        w.set_prediction_target(Some("tema".into()), cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::Conflicts {
+            target: "tema".into(),
+            files: vec!["a.txt".into()]
+        }
+    );
+
+    // Una rama que ya está en la actual: al día.
+    ws.update(h.cx, |w, cx| {
+        w.set_prediction_target(Some("vieja".into()), cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.conflict_prediction()),
+        Prediction::UpToDate {
+            target: "vieja".into()
+        }
+    );
+}
+
+fn tab_names(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    ws.read_with(cx, Workspace::open_repo_paths)
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[gpui::test]
+fn worktree_tabs_open_next_to_their_repo_and_move_together(cx: &mut TestAppContext) {
+    let main = sample_repo("principal");
+    let other = sample_repo("otro");
+    main.branch("tema");
+    let wt_dir = tempfile::tempdir().unwrap();
+    let wt = wt_dir.path().join("wt-tema");
+    main.git(&["worktree", "add", "--quiet", wt.to_str().unwrap(), "tema"]);
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    let paths = vec![main.path().to_path_buf(), other.path().to_path_buf()];
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(paths, window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_paths(vec![wt.clone()], window, cx);
+    });
+    h.cx.run_until_parked();
+
+    let name = |path: std::path::PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    let (main_name, other_name) = (name(canonical(&main)), name(canonical(&other)));
+    let wt_name = "wt-tema".to_owned();
+    // El worktree queda junto a su repo, no al final, y es su grupo.
+    assert_eq!(
+        tab_names(&ws, h.cx),
+        [main_name.clone(), wt_name.clone(), other_name.clone()]
+    );
+    assert_eq!(ws.read_with(h.cx, |w, cx| w.tab_group(0, cx)), [0, 1]);
+    assert_eq!(ws.read_with(h.cx, |w, cx| w.tab_group(2, cx)), [2]);
+
+    // Al mover el grupo sobre otra pestaña, se mueve entero.
+    ws.update_in(h.cx, |w, window, cx| w.move_tab(0, 2, window, cx));
+    assert_eq!(
+        tab_names(&ws, h.cx),
+        [other_name.clone(), main_name.clone(), wt_name.clone()]
+    );
+    // Una pestaña suelta no parte el grupo: cae antes de él.
+    ws.update_in(h.cx, |w, window, cx| w.move_tab(0, 2, window, cx));
+    assert_eq!(
+        tab_names(&ws, h.cx),
+        [main_name.clone(), wt_name.clone(), other_name.clone()]
+    );
+
+    // Cerrar el grupo cierra el repo y su worktree.
+    ws.update_in(h.cx, |w, window, cx| w.close_tab_group(1, window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(tab_names(&ws, h.cx), [other_name]);
+}
+
+#[gpui::test]
+fn sparse_checkout_and_gitflow_run_from_the_workspace(cx: &mut TestAppContext) {
+    use freekraken_repo_state::{FinishOptions, FlowKind, GitflowConfig, Operation};
+
+    let repo = TestRepo::new();
+    repo.commit("raiz.txt", "r\n", "Raíz");
+    repo.commit("docs/a.md", "a\n", "Docs");
+    let h = open_with_env(cx, git_env(&repo));
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, cx| w.sparse_dirs(0, cx)), None);
+
+    let run = |op: Operation, h: &mut Harness<'_>| {
+        h.workspace.update(h.cx, |w, cx| w.run_operation(op, cx));
+        h.cx.run_until_parked();
+    };
+    let mut h = h;
+    run(Operation::SparseCheckout(Some(vec!["src".into()])), &mut h);
+    assert!(!repo.path().join("docs/a.md").exists());
+    assert_eq!(
+        ws.read_with(h.cx, |w, cx| w.sparse_dirs(0, cx)),
+        Some(vec!["src".to_owned()])
+    );
+    run(Operation::SparseCheckout(None), &mut h);
+    assert!(repo.path().join("docs/a.md").exists());
+
+    assert_eq!(ws.read_with(h.cx, |w, _| w.gitflow()), None);
+    run(Operation::GitflowInit(GitflowConfig::default()), &mut h);
+    assert_eq!(
+        ws.read_with(h.cx, |w, _| w.gitflow()),
+        Some(GitflowConfig::default())
+    );
+    run(
+        Operation::GitflowStart {
+            kind: FlowKind::Feature,
+            name: "menu".into(),
+        },
+        &mut h,
+    );
+    assert_eq!(repo.current_branch(), "feature/menu");
+    repo.commit("menu.txt", "m\n", "Menú");
+    run(
+        Operation::GitflowFinish {
+            kind: FlowKind::Feature,
+            name: "menu".into(),
+            options: FinishOptions::default(),
+        },
+        &mut h,
+    );
+    assert_eq!(repo.current_branch(), "develop");
+    assert_eq!(repo.git(&["show", "develop:menu.txt"]), "m");
+    // Terminar una rama se puede deshacer como cualquier merge.
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    assert!(active.read_with(h.cx, |r, _| r.undo_label().is_some()));
 }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use freekraken_diff_view::{ConflictChoice, ConflictEvent, ConflictView};
-use freekraken_git::{FileStatus, Oid};
+use freekraken_git::{ConflictKind, FileStatus, Oid};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{
     ConflictSide, InProgress, InProgressKind, MergeMode, Operation, Repository, ResetMode,
@@ -427,6 +427,10 @@ impl Workspace {
             return;
         };
         match step {
+            // Detenido en un `edit`: lo cambiado se junta con ese commit.
+            SequenceStep::Continue if state.editing => {
+                self.run_operation(Operation::ContinueEdit, cx);
+            }
             SequenceStep::Continue => self.run_operation(Operation::Continue(sequence), cx),
             SequenceStep::Skip => self.run_operation(Operation::Skip(sequence), cx),
             SequenceStep::Abort => self.confirm(
@@ -448,7 +452,9 @@ impl Workspace {
     pub(crate) fn render_in_progress(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (state, conflicts) = self.in_progress(cx)?;
         let theme = cx.theme().clone();
+        let editing = state.editing && conflicts == 0;
         let title = match (state.kind, state.step) {
+            (InProgressKind::Rebase, _) if editing => t("sequence.editing"),
             (InProgressKind::Rebase, Some((step, total))) => t_with(
                 "sequence.rebase_step",
                 &[("step", &step.to_string()), ("total", &total.to_string())],
@@ -473,6 +479,8 @@ impl Workspace {
                 .is_some_and(|s| s.working.staged.is_empty());
         let detail = if conflicts > 0 {
             freekraken_i18n::t_count("sequence.conflicts", conflicts, &[])
+        } else if editing {
+            t("sequence.editing_body")
         } else if empty {
             t("sequence.empty_step")
         } else {
@@ -577,14 +585,22 @@ impl Workspace {
         let view = tab.conflict.clone();
         let files: Arc<[PathBuf]> = self.conflicted_files(cx).into();
         let target = path.clone();
+        // Los conflictos que no son de texto muestran sus versiones; los de
+        // texto, el archivo con las tres partes.
         let task = cx.background_spawn(async move {
-            let [ours, base, theirs] = conflict_labels();
-            git.conflict_text(&target, [&ours, &base, &theirs])
+            match git.conflict_info(&target) {
+                Ok(info) if info.kind != ConflictKind::Text => Ok(Err(info)),
+                _ => {
+                    let [ours, base, theirs] = conflict_labels();
+                    git.conflict_text(&target, [&ours, &base, &theirs]).map(Ok)
+                }
+            }
         });
         cx.spawn_in(window, async move |_, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |view, window, cx| match result {
-                Ok(text) => view.open(path, &text, files, window, cx),
+                Ok(Ok(text)) => view.open(path, &text, files, window, cx),
+                Ok(Err(info)) => view.open_versions(path, info, files, window, cx),
                 Err(err) => view.fail(path, err.to_string(), cx),
             });
         })
@@ -644,6 +660,9 @@ impl Workspace {
                 },
                 cx,
             ),
+            ConflictEvent::OpenVersion { path, side } => {
+                self.open_conflict_version(path, *side, window, cx);
+            }
             ConflictEvent::External(path) => {
                 let Some(tab) = self.active_tab() else { return };
                 let git = tab.repo.read(cx).git().clone();
@@ -653,6 +672,51 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Saca una versión de un archivo en conflicto a una carpeta temporal y la
+    /// abre con el programa del sistema.
+    fn open_conflict_version(
+        &mut self,
+        path: &std::path::Path,
+        side: ConflictChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let git = tab.repo.read(cx).git().clone();
+        let path = path.to_path_buf();
+        let task = cx.background_spawn(async move {
+            let info = git.conflict_info(&path).map_err(|e| e.to_string())?;
+            let (stage, label) = match side {
+                ConflictChoice::Ours => (info.ours, "ours"),
+                ConflictChoice::Theirs => (info.theirs, "theirs"),
+            };
+            let stage = stage.ok_or_else(|| t("conflict.deleted_side"))?;
+            let name = path
+                .file_name()
+                .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+            let dir = std::env::temp_dir()
+                .join("freekraken-conflicts")
+                .join(stage.oid.to_string());
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let dest = dir.join(format!("{label}-{name}"));
+            git.write_blob(stage.oid, &dest)
+                .map_err(|e| e.to_string())?;
+            freekraken_launcher::open_default(&dest).map_err(|e| e.to_string())
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = task.await {
+                let _ = cx.update(|window, cx| {
+                    crate::view::notify_error(
+                        window,
+                        t_with("conflict.open_failed", &[("error", &error)]),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// Tras un cambio del repo: si el archivo de la herramienta ya no está en

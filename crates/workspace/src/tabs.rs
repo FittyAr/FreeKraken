@@ -216,7 +216,7 @@ impl Workspace {
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
         let blame = cx.new(|cx| BlameView::new(reader, cx));
-        let conflict = cx.new(ConflictView::new);
+        let conflict = cx.new(|cx| ConflictView::new(window, cx));
         let editor = cx.new(freekraken_editor_view::FileEditor::new);
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
@@ -237,29 +237,36 @@ impl Workspace {
             cx.subscribe_in(&blame, window, |this, _, event, window, cx| {
                 this.on_history_event(event, window, cx);
             }),
-            cx.subscribe(&graph, |this, _, event: &GraphViewEvent, cx| match event {
-                GraphViewEvent::SettingsChanged(graph) => {
-                    let graph = graph.clone();
-                    for tab in &this.tabs {
-                        tab.graph
-                            .update(cx, |view, cx| view.set_settings(graph.clone(), cx));
+            cx.subscribe_in(
+                &graph,
+                window,
+                |this, _, event: &GraphViewEvent, window, cx| match event {
+                    GraphViewEvent::RefDropped { source, target } => {
+                        this.on_ref_dropped(source, target, window, cx);
                     }
-                    this.update_settings(cx, |settings| settings.graph = graph);
-                }
-                GraphViewEvent::AvatarsChanged { enabled, network } => {
-                    let (enabled, network) = (*enabled, *network);
-                    this.avatars
-                        .update(cx, |store, cx| store.configure(enabled, network, cx));
-                    this.update_settings(cx, |settings| {
-                        settings.appearance.avatars = if enabled {
-                            freekraken_settings::AvatarStyle::Avatar
-                        } else {
-                            freekraken_settings::AvatarStyle::Initials
-                        };
-                        settings.privacy.remote_avatars = network;
-                    });
-                }
-            }),
+                    GraphViewEvent::SettingsChanged(graph) => {
+                        let graph = graph.clone();
+                        for tab in &this.tabs {
+                            tab.graph
+                                .update(cx, |view, cx| view.set_settings(graph.clone(), cx));
+                        }
+                        this.update_settings(cx, |settings| settings.graph = graph);
+                    }
+                    GraphViewEvent::AvatarsChanged { enabled, network } => {
+                        let (enabled, network) = (*enabled, *network);
+                        this.avatars
+                            .update(cx, |store, cx| store.configure(enabled, network, cx));
+                        this.update_settings(cx, |settings| {
+                            settings.appearance.avatars = if enabled {
+                                freekraken_settings::AvatarStyle::Avatar
+                            } else {
+                                freekraken_settings::AvatarStyle::Initials
+                            };
+                            settings.privacy.remote_avatars = network;
+                        });
+                    }
+                },
+            ),
         ];
         let commit = crate::wip::CommitBox::new(self.settings.git.sign_off, window, cx);
         let filter_changed = cx.subscribe(&commit.filter, |_, _, event: &InputEvent, cx| {
@@ -292,10 +299,56 @@ impl Workspace {
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
         self.services.usage.record(&UsageEvent::RepoOpened);
+        // Un worktree se abre junto a las demás pestañas de su repo.
+        let mut ix = self.tabs.len() - 1;
+        if self.settings.appearance.group_worktree_tabs {
+            let key = self.group_key(ix, cx);
+            if let Some(last) = (0..ix)
+                .rev()
+                .find(|&other| self.group_key(other, cx) == key)
+                && last + 1 < ix
+            {
+                let active = self.active.map(|a| self.tabs[a].repo.entity_id());
+                let tab = self.tabs.remove(ix);
+                self.tabs.insert(last + 1, tab);
+                ix = last + 1;
+                self.active =
+                    active.and_then(|id| self.tabs.iter().position(|t| t.repo.entity_id() == id));
+            }
+        }
         if activate || self.active.is_none() {
-            self.activate_tab(self.tabs.len() - 1, window, cx);
+            self.activate_tab(ix, window, cx);
         }
         cx.notify();
+    }
+
+    /// Carpeta `.git` común del repo de la pestaña `ix`: la comparten un
+    /// repo y sus worktrees.
+    pub(crate) fn group_key(&self, ix: usize, cx: &gpui::App) -> PathBuf {
+        let info = self.tabs[ix].repo.read(cx).reader().info();
+        dunce::canonicalize(&info.common_dir).unwrap_or(info.common_dir)
+    }
+
+    /// Pestañas del mismo grupo que `ix` (ella incluida), en orden; sin
+    /// agrupar, solo ella.
+    pub fn tab_group(&self, ix: usize, cx: &gpui::App) -> Vec<usize> {
+        if ix >= self.tabs.len() {
+            return Vec::new();
+        }
+        if !self.settings.appearance.group_worktree_tabs {
+            return vec![ix];
+        }
+        let key = self.group_key(ix, cx);
+        (0..self.tabs.len())
+            .filter(|&other| other == ix || self.group_key(other, cx) == key)
+            .collect()
+    }
+
+    /// Cierra la pestaña `ix` y las de su grupo.
+    pub fn close_tab_group(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for close in self.tab_group(ix, cx).into_iter().rev() {
+            self.close_tab(close, window, cx);
+        }
     }
 
     /// Lee `commit.template` en segundo plano y la pone en la caja.
@@ -358,6 +411,7 @@ impl Workspace {
                 }
             }
             RepoEvent::SnapshotChanged => {
+                self.refresh_extras(repo, cx);
                 self.sync_hosting(repo, false, cx);
                 self.sync_wip_diff(repo, window, cx);
                 self.sync_conflict_view(repo, window, cx);
@@ -633,6 +687,7 @@ impl Workspace {
         }
         let tab = self.tabs.remove(ix);
         self.logged_loads.remove(&tab.repo.entity_id());
+        self.extras.remove(&tab.repo.entity_id());
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active > ix => Some(active - 1),
@@ -661,8 +716,36 @@ impl Workspace {
             return;
         }
         let active = self.active.map(|ix| self.tabs[ix].repo.entity_id());
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
+        let group = self.tab_group(from, cx);
+        if group.contains(&to) || group.len() < 2 && self.tab_group(to, cx).len() < 2 {
+            // Dentro del mismo grupo, o entre pestañas sueltas.
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+        } else {
+            // El grupo se mueve entero y no parte otro grupo: cae antes o
+            // después del grupo de destino.
+            let target = self.tab_group(to, cx);
+            let anchor = self.tabs[if from < to {
+                *target.last().unwrap_or(&to)
+            } else {
+                *target.first().unwrap_or(&to)
+            }]
+            .repo
+            .entity_id();
+            let mut moved = Vec::new();
+            for ix in group.iter().rev() {
+                moved.push(self.tabs.remove(*ix));
+            }
+            moved.reverse();
+            let at = self
+                .tabs
+                .iter()
+                .position(|t| t.repo.entity_id() == anchor)
+                .map_or(self.tabs.len(), |pos| if from < to { pos + 1 } else { pos });
+            for (offset, tab) in moved.into_iter().enumerate() {
+                self.tabs.insert(at + offset, tab);
+            }
+        }
         self.active = active.and_then(|id| self.tabs.iter().position(|t| t.repo.entity_id() == id));
         if let Some(active) = self.active
             && !self.home.open

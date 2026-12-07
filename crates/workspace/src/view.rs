@@ -88,6 +88,8 @@ pub struct Workspace {
     pub(crate) last_bulk: Option<crate::bulk::BulkSummary>,
     /// Pantalla de preferencias abierta (con las apps detectadas al abrirla).
     pub(crate) preferences: Option<crate::preferences::DetectedApps>,
+    /// Gitflow, sparse checkout y predicción de conflictos de cada repo.
+    pub(crate) extras: std::collections::HashMap<EntityId, crate::flow::RepoExtras>,
     _settings_watcher: Option<SettingsWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
@@ -166,6 +168,7 @@ impl Workspace {
             terminal_open: false,
             ai_busy: false,
             preferences: None,
+            extras: std::collections::HashMap::new(),
             bulk: None,
             last_bulk: None,
             left_open: true,
@@ -464,8 +467,23 @@ impl Workspace {
         };
         let view = cx.entity();
         let titles = self.tab_titles(cx);
+        // Worktrees de un mismo repo: borde inferior común con un color por
+        // grupo y separación con el resto.
+        let groups: Vec<Option<(usize, bool)>> = (0..self.tabs.len())
+            .map(|ix| {
+                let group = self.tab_group(ix, cx);
+                (group.len() > 1).then(|| {
+                    let first = group[0];
+                    (first, group.last() == Some(&ix))
+                })
+            })
+            .collect();
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let tab_path = tab.repo.read(cx).path().to_path_buf();
+            let info = tab.repo.read(cx).reader().info();
+            let is_worktree = info.git_dir != info.common_dir;
+            let group = groups[ix];
+            let group_size = self.tab_group(ix, cx).len();
             let active = self.active == Some(ix) && !self.home.open;
             let title = titles[ix].clone();
             let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
@@ -512,7 +530,19 @@ impl Workspace {
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)),
                 )
-                .child(Icon::new(IconName::FolderGit2).xsmall())
+                .when_some(group, |this, (first, last)| {
+                    this.border_b_2()
+                        .border_color(freekraken_ui::lane_color(first, cx.theme().is_dark()))
+                        .when(last, gpui::Styled::mr_2)
+                })
+                .child(
+                    Icon::new(if is_worktree {
+                        IconName::GitBranch
+                    } else {
+                        IconName::FolderGit2
+                    })
+                    .xsmall(),
+                )
                 .child(div().max_w(px(180.)).truncate().child(title))
                 .child(
                     Button::new(("close-tab", ix))
@@ -525,7 +555,7 @@ impl Workspace {
                             this.close_tab(ix, window, cx);
                         })),
                 )
-                .context_menu(tab_menu(view.clone(), ix, tab_path.clone()))
+                .context_menu(tab_menu(view.clone(), ix, tab_path.clone(), group_size))
         });
         TitleBar::new().child(
             h_flex()
@@ -717,6 +747,7 @@ impl Workspace {
                     .tooltip(t("toolbar.terminal_tip"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             )
+            .children(self.render_prediction(cx))
             .child(div().flex_1())
             .child(
                 Button::new("launchpad")
@@ -1060,8 +1091,10 @@ fn tab_menu(
     view: Entity<Workspace>,
     ix: usize,
     path: PathBuf,
+    group_size: usize,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    move |menu, _, _| {
+    move |menu, _, cx| {
+        let sparse = view.read(cx).sparse_dirs(ix, cx);
         let item =
             |key: &str, action: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
                 let view = view.clone();
@@ -1072,6 +1105,9 @@ fn tab_menu(
         let copy_path = path.clone();
         let reveal_path = path.clone();
         menu.item(item("tabs.menu.close", Workspace::close_tab))
+            .when(group_size > 1, |menu| {
+                menu.item(item("tabs.menu.close_group", Workspace::close_tab_group))
+            })
             .item(item("tabs.menu.close_others", Workspace::close_other_tabs))
             .item(item(
                 "tabs.menu.close_right",
@@ -1116,6 +1152,34 @@ fn tab_menu(
                         this.run_maintenance(cx);
                     });
                 })
+            })
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t(if sparse.is_some() {
+                    "tabs.menu.sparse_edit"
+                } else {
+                    "tabs.menu.sparse"
+                }))
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.prompt_sparse_checkout(window, cx);
+                    });
+                })
+            })
+            .when(sparse.is_some(), |menu| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(t("tabs.menu.sparse_off")).on_click(
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.activate_tab(ix, window, cx);
+                            this.run_operation(
+                                freekraken_repo_state::Operation::SparseCheckout(None),
+                                cx,
+                            );
+                        });
+                    },
+                ))
             })
     }
 }

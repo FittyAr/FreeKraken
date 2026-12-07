@@ -107,6 +107,68 @@ pub enum GraphViewEvent {
     SettingsChanged(GraphSettings),
     /// Cambió el uso de avatares: mostrarlos y descargarlos de internet.
     AvatarsChanged { enabled: bool, network: bool },
+    /// Se soltó una rama sobre una fila: fusionar o hacer rebase.
+    RefDropped {
+        source: DraggedRef,
+        target: DropTarget,
+    },
+}
+
+/// Rama que se arrastra (desde el grafo o el panel izquierdo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedRef {
+    /// `tema` o `origin/tema`.
+    pub name: String,
+    /// Rama local (las remotas no se pueden mover con un rebase).
+    pub local: bool,
+}
+
+impl Render for DraggedRef {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .child(
+                Icon::new(if self.local {
+                    IconName::GitBranch
+                } else {
+                    IconName::Cloud
+                })
+                .xsmall(),
+            )
+            .child(self.name.clone())
+    }
+}
+
+/// Dónde se soltó una rama en el grafo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropTarget {
+    /// Una fila con una rama local: se suelta sobre esa rama.
+    Branch { name: String, current: bool },
+    /// Un commit sin ramas locales.
+    Commit(freekraken_git::Oid),
+}
+
+/// Dónde cae una rama soltada sobre una fila con estas etiquetas.
+pub fn drop_target(item: &GraphItem, labels: &[RefLabel]) -> Option<DropTarget> {
+    let GraphItem::Commit(commit) = item else {
+        return None;
+    };
+    Some(
+        labels
+            .iter()
+            .find(|l| l.kind == RefKind::LocalBranch)
+            .map_or(DropTarget::Commit(commit.oid), |label| DropTarget::Branch {
+                name: label.name.clone(),
+                current: label.is_head,
+            }),
+    )
 }
 
 /// Construye el menú contextual de una fila del grafo.
@@ -888,6 +950,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
     let ix = data.ix;
     let view = ctx.view.clone();
     let hover_view = ctx.view.clone();
+    let drop = drop_target(&data.item, &data.labels).map(|target| (target, ctx.view.clone()));
     let s = &ctx.settings;
 
     h_flex()
@@ -906,6 +969,16 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
             this.hover(|s| s.bg(theme.list_hover))
         })
         .when(data.dimmed, |this| this.opacity(DIMMED))
+        .when_some(drop, |this, (target, view)| {
+            this.drag_over::<DraggedRef>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                .on_drop(move |dragged: &DraggedRef, _, cx| {
+                    let event = GraphViewEvent::RefDropped {
+                        source: dragged.clone(),
+                        target: target.clone(),
+                    };
+                    view.update(cx, |_, cx| cx.emit(event));
+                })
+        })
         .on_hover(move |hovered, _, cx| {
             hover_view.update(cx, |this, cx| {
                 if *hovered {
@@ -1002,6 +1075,13 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
     let ghost = data.labels.is_empty() && data.ghost.is_some();
     let main = data.labels.first().or(data.ghost.as_ref());
     let pill = main.map(|label| {
+        // Las ramas propias de la fila se pueden arrastrar sobre otra.
+        let dragged = (!ghost
+            && matches!(label.kind, RefKind::LocalBranch | RefKind::RemoteBranch))
+        .then(|| DraggedRef {
+            name: label.name.clone(),
+            local: label.kind == RefKind::LocalBranch,
+        });
         let bg = color.opacity(if ctx.dark { 0.22 } else { 0.16 });
         let repo = ctx.repo.clone();
         let name = label.name.clone();
@@ -1032,6 +1112,10 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
                 this.child(Icon::new(IconName::Check).xsmall().text_color(color))
             })
             .child(div().truncate().child(label.name.clone()))
+            .when_some(dragged, |this, dragged| {
+                this.cursor_grab()
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
     });
     let more = data.labels.len().saturating_sub(1);
     let tooltip: SharedString = data
@@ -1232,5 +1316,63 @@ fn paint_node(
                     .border_widths(px(2.)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freekraken_git::{CommitInfo, Oid, Signature};
+
+    fn commit(oid: Oid) -> GraphItem {
+        let who = Signature {
+            name: "Ana".into(),
+            email: "ana@example.com".into(),
+            time: 0,
+            offset: 0,
+        };
+        GraphItem::Commit(CommitInfo {
+            oid,
+            parents: Vec::new(),
+            author: who.clone(),
+            committer: who,
+            summary: "x".into(),
+        })
+    }
+
+    fn label(kind: RefKind, name: &str, is_head: bool) -> RefLabel {
+        RefLabel {
+            kind,
+            name: name.into(),
+            merged_remote: None,
+            is_head,
+        }
+    }
+
+    #[test]
+    fn drops_land_on_the_local_branch_of_the_row_or_its_commit() {
+        let oid: Oid = "1111111111111111111111111111111111111111".parse().unwrap();
+        let item = commit(oid);
+        assert_eq!(drop_target(&item, &[]), Some(DropTarget::Commit(oid)));
+        // Las remotas y los tags no son destino: queda el commit.
+        let remote = [
+            label(RefKind::RemoteBranch, "origin/main", false),
+            label(RefKind::Tag, "v1", false),
+        ];
+        assert_eq!(drop_target(&item, &remote), Some(DropTarget::Commit(oid)));
+        let labels = [
+            label(RefKind::RemoteBranch, "origin/main", false),
+            label(RefKind::LocalBranch, "main", true),
+        ];
+        assert_eq!(
+            drop_target(&item, &labels),
+            Some(DropTarget::Branch {
+                name: "main".into(),
+                current: true
+            })
+        );
+        // Sobre la fila del WIP no se suelta nada.
+        let wip = GraphItem::Wip(freekraken_git::StatusSummary::default());
+        assert_eq!(drop_target(&wip, &labels), None);
     }
 }

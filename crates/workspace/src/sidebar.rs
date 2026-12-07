@@ -23,9 +23,10 @@ use gpui::{
 };
 
 use crate::Workspace;
-use crate::ref_menu::{RefMenu, ref_menu};
-use crate::repo_tools::DraggedRef;
+use crate::ref_menu::{GitflowItem, RefMenu, ref_menu};
 use crate::tree::{TreeRow, flatten};
+use freekraken_graph_view::{DraggedRef, DropTarget};
+use freekraken_repo_state::FlowKind;
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 12.0;
@@ -230,6 +231,14 @@ impl Workspace {
             &mut rows,
             cx,
         );
+        self.simple_section(
+            "gitflow",
+            "left.gitflow",
+            self.gitflow_leaves(&snapshot),
+            &filter,
+            &mut rows,
+            cx,
+        );
         self.tree_section(
             "tags",
             "left.tags",
@@ -305,6 +314,52 @@ impl Workspace {
                     .pb_2()
                     .children(rows),
             )
+    }
+
+    /// Filas de la sección «Gitflow»: inicializar o empezar ramas, y las
+    /// ramas en curso (clic para terminarlas).
+    fn gitflow_leaves(&self, snapshot: &RepoSnapshot) -> Vec<Leaf> {
+        let Some(config) = self.gitflow() else {
+            if snapshot.refs.head.oid().is_none() {
+                return Vec::new();
+            }
+            return vec![Leaf {
+                menu: Some(RefMenu::Gitflow(GitflowItem::Init)),
+                ..Leaf::plain(IconName::Play, t("gitflow.init"), None, None)
+            }];
+        };
+        let mut leaves: Vec<Leaf> = FlowKind::ALL
+            .into_iter()
+            .map(|kind| Leaf {
+                menu: Some(RefMenu::Gitflow(GitflowItem::Start(kind))),
+                ..Leaf::plain(IconName::Plus, t(crate::flow::start_key(kind)), None, None)
+            })
+            .collect();
+        for (kind, name, branch) in crate::flow::gitflow_branches(snapshot, &config) {
+            let info = snapshot.refs.branches.iter().find(|b| b.name == branch);
+            let current = info.is_some_and(|b| b.is_head);
+            leaves.push(Leaf {
+                current,
+                label: Some(branch.clone()),
+                menu: Some(RefMenu::Gitflow(GitflowItem::Branch {
+                    kind,
+                    name: name.clone(),
+                    branch: branch.clone(),
+                    current,
+                })),
+                ..Leaf::plain(
+                    IconName::GitBranch,
+                    branch,
+                    Some(t(match kind {
+                        FlowKind::Feature => "gitflow.feature_kind",
+                        FlowKind::Release => "gitflow.release_kind",
+                        FlowKind::Hotfix => "gitflow.hotfix_kind",
+                    })),
+                    info.map(|b| b.target),
+                )
+            });
+        }
+        leaves
     }
 
     pub(crate) fn section_header(
@@ -390,8 +445,14 @@ impl Workspace {
         let click_menu = leaf.menu.clone();
         // Arrastrar una rama sobre una local: fusionar o hacer rebase.
         let drag_source = match &leaf.menu {
-            Some(RefMenu::Local { name, .. }) => Some(name.clone()),
-            Some(RefMenu::Remote { remote, name }) => Some(format!("{remote}/{name}")),
+            Some(RefMenu::Local { name, .. }) => Some(DraggedRef {
+                name: name.clone(),
+                local: true,
+            }),
+            Some(RefMenu::Remote { remote, name }) => Some(DraggedRef {
+                name: format!("{remote}/{name}"),
+                local: false,
+            }),
             _ => None,
         };
         let drop_target = match &leaf.menu {
@@ -448,19 +509,26 @@ impl Workspace {
             })
             .children(buttons)
             .when_some(drag_source, |row, source| {
-                row.on_drag(DraggedRef(source), |dragged, _, _, cx| {
-                    cx.new(|_| dragged.clone())
-                })
+                row.on_drag(source, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
             .when_some(drop_target, |row, (target, current)| {
                 row.drag_over::<DraggedRef>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(move |this, dragged: &DraggedRef, window, cx| {
-                        this.on_ref_dropped(dragged.0.clone(), target.clone(), current, window, cx);
+                        let target = DropTarget::Branch {
+                            name: target.clone(),
+                            current,
+                        };
+                        this.on_ref_dropped(dragged, &target, window, cx);
                     }))
             })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if event.click_count() >= 2 {
+                    // Las acciones de gitflow (inicializar, empezar) van con un clic.
+                    let action = matches!(
+                        click_menu,
+                        Some(RefMenu::Gitflow(GitflowItem::Init | GitflowItem::Start(_)))
+                    );
+                    if event.click_count() >= 2 || action {
                         if let Some(menu) = &click_menu {
                             this.ref_default_action(menu, window, cx);
                         }

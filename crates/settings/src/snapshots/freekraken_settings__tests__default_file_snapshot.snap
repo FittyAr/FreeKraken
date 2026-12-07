@@ -14,6 +14,7 @@ avatars = "avatar"
 density = "normal"
 absolute_dates = false
 zoom = 1.0
+group_worktree_tabs = true
 
 [graph]
 show_refs = true

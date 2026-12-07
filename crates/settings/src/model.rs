@@ -69,6 +69,9 @@ pub struct Appearance {
     /// carpeta `themes`). Sin valor, el claro u oscuro de `theme`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_theme: Option<String>,
+    /// Las pestañas de los worktrees de un repo van juntas, con un borde
+    /// común, y se mueven a la vez.
+    pub group_worktree_tabs: bool,
 }
 
 impl Default for Appearance {
@@ -80,6 +83,7 @@ impl Default for Appearance {
             absolute_dates: false,
             zoom: 1.0,
             custom_theme: None,
+            group_worktree_tabs: true,
         }
     }
 }

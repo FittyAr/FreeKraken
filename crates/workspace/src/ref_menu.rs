@@ -35,6 +35,21 @@ pub(crate) enum RefMenu {
         current: bool,
     },
     Submodule(std::path::PathBuf),
+    Gitflow(GitflowItem),
+}
+
+/// Entrada de la sección «Gitflow» del panel izquierdo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GitflowItem {
+    Init,
+    Start(freekraken_repo_state::FlowKind),
+    /// Una rama en curso (nombre sin el prefijo).
+    Branch {
+        kind: freekraken_repo_state::FlowKind,
+        name: String,
+        branch: String,
+        current: bool,
+    },
 }
 
 /// Continuación tras elegir qué hacer con los cambios locales.
@@ -74,6 +89,13 @@ impl Workspace {
                 current: false,
                 ..
             } => self.open_paths(vec![path.clone()], window, cx),
+            RefMenu::Gitflow(GitflowItem::Init) => self.prompt_gitflow_init(window, cx),
+            RefMenu::Gitflow(GitflowItem::Start(kind)) => {
+                self.prompt_gitflow_start(*kind, window, cx);
+            }
+            RefMenu::Gitflow(GitflowItem::Branch { kind, name, .. }) => {
+                self.prompt_gitflow_finish(*kind, name.clone(), false, window, cx);
+            }
             RefMenu::Submodule(path) => {
                 let root = self
                     .active_tab()
@@ -674,6 +696,45 @@ impl Workspace {
                     copy(path.display().to_string()),
                 )));
             }
+            RefMenu::Gitflow(GitflowItem::Branch {
+                kind,
+                name,
+                branch,
+                current,
+            }) => {
+                let finish = |rebase: bool| -> MenuAction {
+                    let (kind, name) = (*kind, name.clone());
+                    Rc::new(
+                        move |this: &mut Workspace,
+                              window: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                            this.prompt_gitflow_finish(kind, name.clone(), rebase, window, cx);
+                        },
+                    )
+                };
+                entries.push(Some((t("gitflow.finish"), finish(false))));
+                if *kind == freekraken_repo_state::FlowKind::Feature {
+                    entries.push(Some((t("gitflow.finish_rebase"), finish(true))));
+                }
+                if !current {
+                    let target = branch.clone();
+                    entries.push(None);
+                    entries.push(Some((
+                        t_with("menu.checkout", &[("name", branch)]),
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  window: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                let target = target.clone();
+                                this.ask_local_changes(window, cx, move |this, changes, cx| {
+                                    this.checkout_branch_with(&target, changes, cx);
+                                });
+                            },
+                        ),
+                    )));
+                }
+            }
+            RefMenu::Gitflow(_) => {}
         }
         entries
     }

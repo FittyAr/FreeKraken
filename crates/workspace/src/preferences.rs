@@ -355,6 +355,13 @@ impl Workspace {
                             |s| s.appearance.absolute_dates,
                             |s, v| s.appearance.absolute_dates = v,
                         ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.group_worktree_tabs",
+                        f.switch(
+                            |s| s.appearance.group_worktree_tabs,
+                            |s, v| s.appearance.group_worktree_tabs = v,
+                        ),
                     )),
             );
 

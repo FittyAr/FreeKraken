@@ -4,6 +4,7 @@
 //! [`RepoReader`] con gitoxide y `git_cli` (Fase 2) hará las mutaciones con el
 //! binario `git`. Las vistas y `repo_state` solo conocen estos tipos.
 
+mod conflict;
 mod diff;
 mod error;
 mod history;
@@ -15,6 +16,10 @@ mod trailers;
 mod whitespace;
 mod worktree;
 
+pub use conflict::{
+    ConflictDoc, ConflictHunk, ConflictInfo, ConflictKind, ConflictPick, ConflictStage, HunkChoice,
+    Segment, has_conflict_markers,
+};
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
 pub use error::GitError;
 pub use history::{Blame, BlameHunk, FileRevision};

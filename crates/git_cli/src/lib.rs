@@ -7,6 +7,7 @@
 
 mod advanced;
 mod config;
+mod flow;
 mod journal;
 mod ops;
 mod progress;
@@ -17,6 +18,7 @@ pub use advanced::{
     SignatureStatus, clone, init, rebase_todo,
 };
 pub use config::{ConfigScope, certificate_failure, server_of, verify_key};
+pub use flow::{FinishOptions, FlowKind, GitflowConfig};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode};
 pub use progress::{Progress, ProgressParser};
