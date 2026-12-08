@@ -84,6 +84,7 @@ left:
   delete_branches_unmerged: "%{count} no están en la rama actual: sus commits se pueden perder."
   jira: "Jira"
   trello: "Trello"
+  tracker: "Gestor de issues externo"
   agents: "Agentes"
 right:
   compare_hint: "Ctrl+clic en otro commit o en los cambios en curso para compararlos"

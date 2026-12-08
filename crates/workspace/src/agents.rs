@@ -1237,7 +1237,7 @@ impl Workspace {
     pub(crate) fn left_agents_section(
         &self,
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut crate::left_sections::PanelRows,
         cx: &mut Context<Self>,
     ) {
         let Some(snapshot) = self
@@ -1275,7 +1275,7 @@ impl Workspace {
         }
         let (expanded, header) =
             self.section_header("agents", "left.agents", snapshot.refs.worktrees.len(), cx);
-        rows.push(header);
+        rows.header("agents", header);
         if !expanded {
             return;
         }

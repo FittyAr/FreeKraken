@@ -30,12 +30,14 @@ const MIN_HEIGHT: f32 = 48.0;
 const ROW_ESTIMATE: f32 = 24.0;
 
 /// Todas las secciones que puede mostrar el panel, con su clave de texto.
-pub(crate) const SECTIONS: [(&str, &str); 9] = [
+pub(crate) const SECTIONS: [(&str, &str); 11] = [
     ("local", "left.local"),
     ("remote", "left.remote"),
     ("pulls", "left.pulls"),
     ("issues", "left.issues"),
+    ("tracker", "left.tracker"),
     ("worktrees", "left.worktrees"),
+    ("agents", "left.agents"),
     ("gitflow", "left.gitflow"),
     ("tags", "left.tags"),
     ("stashes", "left.stashes"),

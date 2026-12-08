@@ -112,9 +112,7 @@ mod tests {
             GroupLayout::named("Borrado"),
             GroupLayout::named("Equipo"),
         ];
-        let in_use: Vec<String> = ["Equipo", "Personal", "Trabajo"]
-            .map(String::from)
-            .to_vec();
+        let in_use: Vec<String> = ["Equipo", "Personal", "Trabajo"].map(String::from).to_vec();
         let arranged = arrange(&in_use, &saved);
         assert_eq!(names(&arranged), ["Trabajo", "Equipo", "Personal"]);
         assert_eq!(arranged[0].color, Some(2));

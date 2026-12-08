@@ -243,7 +243,7 @@ impl Workspace {
     pub(crate) fn tracker_section(
         &self,
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut crate::left_sections::PanelRows,
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.active_tab() else { return };
@@ -268,7 +268,7 @@ impl Workspace {
             TrackerKind::Trello => "left.trello",
         };
         let (expanded, header) = self.section_header("tracker", label, issues.len(), cx);
-        rows.push(header);
+        rows.header("tracker", header);
         if !expanded {
             return;
         }

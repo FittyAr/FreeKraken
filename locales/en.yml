@@ -84,6 +84,7 @@ left:
   delete_branches_unmerged: "%{count} are not in the current branch: their commits may be lost."
   jira: "Jira"
   trello: "Trello"
+  tracker: "External issue tracker"
   agents: "Agents"
 right:
   compare_hint: "Ctrl+click another commit or the pending changes to compare them"

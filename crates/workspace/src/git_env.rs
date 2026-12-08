@@ -126,7 +126,9 @@ impl Workspace {
             let (env, stale) = (env.clone(), stale.clone());
             tab.repo.update(cx, |repo, _| {
                 repo.configure_git(move |git| {
-                    let git = stale.iter().fold(git, |git, key| git.without_env(key));
+                    let git = stale
+                        .iter()
+                        .fold(git, freekraken_git_cli::GitCli::without_env);
                     env.into_iter().fold(git, |git, (k, v)| git.with_env(k, v))
                 });
             });

@@ -118,6 +118,7 @@ mod tests {
             old_path: None,
             status: FileStatus::Modified,
             binary: false,
+            submodule: false,
             too_large: false,
             old_size: 6,
             new_size: 7,

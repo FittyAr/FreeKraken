@@ -261,17 +261,6 @@ pub fn remove(db: &Database, id: i32) -> Result<()> {
     })
 }
 
-/// Cambia la carpeta de un repo (se movió de sitio) y lo da por presente.
-pub fn set_path(db: &Database, id: i32, path: &Path) -> Result<()> {
-    let path = path.to_string_lossy().into_owned();
-    db.with(|conn| {
-        diesel::update(repositories::table.find(id))
-            .set((repositories::path.eq(path), repositories::missing.eq(false)))
-            .execute(conn)?;
-        Ok(())
-    })
-}
-
 /// Renombra un grupo en todos sus repos. Si ya existía `new`, se juntan.
 pub fn rename_group(db: &Database, old: &str, new: &str) -> Result<()> {
     let new = new.trim();
