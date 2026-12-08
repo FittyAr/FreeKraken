@@ -3,7 +3,7 @@
   Manifiesto del paquete MSIX para la tienda de Microsoft. scripts/msix.ps1
   sustituye __VERSION__ (cuatro números), __IDENTITY__ y __PUBLISHER__ (los
   que asigna el Partner Center) y __PUBLISHER_NAME__. La tienda firma el
-  paquete; el ejecutable es la variante `--features msstore`, sin
+  paquete; el ejecutable es la variante con la función «msstore», sin
   actualizador propio.
 -->
 <Package
