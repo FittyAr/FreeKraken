@@ -196,6 +196,9 @@ pub struct ConflictView {
     /// Propuestas que llegaron para otro archivo: se muestran al abrirlo
     /// si tiene el mismo número de bloques.
     waiting: HashMap<PathBuf, Vec<BlockSuggestion>>,
+    /// Botones que solo tienen sentido con el índice de Git: la herramienta
+    /// de merge externa y «Marcar resuelto».
+    index_actions: bool,
     focus_handle: FocusHandle,
     _subscription: Subscription,
 }
@@ -231,9 +234,18 @@ impl ConflictView {
             blocks_scroll: ScrollHandle::new(),
             suggestions: Vec::new(),
             waiting: HashMap::new(),
+            index_actions: true,
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
+    }
+
+    /// Sin la herramienta externa ni «Marcar resuelto» (conflictos que no
+    /// están en el índice de Git, como los de jj).
+    #[must_use]
+    pub fn without_index_actions(mut self) -> Self {
+        self.index_actions = false;
+        self
     }
 
     pub fn is_open(&self) -> bool {
@@ -783,27 +795,29 @@ impl ConflictView {
                         })),
                 )
             })
-            .child(
-                Button::new("conflict-external")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(IconName::ExternalLink))
-                    .hint(t("conflict.external"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.emit_with_path(cx, ConflictEvent::External);
-                    })),
-            )
-            .child(
-                Button::new("conflict-mark")
-                    .small()
-                    .ghost()
-                    .label(t("conflict.mark_resolved"))
-                    .tooltip(t("conflict.mark_resolved_tip"))
-                    .disabled(is_text && total > 0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.emit_with_path(cx, ConflictEvent::MarkResolved);
-                    })),
-            )
+            .when(self.index_actions, |this| {
+                this.child(
+                    Button::new("conflict-external")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .hint(t("conflict.external"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.emit_with_path(cx, ConflictEvent::External);
+                        })),
+                )
+                .child(
+                    Button::new("conflict-mark")
+                        .small()
+                        .ghost()
+                        .label(t("conflict.mark_resolved"))
+                        .tooltip(t("conflict.mark_resolved_tip"))
+                        .disabled(is_text && total > 0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.emit_with_path(cx, ConflictEvent::MarkResolved);
+                        })),
+                )
+            })
             .when(is_text, |this| {
                 this.child(
                     Button::new("conflict-save")

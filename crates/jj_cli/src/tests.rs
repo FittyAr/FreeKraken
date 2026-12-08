@@ -496,6 +496,111 @@ fn conflicts_are_listed_shown_and_resolved() {
 }
 
 #[test]
+fn conflicts_are_resolved_three_ways_in_any_change() {
+    let Some(repo) = JjRepo::new() else { return };
+    let head = repo.git.head();
+    repo.git.write("README.md", "lado a\n");
+    repo.run(&JjCommand::Describe {
+        revision: "@".into(),
+        message: "A".into(),
+    });
+    let a = repo.working_copy();
+    repo.run(&JjCommand::New {
+        parents: vec![head],
+        message: Some("B".into()),
+    });
+    repo.git.write("README.md", "lado b\n");
+    let b = repo.working_copy();
+    repo.run(&JjCommand::New {
+        parents: vec![a.commit_id.clone(), b.change_id.clone()],
+        message: Some("Fusión".into()),
+    });
+    let merge = repo.working_copy();
+    assert!(merge.conflict);
+    // El working copy pasa a un hijo: la fusión ya no tiene working copy.
+    repo.run(&JjCommand::New {
+        parents: vec![merge.change_id.clone()],
+        message: None,
+    });
+
+    // Marcas al estilo de git, con la base, para la herramienta de la app.
+    let text = repo
+        .cli
+        .conflict_text(&merge.change_id, "README.md")
+        .expect("texto");
+    let doc = freekraken_git::ConflictDoc::parse(&text).expect("marcas de git");
+    let hunk = doc.conflicts().next().expect("un bloque");
+    assert_eq!(hunk.ours, ["lado a\n"]);
+    assert_eq!(hunk.base.as_deref(), Some(&["hola\n".to_owned()][..]));
+    assert_eq!(hunk.theirs, ["lado b\n"]);
+
+    repo.cli
+        .write_resolution(&merge.change_id, "README.md", b"lado a\nlado b\n")
+        .expect("resolver");
+    let snapshot = repo.all();
+    let resolved = snapshot
+        .changes
+        .iter()
+        .find(|c| c.change_id == merge.change_id)
+        .expect("la fusión");
+    assert!(!resolved.conflict, "sigue en conflicto");
+    assert_eq!(resolved.description.trim(), "Fusión");
+    assert_eq!(
+        repo.cli
+            .file_text(resolved.revset(), "README.md")
+            .expect("contenido"),
+        "lado a\nlado b\n"
+    );
+    // El hijo (working copy) se rebasó encima y ve la resolución.
+    let wc = snapshot.working_copy().expect("working copy");
+    assert_eq!(wc.parents, vec![resolved.commit_id.clone()]);
+    assert!(!wc.conflict);
+    assert_eq!(
+        std::fs::read_to_string(repo.git.path().join("README.md")).expect("leer"),
+        "lado a\nlado b\n"
+    );
+    // Ni el workspace temporal ni su change quedan a la vista.
+    let (workspaces, _) = repo.cli.run(&["workspace", "list"]).expect("workspaces");
+    assert!(!workspaces.contains("freekraken-resolve"), "{workspaces}");
+    let children = snapshot
+        .changes
+        .iter()
+        .filter(|c| c.parents.contains(&resolved.commit_id))
+        .count();
+    assert_eq!(children, 1, "solo el working copy cuelga de la fusión");
+}
+
+#[test]
+fn the_working_copy_conflict_is_resolved_three_ways() {
+    let Some(repo) = JjRepo::new() else { return };
+    let head = repo.git.head();
+    repo.git.write("README.md", "lado a\n");
+    let a = repo.working_copy();
+    repo.run(&JjCommand::New {
+        parents: vec![head],
+        message: None,
+    });
+    repo.git.write("README.md", "lado b\n");
+    let b = repo.working_copy();
+    repo.run(&JjCommand::New {
+        parents: vec![a.change_id.clone(), b.change_id.clone()],
+        message: None,
+    });
+    let merge = repo.working_copy();
+    assert!(merge.conflict);
+    repo.cli
+        .write_resolution("@", "README.md", b"mezcla\n")
+        .expect("resolver");
+    let wc = repo.working_copy();
+    assert_eq!(wc.change_id, merge.change_id);
+    assert!(!wc.conflict);
+    assert_eq!(
+        std::fs::read_to_string(repo.git.path().join("README.md")).expect("leer"),
+        "mezcla\n"
+    );
+}
+
+#[test]
 fn non_colocated_workspaces_can_be_colocated() {
     let Some(program) = find_program() else {
         skip("jj no está instalado");

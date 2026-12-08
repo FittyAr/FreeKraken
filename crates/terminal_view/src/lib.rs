@@ -207,6 +207,35 @@ impl Focusable for TerminalView {
     }
 }
 
+/// Programa y argumentos que se lanzan en el PTY; `None` es el shell por
+/// defecto del sistema. En una carpeta de WSL (`wsl`), el shell es el de la
+/// distribución, ya en la carpeta: el shell configurado es de Windows y no
+/// sabría trabajar en ella. El programa de `command` (un agente) se lanza tal
+/// cual, en cualquier carpeta.
+fn program_for(
+    options: &TerminalOptions,
+    wsl: Option<&freekraken_git::wsl::WslPath>,
+) -> Option<(String, Vec<String>)> {
+    if let Some(command) = &options.command {
+        return command
+            .split_first()
+            .map(|(program, args)| (program.clone(), args.to_vec()));
+    }
+    if let Some(wsl) = wsl {
+        let args = ["-d", &wsl.distro, "--cd", &wsl.linux];
+        return Some((
+            "wsl.exe".to_owned(),
+            args.into_iter().map(str::to_owned).collect(),
+        ));
+    }
+    let mut words = options
+        .shell
+        .as_deref()?
+        .split_whitespace()
+        .map(str::to_owned);
+    words.next().map(|program| (program, words.collect()))
+}
+
 /// Shell por defecto del sistema.
 fn default_shell() -> Option<tty::Shell> {
     if cfg!(windows) {
@@ -320,17 +349,10 @@ impl TerminalView {
         size: GridSize,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Session> {
-        let shell = match (&options.command, &options.shell) {
-            (Some(command), _) => command
-                .split_first()
-                .map(|(program, args)| tty::Shell::new(program.clone(), args.to_vec())),
-            (None, Some(line)) => {
-                let mut words = line.split_whitespace().map(str::to_owned);
-                words
-                    .next()
-                    .map(|program| tty::Shell::new(program, words.collect()))
-            }
-            (None, None) => default_shell(),
+        let wsl = freekraken_git::wsl::on_host(&options.cwd);
+        let shell = match program_for(options, wsl.as_ref()) {
+            Some((program, args)) => Some(tty::Shell::new(program, args)),
+            None => default_shell(),
         };
         let pty_options = tty::Options {
             shell,
@@ -1218,6 +1240,49 @@ fn overlays(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options(cwd: &str) -> TerminalOptions {
+        TerminalOptions {
+            cwd: PathBuf::from(cwd),
+            shell: None,
+            font_size: 13.0,
+            scrollback: 1000,
+            announce_output: false,
+            command: None,
+            font_family: None,
+            cursor: CursorShape::Block,
+            shell_after_command: false,
+        }
+    }
+
+    #[test]
+    fn wsl_folders_open_the_distribution_shell() {
+        let cwd = r"\\wsl.localhost\Ubuntu\home\ana\repo";
+        let wsl = freekraken_git::wsl::wsl_path(std::path::Path::new(cwd));
+        let words = |v: &[&str]| v.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let mut opts = options(cwd);
+        assert_eq!(
+            program_for(&opts, wsl.as_ref()),
+            Some((
+                "wsl.exe".to_owned(),
+                words(&["-d", "Ubuntu", "--cd", "/home/ana/repo"])
+            ))
+        );
+        // El shell configurado es de Windows: en WSL no se usa.
+        opts.shell = Some("pwsh.exe -NoLogo".into());
+        assert_eq!(program_for(&opts, wsl.as_ref()).unwrap().0, "wsl.exe");
+        assert_eq!(
+            program_for(&opts, None),
+            Some(("pwsh.exe".to_owned(), words(&["-NoLogo"])))
+        );
+        // Un agente se lanza tal cual.
+        opts.command = Some(words(&["agente", "tarea"]));
+        assert_eq!(
+            program_for(&opts, wsl.as_ref()),
+            Some(("agente".to_owned(), words(&["tarea"])))
+        );
+        assert_eq!(program_for(&options("/srv/repo"), None), None);
+    }
 
     #[test]
     fn window_size_matches_the_grid() {

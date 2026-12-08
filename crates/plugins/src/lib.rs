@@ -32,7 +32,9 @@ mod worker;
 mod example_tests;
 
 pub use call::{Call, CallContext, ColumnCommit, Level, PluginEvent, Reply, RepoOp, Target};
-pub use manager::{Contribution, PluginInfo, PluginManager, PluginStatus, RuntimeConfig};
+pub use manager::{
+    Contribution, PluginInfo, PluginManager, PluginStatus, Rescan, RuntimeConfig, Scanned,
+};
 pub use manifest::{CommandContext, Hook, Manifest};
 pub use panel::{Block, Field, FieldKind, ListItem, Panel, PanelEvent, TextStyle};
 pub use permission::{Permission, Policy};

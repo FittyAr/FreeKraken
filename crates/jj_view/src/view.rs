@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent, status_color};
+use freekraken_diff_view::{ConflictView, DiffTarget, DiffView, DiffViewEvent, status_color};
 use freekraken_git::RepoReader;
 use freekraken_graph::Row;
 use freekraken_graph_view::format::{full_date, relative_time};
@@ -130,6 +130,14 @@ pub struct JjView {
     /// detalle.
     text: Option<TextPanel>,
     text_task: Option<Task<()>>,
+    /// Herramienta de conflictos a tres vías (ocupa el centro de la vista).
+    conflict: Entity<ConflictView>,
+    /// Change (revset) del conflicto abierto en la herramienta.
+    conflict_revision: Option<String>,
+    conflict_task: Option<Task<()>>,
+    /// Ruta cuya resolución se está guardando: al terminar bien se cierra
+    /// la herramienta; si falla, sigue abierta con lo editado.
+    saving_conflict: Option<String>,
     diff: Entity<DiffView>,
     pub(crate) description: Entity<TextareaState>,
     /// Descripción cargada en la caja: si el usuario no la tocó, se
@@ -189,8 +197,13 @@ impl JjView {
         let bookmark = input("jj.bookmark_placeholder", window, cx);
         let destination = input("jj.destination_placeholder", window, cx);
         let split_message = input("jj.split_placeholder", window, cx);
+        let conflict = cx.new(|cx| ConflictView::new(window, cx).without_index_actions());
         let subscriptions = vec![
             cx.observe(&diff, |_, _, cx| cx.notify()),
+            cx.observe(&conflict, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&conflict, window, |this, _, event, window, cx| {
+                this.on_conflict_event(event, window, cx);
+            }),
             cx.subscribe(&diff, |_, _, event: &DiffViewEvent, cx| {
                 if let DiffViewEvent::SettingsChanged(settings) = event {
                     cx.emit(JjViewEvent::DiffSettingsChanged(settings.clone()));
@@ -217,6 +230,10 @@ impl JjView {
             conflicts_task: None,
             text: None,
             text_task: None,
+            conflict,
+            conflict_revision: None,
+            conflict_task: None,
+            saving_conflict: None,
             diff,
             description,
             loaded_description: String::new(),
@@ -404,6 +421,9 @@ impl JjView {
             return;
         };
         let change = self.snapshot.changes[ix].clone();
+        if self.selected.as_ref() != Some(&change.change_id) {
+            self.close_conflict(cx);
+        }
         self.selected = Some(change.change_id.clone());
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         self.set_description(change.description.trim_end(), window, cx);
@@ -563,6 +583,9 @@ impl JjView {
     ) {
         self.running = None;
         let result = result.map_err(|err| err.to_string());
+        if self.saving_conflict.take().is_some() && result.is_ok() {
+            self.close_conflict(cx);
+        }
         match (&result, kind) {
             (Err(err), _) => self.error = Some(err.clone().into()),
             (Ok(_), JobKind::Undo | JobKind::Redo) => self.redo_available = true,
@@ -722,7 +745,19 @@ impl JjView {
             return;
         }
         let revision = change.revset().to_owned();
-        let paths = self.split_paths.iter().cloned().collect();
+        // `jj split` no sabe de renombrados: el origen va con el archivo.
+        let mut paths: Vec<String> = self.split_paths.iter().cloned().collect();
+        if let Some(files) = self.files() {
+            paths.extend(
+                files
+                    .iter()
+                    .filter(|f| {
+                        f.status == freekraken_git::FileStatus::Renamed
+                            && self.split_paths.contains(&f.path)
+                    })
+                    .filter_map(|f| f.source.clone()),
+            );
+        }
         let message = self.split_message.read(cx).value().trim().to_owned();
         self.split_message
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -1598,6 +1633,10 @@ impl JjView {
                         .when(picked > 0, |this| {
                             this.child(badge(t_count("jj.split_lines", picked, &[]), theme.primary))
                         })
+                        .when(
+                            picked == 0 && self.split_lines.contains_key(&file.path),
+                            |this| this.child(badge(t("jj.split_rename_only"), theme.primary)),
+                        )
                         .when(can_pick, |this| {
                             this.child(
                                 Button::new(("jj-split-expand", ix))
@@ -1717,29 +1756,32 @@ impl Render for JjView {
             .on_action(cx.listener(|this, _: &CloseDiff, _, cx| this.close_diff(cx)))
             .child(self.render_toolbar(cx))
             .children(self.render_banner(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(div().flex_1().min_h_0().child(left))
-                            .when(self.show_ops, |this| this.child(self.render_op_log(cx))),
-                    )
-                    .child(
-                        div()
-                            .w(px(DETAIL_WIDTH))
-                            .h_full()
-                            .flex_shrink_0()
-                            .border_l_1()
-                            .border_color(theme.border)
-                            .bg(theme.sidebar)
-                            .child(right),
-                    ),
-            )
+            .children(self.render_conflict_tool(cx))
+            .when(!self.conflict.read(cx).is_open(), |this| {
+                this.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(div().flex_1().min_h_0().child(left))
+                                .when(self.show_ops, |this| this.child(self.render_op_log(cx))),
+                        )
+                        .child(
+                            div()
+                                .w(px(DETAIL_WIDTH))
+                                .h_full()
+                                .flex_shrink_0()
+                                .border_l_1()
+                                .border_color(theme.border)
+                                .bg(theme.sidebar)
+                                .child(right),
+                        ),
+                )
+            })
     }
 }
 

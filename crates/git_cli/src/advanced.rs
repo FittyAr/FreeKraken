@@ -190,7 +190,7 @@ impl GitCli {
     /// Directorio `.git` del repo.
     pub fn git_dir(&self) -> Result<PathBuf> {
         let out = self.run(&["rev-parse", "--absolute-git-dir"], None)?;
-        Ok(PathBuf::from(out.stdout.trim()))
+        Ok(self.output_path(out.stdout.trim()))
     }
 
     // ── Merge, rebase, cherry-pick, revert ─────────────────────────────────
@@ -768,7 +768,7 @@ impl GitCli {
         let Ok(top) = self.run(&["rev-parse", "--show-toplevel"], None) else {
             return false;
         };
-        let canonical = |p: &str| std::fs::canonicalize(p.trim()).ok();
+        let canonical = |p: &str| std::fs::canonicalize(self.output_path(p.trim())).ok();
         let here = canonical(&top.stdout);
         here.is_some() && out.stdout.lines().any(|line| canonical(line) == here)
     }

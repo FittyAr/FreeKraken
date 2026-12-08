@@ -19,6 +19,7 @@ mod command;
 mod detect;
 mod error;
 mod model;
+mod resolve;
 mod runner;
 mod split;
 mod template;
@@ -72,6 +73,20 @@ pub trait JjBackend: Send + Sync {
     fn file_text(&self, revision: &str, path: &str) -> Result<String> {
         let _ = (revision, path);
         Err(JjError::Unsupported("file show"))
+    }
+
+    /// Texto de `path` en `revision` para resolverlo a tres vías: en un
+    /// conflicto de dos lados, con marcas al estilo de `git` en formato
+    /// diff3 (lado 1, `|||||||` base, `=======`, lado 2).
+    fn conflict_text(&self, revision: &str, path: &str) -> Result<String> {
+        self.file_text(revision, path)
+    }
+
+    /// Deja `content` como contenido de `path` en `revision` (la resolución
+    /// de su conflicto) y devuelve la salida para el Activity Log.
+    fn write_resolution(&self, revision: &str, path: &str, content: &[u8]) -> Result<String> {
+        let _ = (revision, path, content);
+        Err(JjError::Unsupported("resolver a tres vías"))
     }
 
     /// Diff de `path` en `revision` en formato `git diff`, como lo calcula

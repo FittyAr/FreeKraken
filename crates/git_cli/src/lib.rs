@@ -24,7 +24,7 @@ mod remote_tags;
 mod runner;
 mod tasks;
 mod worktrees;
-pub mod wsl;
+pub use freekraken_git::wsl;
 
 pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,

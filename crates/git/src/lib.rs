@@ -8,6 +8,7 @@ mod conflict;
 mod diff;
 mod error;
 mod history;
+mod hunks;
 mod lfs;
 mod oid;
 mod progress_state;
@@ -17,6 +18,7 @@ mod tag_version;
 mod trailers;
 mod whitespace;
 mod worktree;
+pub mod wsl;
 
 pub use conflict::{
     ConflictDoc, ConflictHunk, ConflictInfo, ConflictKind, ConflictPick, ConflictStage, HunkChoice,
@@ -25,6 +27,7 @@ pub use conflict::{
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
 pub use error::GitError;
 pub use history::{Blame, BlameHunk, FileRevision};
+pub use hunks::{build_hunks, count_changes};
 pub use lfs::{LfsPointer, MAX_POINTER_BYTES};
 pub use oid::{Oid, ParseOidError};
 pub use progress_state::{InProgress, InProgressKind};

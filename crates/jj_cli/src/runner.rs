@@ -299,6 +299,14 @@ impl JjBackend for JjCli {
         JjCli::split_partial(self, plan)
     }
 
+    fn conflict_text(&self, revision: &str, path: &str) -> Result<String> {
+        self.conflict_text_git(revision, path)
+    }
+
+    fn write_resolution(&self, revision: &str, path: &str, content: &[u8]) -> Result<String> {
+        self.write_resolution_in(revision, path, content)
+    }
+
     fn execute(&self, command: &JjCommand) -> Result<String> {
         let mut args = command.args();
         if command.is_network() {

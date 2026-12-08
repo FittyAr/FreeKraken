@@ -252,12 +252,7 @@ impl GitCli {
     ) -> Result<Vec<Oid>> {
         let staged = self.staged_files()?;
         check_groups(groups, &staged).map_err(|err| GitError::Backend(err.to_string()))?;
-        let git_dir = self
-            .run(&["rev-parse", "--absolute-git-dir"], None)?
-            .stdout
-            .trim()
-            .to_owned();
-        let index = PathBuf::from(git_dir).join("freekraken-compose-index");
+        let index = self.git_dir()?.join("freekraken-compose-index");
         let result = self.commit_groups_with(&index, groups, &staged, options);
         let _ = std::fs::remove_file(&index);
         result

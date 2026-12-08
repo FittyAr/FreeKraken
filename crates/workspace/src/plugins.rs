@@ -70,6 +70,10 @@ pub(crate) struct PluginsState {
     generation: u64,
     /// Panel de un plugin acoplado en la columna derecha.
     pub(crate) docked: Option<Entity<crate::plugin_panel::PluginPanel>>,
+    /// Hay una recarga por cambio de preferencias en un hilo de fondo.
+    rescanning: bool,
+    /// Las preferencias volvieron a cambiar mientras tanto.
+    rescan_again: bool,
 }
 
 /// Qué hace una entrada de los plugins en la paleta.
@@ -286,19 +290,49 @@ impl Workspace {
         .detach();
     }
 
-    /// Las preferencias cambiaron: límites, modo seguro, idioma.
+    /// Las preferencias cambiaron: límites, modo seguro, idioma. Si eso
+    /// obliga a recargar los plugins, se leen y comprueban en un hilo de
+    /// fondo (firmas y hashes de los del registro) y al volver se arrancan;
+    /// mientras tanto siguen los de antes.
     pub(crate) fn plugins_settings_changed(&mut self, settings: &Settings, cx: &mut Context<Self>) {
-        let changed = self.plugins.manager.as_mut().is_some_and(|manager| {
-            manager.reconfigure(
+        if self.plugins.rescanning {
+            self.plugins.rescan_again = true;
+            return;
+        }
+        let Some(rescan) = self.plugins.manager.as_ref().and_then(|manager| {
+            manager.rescan(
                 settings.plugins.enabled,
                 settings.plugins.safe_mode,
                 limits(settings),
                 &freekraken_i18n::locale(),
             )
-        });
-        if changed {
-            self.plugins_changed(cx);
-        }
+        }) else {
+            return;
+        };
+        self.plugins.rescanning = true;
+        let task = cx.background_spawn(async move { rescan.run() });
+        cx.spawn(async move |this, cx| {
+            let scanned = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.plugins.rescanning = false;
+                let applied = this
+                    .plugins
+                    .manager
+                    .as_mut()
+                    .is_some_and(|manager| manager.apply_rescan(scanned));
+                if applied {
+                    this.plugins_changed(cx);
+                    cx.notify();
+                }
+                // Si se instaló o desinstaló algo mientras tanto, o las
+                // preferencias cambiaron otra vez, se lee de nuevo.
+                if !applied || std::mem::take(&mut this.plugins.rescan_again) {
+                    let settings = this.settings.clone();
+                    this.plugins_settings_changed(&settings, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Los plugins cambiaron (se activó, desactivó, instaló o configuró

@@ -3,8 +3,14 @@
 //! de `wsl.exe`, que es mucho más rápido que el de Windows sobre la red de
 //! 9P y respeta los permisos y los finales de línea de Linux.
 //!
+//! El `git` de la distribución devuelve rutas de Linux (`/home/ana/repo`)
+//! en `rev-parse`, `worktree list` y en los archivos `gitdir` de los
+//! worktrees enlazados; [`host_path`] las devuelve a su forma de Windows
+//! (`\\wsl.localhost\<distro>\home\ana\repo`, o `C:\…` si están en
+//! `/mnt/c`).
+//!
 //! Las funciones de rutas trabajan con texto para poder probarlas en
-//! cualquier sistema; solo [`GitCli`](crate::GitCli) en Windows las usa.
+//! cualquier sistema; solo [`on_host`] mira si la app corre en Windows.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -21,6 +27,8 @@ pub struct WslPath {
 const PREFIXES: &[&str] = &[
     r"\\?\UNC\wsl.localhost\",
     r"\\?\UNC\wsl$\",
+    "//?/UNC/wsl.localhost/",
+    "//?/UNC/wsl$/",
     r"\\wsl.localhost\",
     r"\\wsl$\",
     "//wsl.localhost/",
@@ -48,6 +56,37 @@ pub fn wsl_path(path: &Path) -> Option<WslPath> {
     })
 }
 
+/// Distribución y ruta en Linux de `path` cuando la app corre en Windows y
+/// `path` está dentro de WSL. En el resto de sistemas, siempre `None`: allí
+/// no hay nada que traducir.
+pub fn on_host(path: &Path) -> Option<WslPath> {
+    if cfg!(windows) { wsl_path(path) } else { None }
+}
+
+/// Ruta de Windows de una ruta que dio el `git` de `distro` (su salida o
+/// un archivo `gitdir` que escribió). Las rutas absolutas de Linux pasan a
+/// `\\wsl.localhost\<distro>\…` (o a su unidad si están en `/mnt/<letra>`);
+/// las que ya apuntan a WSL, aunque mezclen barras, se normalizan. Las
+/// relativas y las de Windows quedan como están.
+pub fn host_path(distro: &str, path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let text = text.trim_end_matches(['\r', '\n']);
+    let slashed = text.replace('\\', "/");
+    if let Some(found) = wsl_path(Path::new(&slashed)) {
+        return windows_path(&found.distro, &found.linux);
+    }
+    if slashed.starts_with('/') && !slashed.starts_with("//") {
+        let linux = match slashed.trim_end_matches('/') {
+            "" => "/",
+            trimmed => trimmed,
+        };
+        return windows_path(distro, linux);
+    }
+    PathBuf::from(text)
+}
+
 /// Ruta de Windows de `linux` dentro de `distro`. Las rutas de `/mnt/<letra>`
 /// vuelven a su unidad.
 pub fn windows_path(distro: &str, linux: &str) -> PathBuf {
@@ -60,6 +99,9 @@ pub fn windows_path(distro: &str, linux: &str) -> PathBuf {
             let tail = parts.next().unwrap_or("").replace('/', "\\");
             return PathBuf::from(format!("{}:\\{tail}", drive.to_ascii_uppercase()));
         }
+    }
+    if linux == "/" {
+        return PathBuf::from(format!(r"\\wsl.localhost\{distro}\"));
     }
     PathBuf::from(format!(
         r"\\wsl.localhost\{distro}{}",
@@ -181,5 +223,59 @@ mod tests {
             wslenv(Some(OsStr::new("USERPROFILE/p:GIT_ASKPASS")), &keys),
             "USERPROFILE/p:GIT_ASKPASS:GIT_TERMINAL_PROMPT"
         );
+    }
+
+    #[test]
+    fn linux_paths_from_git_go_back_to_windows() {
+        let host = |p: &str| host_path("Ubuntu", Path::new(p));
+        // `rev-parse --show-toplevel`, `--absolute-git-dir`, `worktree list`.
+        assert_eq!(
+            host("/home/ana/repo\n"),
+            PathBuf::from(r"\\wsl.localhost\Ubuntu\home\ana\repo")
+        );
+        assert_eq!(
+            host("/home/ana/repo/.git/"),
+            PathBuf::from(r"\\wsl.localhost\Ubuntu\home\ana\repo\.git")
+        );
+        assert_eq!(host("/"), PathBuf::from(r"\\wsl.localhost\Ubuntu\"));
+        // Un worktree en una unidad de Windows montada.
+        assert_eq!(host("/mnt/d/trabajo/wt"), PathBuf::from(r"D:\trabajo\wt"));
+        // Lo que gix lee de un `gitdir` absoluto de Linux: en Windows, unir
+        // `/home/…` a la carpeta UNC deja el prefijo y mezcla las barras.
+        assert_eq!(
+            host(r"\\wsl.localhost\Ubuntu/home/ana/wt"),
+            PathBuf::from(r"\\wsl.localhost\Ubuntu\home\ana\wt")
+        );
+        assert_eq!(host(r"\\?\UNC\wsl$\Ubuntu\mnt\c\x"), PathBuf::from(r"C:\x"));
+        // Otra distribución se respeta.
+        assert_eq!(
+            host(r"\\wsl.localhost\Debian/srv/x"),
+            PathBuf::from(r"\\wsl.localhost\Debian\srv\x")
+        );
+        // Relativas (submódulos, `--git-path`, archivos) y de Windows, igual.
+        assert_eq!(host("libs/lib"), PathBuf::from("libs/lib"));
+        assert_eq!(
+            host(".git/hooks/pre-commit"),
+            PathBuf::from(".git/hooks/pre-commit")
+        );
+        assert_eq!(host(r"C:\code\repo"), PathBuf::from(r"C:\code\repo"));
+        assert_eq!(
+            host(r"\\server\share\x"),
+            PathBuf::from(r"\\server\share\x")
+        );
+    }
+
+    #[test]
+    fn translated_paths_round_trip_through_the_arguments() {
+        for linux in ["/home/ana/repo", "/srv/x y/ñ", "/mnt/c/code"] {
+            let host = host_path("Ubuntu", Path::new(linux));
+            assert_eq!(translate_arg(host.as_os_str(), "Ubuntu"), linux);
+        }
+    }
+
+    #[test]
+    fn nothing_is_translated_outside_windows() {
+        let path = Path::new(r"\\wsl.localhost\Ubuntu\home\ana\repo");
+        assert_eq!(on_host(path).is_some(), cfg!(windows));
     }
 }
