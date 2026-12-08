@@ -900,6 +900,14 @@ impl Workspace {
             None,
             Some((t("menu.copy_path"), copy)),
         ];
+        // Parche de solo este archivo en el commit (OP-16); no en una
+        // comparación.
+        if !workdir && base.is_none() {
+            entries.push(Some(crate::modules_ui::file_patch_entry(
+                Some(commit),
+                path,
+            )));
+        }
         // «Ver en <proveedor>» el archivo en ese commit (HOST-06).
         if !workdir {
             let rev = commit.to_string();

@@ -410,3 +410,37 @@ fn multi_selection_compares_pairs_and_ranges(cx: &mut TestAppContext) {
         assert!(matches!(r.comparison(), CompareState::None));
     });
 }
+
+#[gpui::test]
+fn shift_arrows_extend_and_shrink_the_range(cx: &mut TestAppContext) {
+    use crate::NodeId;
+    use freekraken_git::Oid;
+
+    let repo = TestRepo::new();
+    let root: Oid = repo.commit("a.txt", "a\n", "Raíz").parse().unwrap();
+    let one: Oid = repo.commit("b.txt", "b\n", "Uno").parse().unwrap();
+    let two: Oid = repo.commit("c.txt", "c\n", "Dos").parse().unwrap();
+    let entity = open(cx, &repo);
+
+    entity.update(cx, |r, cx| r.select(NodeId::Commit(two), cx));
+    // Mayús+↓ dos veces: el tramo baja hasta la raíz.
+    entity.update(cx, |r, cx| r.extend_selection(1, cx));
+    entity.update(cx, |r, cx| r.extend_selection(1, cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selection(), vec![two, one, root]);
+        assert_eq!(r.selection_cursor(), Some(NodeId::Commit(root)));
+    });
+    // Más allá del final no hace nada.
+    entity.update(cx, |r, cx| r.extend_selection(1, cx));
+    entity.read_with(cx, |r, _| assert_eq!(r.selection().len(), 3));
+    // Mayús+↑ encoge el tramo y, al volver al seleccionado, queda solo él.
+    entity.update(cx, |r, cx| r.extend_selection(-1, cx));
+    entity.read_with(cx, |r, _| assert_eq!(r.selection(), vec![two, one]));
+    entity.update(cx, |r, cx| r.extend_selection(-1, cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert_eq!(r.selection(), vec![two]);
+        assert_eq!(r.selection_cursor(), Some(NodeId::Commit(two)));
+    });
+}

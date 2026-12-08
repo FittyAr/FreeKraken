@@ -808,6 +808,7 @@ impl Workspace {
                         ),
                     )));
                 }
+                entries.extend(self.worktree_entries(path, *main, cx));
                 if !main && !current {
                     entries.push(Some((
                         t("menu.remove_worktree"),
@@ -844,6 +845,7 @@ impl Workspace {
                     t("menu.update_submodules"),
                     op(Operation::UpdateSubmodules),
                 )));
+                entries.extend(self.submodule_admin_entries(path, cx));
                 entries.push(None);
                 entries.push(Some((
                     t("menu.copy_path"),

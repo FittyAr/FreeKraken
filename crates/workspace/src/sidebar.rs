@@ -232,12 +232,17 @@ impl Workspace {
                         current: snapshot.info.workdir.as_deref() == Some(w.path.as_path()),
                     }),
                     ..Leaf::plain(
-                        IconName::FolderGit2,
-                        w.path.file_name().map_or_else(
-                            || w.path.display().to_string(),
-                            |n| n.to_string_lossy().into_owned(),
+                        if w.locked {
+                            IconName::KeyRound
+                        } else {
+                            IconName::FolderGit2
+                        },
+                        crate::worktrees_ui::worktree_name(&w.path),
+                        crate::worktrees_ui::worktree_detail(
+                            w.branch.as_deref(),
+                            w.locked,
+                            self.worktree_lock_reason(&w.path),
                         ),
-                        w.branch.clone(),
                         w.head,
                     )
                 })
@@ -650,7 +655,7 @@ impl Workspace {
                 row.drag_over::<DraggedCommit>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                     .on_drop(
                         cx.listener(move |this, dragged: &DraggedCommit, window, cx| {
-                            this.on_commit_dropped(dragged, &target, window, cx);
+                            this.on_commit_dropped(dragged, &target, None, window, cx);
                         }),
                     )
             })

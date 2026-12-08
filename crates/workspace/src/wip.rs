@@ -1537,6 +1537,7 @@ fn wip_file_row(
                 .child(file.status.letter().to_string()),
         )
         .child(div().flex_1().min_w_0().truncate().child(path))
+        .children(crate::modules_ui::lfs_badge(view, &file.path, cx))
         .when(side == WipSide::Unstaged, |this| {
             this.child(
                 Button::new((SharedString::from(format!("{prefix}-discard")), ix))
@@ -1557,7 +1558,7 @@ fn wip_file_row(
         )
         .context_menu(move |menu, _, cx| {
             let menu = wip_file_menu(&menu_view, menu, &menu_path, side, menu_status);
-            let menu = crate::modules_ui::lfs_file_items(&menu_view, menu, &menu_path, cx);
+            let menu = crate::modules_ui::file_extra_items(&menu_view, menu, &menu_path, cx);
             let origin = crate::plugins::FileOrigin::Wip(side);
             let extra = menu_view.read(cx).plugin_file_entries(&menu_path, origin);
             crate::ref_menu::fill_menu(&menu_view, extra, menu)

@@ -280,8 +280,12 @@ impl Workspace {
                     GraphViewEvent::LabelActivated(label) => {
                         this.on_label_activated(label, window, cx);
                     }
-                    GraphViewEvent::CommitDropped { commit, target } => {
-                        this.on_commit_dropped(commit, target, window, cx);
+                    GraphViewEvent::CommitDropped {
+                        commit,
+                        target,
+                        onto,
+                    } => {
+                        this.on_commit_dropped(commit, target, Some(*onto), window, cx);
                     }
                     GraphViewEvent::ColumnsChanged(layout) => {
                         let db_id = this

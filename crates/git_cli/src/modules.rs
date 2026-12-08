@@ -190,6 +190,278 @@ impl GitCli {
     }
 }
 
+/// URL y rama que declara un submódulo en `.gitmodules`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubmoduleConfig {
+    pub url: Option<String>,
+    pub branch: Option<String>,
+}
+
+/// Estado de los filtros de Git LFS en la configuración de git (los que
+/// escribe `git lfs install`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfsFilters {
+    /// Con los valores de la versión actual de Git LFS.
+    Current,
+    /// Sin filtros: Git LFS no está inicializado.
+    Missing,
+    /// Con valores de una versión antigua (`git lfs install` los actualiza).
+    Outdated,
+    /// Con valores que no son de Git LFS (hace falta `--force`).
+    Custom,
+}
+
+/// Valores que espera Git LFS en `filter.lfs.*`: `clean`, `smudge`,
+/// `process` y `required`.
+const LFS_FILTERS: [(&str, &str); 4] = [
+    ("clean", "git-lfs clean -- %f"),
+    ("smudge", "git-lfs smudge -- %f"),
+    ("process", "git-lfs filter-process"),
+    ("required", "true"),
+];
+
+/// Clasifica los valores de `filter.lfs.{clean,smudge,process,required}`.
+/// El programa puede llevar ruta (`/usr/bin/git-lfs`, `git-lfs.exe`).
+pub fn lfs_filters_state(values: [Option<&str>; 4]) -> LfsFilters {
+    if values.iter().all(Option::is_none) {
+        return LfsFilters::Missing;
+    }
+    let matches = |value: &str, expected: &str| {
+        let Some((_, args)) = expected.split_once(' ') else {
+            return value.eq_ignore_ascii_case(expected);
+        };
+        value
+            .strip_suffix(args)
+            .map(|program| program.trim_end().trim_end_matches(".exe"))
+            .is_some_and(|program| {
+                program == "git-lfs"
+                    || program.ends_with("/git-lfs")
+                    || program.ends_with("\\git-lfs")
+            })
+    };
+    let current = values
+        .iter()
+        .zip(LFS_FILTERS)
+        .all(|(value, (_, expected))| value.is_some_and(|v| matches(v.trim(), expected)));
+    if current {
+        return LfsFilters::Current;
+    }
+    // Los valores que dejan versiones viejas siguen llamando a git-lfs.
+    let from_lfs = values
+        .iter()
+        .take(3)
+        .flatten()
+        .all(|v| v.contains("git-lfs"));
+    if from_lfs {
+        LfsFilters::Outdated
+    } else {
+        LfsFilters::Custom
+    }
+}
+
+/// Archivos con `filter=lfs` en la salida de `git check-attr -z`.
+fn lfs_paths_in(check_attr: &str) -> Vec<PathBuf> {
+    let fields: Vec<&str> = check_attr.split('\0').collect();
+    fields
+        .chunks(3)
+        .filter(|f| f.len() == 3 && f[2] == "lfs")
+        .map(|f| PathBuf::from(f[0]))
+        .collect()
+}
+
+/// Una URL o una ruta de submódulo que se pasa a git no puede parecer una
+/// opción ni estar vacía.
+fn check_submodule_arg(arg: &str) -> Result<()> {
+    if arg.trim().is_empty() || arg.starts_with('-') {
+        return Err(GitError::Backend(format!("argumento no válido: {arg}")));
+    }
+    Ok(())
+}
+
+/// Nombre de rama de un submódulo: sin espacios ni aspecto de opción.
+fn check_submodule_branch(branch: &str) -> Result<()> {
+    check_submodule_arg(branch)?;
+    if branch.contains(char::is_whitespace) {
+        return Err(GitError::Backend(format!("rama no válida: {branch}")));
+    }
+    Ok(())
+}
+
+impl GitCli {
+    // ── Submódulos: añadir, editar, borrar ─────────────────────────────────
+
+    /// Añade el submódulo `url` en `path` (opcionalmente siguiendo
+    /// `branch`). Deja `.gitmodules` y la ruta preparados para el commit.
+    pub fn submodule_add(
+        &self,
+        url: &str,
+        path: &Path,
+        branch: Option<&str>,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        check_submodule_arg(url)?;
+        check_submodule_arg(&path.to_string_lossy())?;
+        let mut args: Vec<std::ffi::OsString> = vec!["submodule".into(), "add".into()];
+        args.push("--progress".into());
+        if let Some(branch) = branch.map(str::trim).filter(|b| !b.is_empty()) {
+            check_submodule_branch(branch)?;
+            args.push("-b".into());
+            args.push(branch.into());
+        }
+        args.push("--".into());
+        args.push(url.trim().into());
+        args.push(path.as_os_str().to_owned());
+        self.run_with_progress(&args, cancel, on_progress)
+    }
+
+    /// URL y rama del submódulo `name` en `.gitmodules`.
+    pub fn submodule_config(&self, name: &str) -> SubmoduleConfig {
+        let get = |key: &str| {
+            let key = format!("submodule.{name}.{key}");
+            self.run(&["config", "-f", ".gitmodules", "--get", &key], None)
+                .ok()
+                .map(|out| out.stdout.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        SubmoduleConfig {
+            url: get("url"),
+            branch: get("branch"),
+        }
+    }
+
+    /// Cambia la URL y la rama del submódulo `name` (en `path`) en
+    /// `.gitmodules`, sincroniza su configuración (`submodule sync`) y
+    /// prepara `.gitmodules` para el commit. Sin rama se quita la que
+    /// tuviera.
+    pub fn submodule_edit(
+        &self,
+        name: &str,
+        path: &Path,
+        url: &str,
+        branch: Option<&str>,
+    ) -> Result<CmdOutput> {
+        check_submodule_arg(name)?;
+        check_submodule_arg(url)?;
+        let file = ["config", "-f", ".gitmodules"];
+        let url_key = format!("submodule.{name}.url");
+        let mut args: Vec<&str> = file.to_vec();
+        args.extend(["--", &url_key, url.trim()]);
+        self.run(&args, None)?;
+        let branch_key = format!("submodule.{name}.branch");
+        match branch.map(str::trim).filter(|b| !b.is_empty()) {
+            Some(branch) => {
+                check_submodule_branch(branch)?;
+                let mut args: Vec<&str> = file.to_vec();
+                args.extend(["--", &branch_key, branch]);
+                self.run(&args, None)?;
+            }
+            None if self.submodule_config(name).branch.is_some() => {
+                let mut args: Vec<&str> = file.to_vec();
+                args.extend(["--unset-all", "--", &branch_key]);
+                self.run(&args, None)?;
+            }
+            None => {}
+        }
+        let sync: Vec<std::ffi::OsString> = vec![
+            "submodule".into(),
+            "sync".into(),
+            "--".into(),
+            path.as_os_str().to_owned(),
+        ];
+        self.run(&sync, None)?;
+        self.run(&["add", "--", ".gitmodules"], None)
+    }
+
+    /// Quita el submódulo de `path`: lo desinicializa (vacía su carpeta) y
+    /// lo borra del índice y de `.gitmodules`. Git conserva su repo en
+    /// `.git/modules` para poder volver a commits antiguos.
+    pub fn submodule_remove(&self, path: &Path) -> Result<CmdOutput> {
+        check_submodule_arg(&path.to_string_lossy())?;
+        let with = |cmd: &[&str]| {
+            let mut args: Vec<std::ffi::OsString> = cmd.iter().map(Into::into).collect();
+            args.push("--".into());
+            args.push(path.as_os_str().to_owned());
+            args
+        };
+        self.run(&with(&["submodule", "deinit", "-f"]), None)?;
+        self.run(&with(&["rm", "-f"]), None)
+    }
+
+    /// Si los submódulos se actualizan solos al cambiar de rama, hacer
+    /// pull o checkout (`submodule.recurse` en la configuración local).
+    pub fn submodules_follow(&self) -> bool {
+        self.local_config_get("submodule.recurse")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    }
+
+    /// Activa o desactiva `submodule.recurse` en la configuración local.
+    pub fn set_submodules_follow(&self, follow: bool) -> Result<CmdOutput> {
+        self.set_local_config(&[(
+            "submodule.recurse".to_owned(),
+            follow.then(|| "true".to_owned()),
+        )])?;
+        Ok(CmdOutput::default())
+    }
+
+    // ── Git LFS: prune, filtros y archivos ─────────────────────────────────
+
+    /// Si el binario `git-lfs` está instalado.
+    pub fn lfs_installed(&self) -> bool {
+        self.run(&["lfs", "version"], None).is_ok()
+    }
+
+    /// Estado de los filtros `filter.lfs.*` en la configuración efectiva
+    /// (global o del sistema).
+    pub fn lfs_filters(&self) -> LfsFilters {
+        let values = LFS_FILTERS.map(|(key, _)| {
+            self.run(&["config", "--get", &format!("filter.lfs.{key}")], None)
+                .ok()
+                .map(|out| out.stdout.trim().to_owned())
+        });
+        lfs_filters_state([
+            values[0].as_deref(),
+            values[1].as_deref(),
+            values[2].as_deref(),
+            values[3].as_deref(),
+        ])
+    }
+
+    /// Escribe los filtros de Git LFS en la configuración global según su
+    /// estado: sin ellos, `git lfs install` (también instala los hooks del
+    /// repo); con valores antiguos, los actualiza; con valores ajenos, los
+    /// sustituye (`--force`).
+    pub fn lfs_install(&self, state: LfsFilters) -> Result<CmdOutput> {
+        let args: &[&str] = match state {
+            LfsFilters::Missing => &["lfs", "install"],
+            LfsFilters::Outdated | LfsFilters::Current => &["lfs", "install", "--skip-repo"],
+            LfsFilters::Custom => &["lfs", "install", "--skip-repo", "--force"],
+        };
+        self.run(args, None)
+    }
+
+    /// Borra las copias locales de archivos LFS antiguos que ya no hacen
+    /// falta (`git lfs prune`).
+    pub fn lfs_prune(&self) -> Result<CmdOutput> {
+        self.run(&["lfs", "prune"], None)
+    }
+
+    /// De `paths` (relativas al árbol de trabajo), las que van por Git LFS
+    /// (`filter=lfs` en sus atributos).
+    pub fn lfs_files(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.to_string_lossy().as_bytes());
+            input.push(0);
+        }
+        self.run(&["check-attr", "-z", "--stdin", "filter"], Some(&input))
+            .map_or_default(|out| lfs_paths_in(&out.stdout))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use freekraken_test_support::TestRepo;
@@ -314,5 +586,164 @@ mod tests {
         assert_eq!(git.lfs_tracked_patterns(), vec!["*.psd"]);
         git.lfs_untrack("*.psd").unwrap();
         assert!(git.lfs_tracked_patterns().is_empty());
+    }
+
+    /// `cli` con permiso para clonar por `file://` (lo piden los submódulos).
+    fn cli_file(repo: &TestRepo) -> GitCli {
+        cli(repo)
+            .with_env("GIT_CONFIG_COUNT", "1")
+            .with_env("GIT_CONFIG_KEY_0", "protocol.file.allow")
+            .with_env("GIT_CONFIG_VALUE_0", "always")
+    }
+
+    #[test]
+    fn adds_edits_and_removes_a_submodule() {
+        let lib = TestRepo::new();
+        lib.commit("lib.txt", "1\n", "Lib");
+        lib.git(&["branch", "estable"]);
+        let other = TestRepo::new();
+        other.commit("otro.txt", "1\n", "Otro");
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n", "Base");
+        let git = cli_file(&repo);
+        let never = AtomicBool::new(false);
+        let url = lib.path().display().to_string();
+
+        assert!(
+            git.submodule_add("-x", Path::new("libs/lib"), None, &never, &mut |_| {})
+                .is_err()
+        );
+        git.submodule_add(
+            &url,
+            Path::new("libs/lib"),
+            Some("estable"),
+            &never,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(repo.path().join("libs/lib/lib.txt").exists());
+        // `.gitmodules` y la ruta quedan preparados.
+        let staged = repo.git(&["diff", "--cached", "--name-only"]);
+        assert_eq!(staged, ".gitmodules\nlibs/lib");
+        let config = git.submodule_config("libs/lib");
+        assert_eq!(config.branch.as_deref(), Some("estable"));
+        assert_eq!(config.url.as_deref(), Some(url.as_str()));
+        repo.commit_staged("Añade lib");
+
+        // Editar cambia la URL (también en la configuración del repo) y
+        // quita la rama.
+        let new_url = other.path().display().to_string();
+        git.submodule_edit("libs/lib", Path::new("libs/lib"), &new_url, None)
+            .unwrap();
+        let config = git.submodule_config("libs/lib");
+        assert_eq!(config.url.as_deref(), Some(new_url.as_str()));
+        assert_eq!(config.branch, None);
+        assert_eq!(
+            repo.git(&["config", "--get", "submodule.libs/lib.url"]),
+            new_url
+        );
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            ".gitmodules"
+        );
+        repo.commit_staged("Cambia la URL");
+
+        // Borrar lo quita del índice, de `.gitmodules` y del disco.
+        git.submodule_remove(Path::new("libs/lib")).unwrap();
+        assert!(!repo.path().join("libs/lib/lib.txt").exists());
+        assert!(git.submodule_status().unwrap().is_empty());
+        let gitmodules = std::fs::read_to_string(repo.path().join(".gitmodules")).unwrap();
+        assert!(!gitmodules.contains("libs/lib"), "{gitmodules}");
+    }
+
+    #[test]
+    fn follows_submodules_with_submodule_recurse() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n", "Base");
+        let git = cli(&repo);
+        assert!(!git.submodules_follow());
+        git.set_submodules_follow(true).unwrap();
+        assert!(git.submodules_follow());
+        assert_eq!(repo.git(&["config", "--get", "submodule.recurse"]), "true");
+        git.set_submodules_follow(false).unwrap();
+        assert!(!git.submodules_follow());
+    }
+
+    #[test]
+    fn classifies_lfs_filters() {
+        let current = [
+            Some("git-lfs clean -- %f"),
+            Some("git-lfs smudge -- %f"),
+            Some("git-lfs filter-process"),
+            Some("true"),
+        ];
+        assert_eq!(lfs_filters_state(current), LfsFilters::Current);
+        assert_eq!(lfs_filters_state([None; 4]), LfsFilters::Missing);
+        // Con ruta al programa (como en Windows) también vale.
+        let windows = [
+            Some("C:\\Git\\mingw64\\bin\\git-lfs.exe clean -- %f"),
+            Some("/usr/bin/git-lfs smudge -- %f"),
+            Some("git-lfs.exe filter-process"),
+            Some("TRUE"),
+        ];
+        assert_eq!(lfs_filters_state(windows), LfsFilters::Current);
+        // Valores de versiones antiguas: sin `--` y sin `process`.
+        let old = [
+            Some("git-lfs clean %f"),
+            Some("git-lfs smudge %f"),
+            None,
+            Some("true"),
+        ];
+        assert_eq!(lfs_filters_state(old), LfsFilters::Outdated);
+        let custom = [Some("cat"), Some("cat"), None, None];
+        assert_eq!(lfs_filters_state(custom), LfsFilters::Custom);
+    }
+
+    #[test]
+    fn lfs_filters_prune_and_files_when_lfs_is_installed() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n", "Base");
+        let global = repo.path().join(".gitconfig-prueba");
+        std::fs::write(&global, "").unwrap();
+        let git = cli(&repo).with_env("GIT_CONFIG_GLOBAL", global.display().to_string());
+        if !git.lfs_installed() {
+            return;
+        }
+        assert_eq!(git.lfs_filters(), LfsFilters::Missing);
+        git.lfs_install(LfsFilters::Missing).unwrap();
+        assert_eq!(git.lfs_filters(), LfsFilters::Current);
+
+        // Valores antiguos se detectan y se actualizan sin `--force`.
+        repo.git(&[
+            "config",
+            "-f",
+            ".gitconfig-prueba",
+            "filter.lfs.clean",
+            "git-lfs clean %f",
+        ]);
+        assert_eq!(git.lfs_filters(), LfsFilters::Outdated);
+        git.lfs_install(LfsFilters::Outdated).unwrap();
+        assert_eq!(git.lfs_filters(), LfsFilters::Current);
+        // Los ajenos piden `--force`.
+        repo.git(&[
+            "config",
+            "-f",
+            ".gitconfig-prueba",
+            "filter.lfs.clean",
+            "cat",
+        ]);
+        assert_eq!(git.lfs_filters(), LfsFilters::Custom);
+        git.lfs_install(LfsFilters::Custom).unwrap();
+        assert_eq!(git.lfs_filters(), LfsFilters::Current);
+
+        git.lfs_track("*.bin").unwrap();
+        repo.write("datos.bin", "binario\n");
+        repo.write("nota.txt", "texto\n");
+        let lfs = git.lfs_files(&[PathBuf::from("datos.bin"), PathBuf::from("nota.txt")]);
+        assert_eq!(lfs, vec![PathBuf::from("datos.bin")]);
+        assert!(git.lfs_files(&[]).is_empty());
+        repo.git(&["add", "."]);
+        repo.commit_staged("Datos");
+        git.lfs_prune().unwrap();
     }
 }

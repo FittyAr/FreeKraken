@@ -44,6 +44,9 @@ pub(crate) struct RepoExtras {
     pub conflicts_seen: Vec<PathBuf>,
     /// La lista de archivos en conflicto está plegada.
     pub conflicts_folded: bool,
+    /// Worktrees, submódulos y LFS que se leen aparte (WT-02, SUB-02,
+    /// LFS-01, LFS-02).
+    pub structure: crate::modules_ui::StructureExtras,
     /// HEAD y punta del objetivo de la última predicción.
     key: Option<(Oid, Oid)>,
 }
@@ -292,6 +295,7 @@ impl Workspace {
         })
         .detach();
         crate::op_feedback::track_conflicts(self.extras.entry(id).or_default(), &snapshot);
+        self.refresh_structure(repo, &snapshot, cx);
 
         let extras = self.extras.entry(id).or_default();
         let target = if snapshot.in_progress.is_some() {

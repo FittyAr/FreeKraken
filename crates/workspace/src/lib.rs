@@ -72,6 +72,7 @@ mod tree;
 mod tutorial;
 mod view;
 mod wip;
+mod worktrees_ui;
 
 pub use actions::{CONTEXT, init};
 pub use agents::{AgentStatus, NewTask};

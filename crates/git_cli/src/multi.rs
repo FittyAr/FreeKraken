@@ -3,6 +3,8 @@
 //! rama nueva y la lista de commits que entrarían al fusionar (OP-07, OP-10,
 //! OP-16).
 
+use std::path::PathBuf;
+
 use freekraken_git::{GitError, Oid, Result};
 
 use crate::advanced::{RebaseAction, RebaseStep};
@@ -38,6 +40,33 @@ pub fn squash_steps(chain: &[Oid], selected: &[Oid], message: &str) -> Vec<Rebas
     steps.extend(picked.map(|c| step(RebaseAction::Fixup, c, None)));
     steps.extend(rest.into_iter().map(|c| step(RebaseAction::Pick, c, None)));
     steps
+}
+
+/// Pasos del rebase interactivo que mueven `moved` justo encima de
+/// `after` (como sus hijos), conservando el orden entre ellos. `chain` son
+/// los commits de la base (excluida) a HEAD, del más antiguo al más nuevo;
+/// si `after` no está en `chain` es la base y los movidos van primero.
+/// `None` si no hay nada que mover, alguno no está en `chain`, `after` es
+/// uno de los movidos o el orden no cambiaría.
+pub fn reorder_steps(chain: &[Oid], moved: &[Oid], after: Oid) -> Option<Vec<RebaseStep>> {
+    if moved.is_empty() || moved.contains(&after) || !moved.iter().all(|m| chain.contains(m)) {
+        return None;
+    }
+    let (picked, mut rest): (Vec<Oid>, Vec<Oid>) = chain.iter().partition(|c| moved.contains(c));
+    let at = rest.iter().position(|c| *c == after).map_or(0, |ix| ix + 1);
+    rest.splice(at..at, picked);
+    if rest == chain {
+        return None;
+    }
+    Some(
+        rest.into_iter()
+            .map(|commit| RebaseStep {
+                action: RebaseAction::Pick,
+                commit,
+                message: None,
+            })
+            .collect(),
+    )
 }
 
 impl GitCli {
@@ -129,6 +158,61 @@ impl GitCli {
             })
             .collect();
         Ok(CommitPreview { total, commits })
+    }
+
+    /// Parche con solo `paths`. De un commit, en formato `format-patch`
+    /// (con autor y mensaje: se aplica con `git am`); sin commit, los
+    /// cambios del árbol de trabajo frente a HEAD, incluidos los archivos
+    /// nuevos sin seguir (se aplica con `git apply`).
+    pub fn create_files_patch(&self, commit: Option<Oid>, paths: &[PathBuf]) -> Result<String> {
+        if paths.is_empty() {
+            return Ok(String::new());
+        }
+        let with_paths = |mut args: Vec<std::ffi::OsString>| {
+            args.push("--".into());
+            args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
+            args
+        };
+        if let Some(commit) = commit {
+            let args = with_paths(
+                [
+                    "format-patch",
+                    "-1",
+                    "--stdout",
+                    "--binary",
+                    "--end-of-options",
+                ]
+                .map(Into::into)
+                .into_iter()
+                .chain([commit.to_string().into()])
+                .collect(),
+            );
+            return Ok(self.run(&args, None)?.stdout);
+        }
+        let mut patch = self
+            .run(
+                &with_paths(["diff", "--binary", "HEAD"].map(Into::into).into()),
+                None,
+            )?
+            .stdout;
+        let untracked = self.run(
+            &with_paths(
+                ["ls-files", "-z", "--others", "--exclude-standard"]
+                    .map(Into::into)
+                    .into(),
+            ),
+            None,
+        )?;
+        for path in untracked.stdout.split('\0').filter(|p| !p.is_empty()) {
+            // `--no-index` sale con 1 cuando hay diferencias.
+            let (code, out) =
+                self.run_code(&["diff", "--binary", "--no-index", "--", "/dev/null", path])?;
+            if code.is_some_and(|c| c > 1) {
+                return Err(GitError::Backend(format!("git diff --no-index {path}")));
+            }
+            patch.push_str(&out.stdout);
+        }
+        Ok(patch)
     }
 
     /// Mensajes completos de `commits`, en el mismo orden.
@@ -292,6 +376,106 @@ mod tests {
         assert_eq!(
             git.commit_messages(&[oid(&two)]).unwrap(),
             vec!["Dos".to_owned()]
+        );
+    }
+
+    #[test]
+    fn reorder_steps_move_commits_after_the_target() {
+        let [a, b, c, d] = [1u8, 2, 3, 4].map(|n| Oid::from_bytes(&[n; 20]).unwrap());
+        let base = Oid::from_bytes(&[9; 20]).unwrap();
+        let order = |steps: Option<Vec<RebaseStep>>| {
+            steps.map(|s| s.into_iter().map(|s| s.commit).collect::<Vec<_>>())
+        };
+        // `d` justo encima de `a`.
+        assert_eq!(
+            order(reorder_steps(&[a, b, c, d], &[d], a)),
+            Some(vec![a, d, b, c])
+        );
+        // `a` y `b` (en su orden) encima de `d`.
+        assert_eq!(
+            order(reorder_steps(&[a, b, c, d], &[b, a], d)),
+            Some(vec![c, d, a, b])
+        );
+        // Sobre la base: van primero.
+        assert_eq!(
+            order(reorder_steps(&[a, b, c], &[c], base)),
+            Some(vec![c, a, b])
+        );
+        // Sin cambios, sobre sí mismo o fuera de la cadena: nada.
+        assert_eq!(order(reorder_steps(&[a, b, c], &[b], a)), None);
+        assert_eq!(order(reorder_steps(&[a, b, c], &[b], b)), None);
+        assert_eq!(order(reorder_steps(&[a, b], &[base], a)), None);
+        assert_eq!(order(reorder_steps(&[a, b], &[], a)), None);
+        let steps = reorder_steps(&[a, b], &[b], base).unwrap();
+        assert!(steps.iter().all(|s| s.action == RebaseAction::Pick));
+    }
+
+    #[test]
+    fn reorders_commits_with_an_interactive_rebase() {
+        let repo = TestRepo::new();
+        let base = repo.commit("a.txt", "a\n", "Base");
+        let one = repo.commit("b.txt", "b\n", "Uno");
+        let two = repo.commit("c.txt", "c\n", "Dos");
+        let three = repo.commit("d.txt", "d\n", "Tres");
+        let git = cli(&repo);
+        let chain = [oid(&one), oid(&two), oid(&three)];
+        let steps = reorder_steps(&chain, &[oid(&three)], oid(&base)).unwrap();
+        git.rebase_interactive(&base, &steps).unwrap();
+        assert_eq!(
+            subjects(&repo, &format!("{base}..HEAD")),
+            vec!["Dos", "Uno", "Tres"]
+        );
+    }
+
+    #[test]
+    fn file_patches_take_only_the_chosen_files() {
+        let repo = TestRepo::new();
+        let root = repo.commit("a.txt", "a\n", "Base");
+        repo.write("b.txt", "b\n");
+        repo.write("c.txt", "c\n");
+        repo.git(&["add", "."]);
+        let both = repo.commit_staged("Dos archivos");
+        let git = cli(&repo);
+
+        // De un commit: solo `b.txt`, con autor y mensaje.
+        let patch = git
+            .create_files_patch(Some(oid(&both)), &[PathBuf::from("b.txt")])
+            .unwrap();
+        assert!(patch.contains("Subject: [PATCH] Dos archivos"), "{patch}");
+        assert!(
+            patch.contains("b/b.txt") && !patch.contains("c.txt"),
+            "{patch}"
+        );
+        // También del commit raíz.
+        let patch = git
+            .create_files_patch(Some(oid(&root)), &[PathBuf::from("a.txt")])
+            .unwrap();
+        assert!(patch.contains("b/a.txt"), "{patch}");
+
+        // Del árbol de trabajo: cambios (preparados o no) y archivos nuevos.
+        repo.write("a.txt", "a2\n");
+        repo.write("c.txt", "c2\n");
+        repo.git(&["add", "c.txt"]);
+        repo.write("nuevo.txt", "n\n");
+        let files = [PathBuf::from("a.txt"), PathBuf::from("nuevo.txt")];
+        let patch = git.create_files_patch(None, &files).unwrap();
+        assert!(patch.contains("+a2") && patch.contains("+n"), "{patch}");
+        assert!(!patch.contains("c2"), "{patch}");
+        assert!(git.create_files_patch(None, &[]).unwrap().is_empty());
+
+        // El parche deshace y rehace los cambios con `git apply`.
+        repo.git(&["checkout", "--", "a.txt"]);
+        std::fs::remove_file(repo.path().join("nuevo.txt")).unwrap();
+        let file = repo.path().join("archivos.patch");
+        std::fs::write(&file, &patch).unwrap();
+        repo.git(&["apply", "archivos.patch"]);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+            "a2\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("nuevo.txt")).unwrap(),
+            "n\n"
         );
     }
 }

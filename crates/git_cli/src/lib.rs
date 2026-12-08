@@ -21,6 +21,7 @@ mod progress;
 mod rejection;
 mod runner;
 mod tasks;
+mod worktrees;
 pub mod wsl;
 
 pub use advanced::{
@@ -39,10 +40,10 @@ pub use extras::{
 pub use flow::{FinishOptions, FlowKind, GitflowConfig, PendingFinish};
 pub use journal::{HeadRef, RefState};
 pub use modules::{
-    LfsLock, SubmoduleState, SubmoduleStatus, lfs_patterns_in, parse_lfs_locks,
-    parse_submodule_status,
+    LfsFilters, LfsLock, SubmoduleConfig, SubmoduleState, SubmoduleStatus, lfs_filters_state,
+    lfs_patterns_in, parse_lfs_locks, parse_submodule_status,
 };
-pub use multi::{CommitPreview, squash_steps};
+pub use multi::{CommitPreview, reorder_steps, squash_steps};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message};
 pub use progress::{OverallProgress, Progress, ProgressKind, ProgressParser};
 pub use rejection::{
@@ -50,6 +51,7 @@ pub use rejection::{
 };
 pub use runner::{CmdOutput, GitCli};
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};
+pub use worktrees::{parse_worktree_locks, renamed_worktree_path};
 
 #[cfg(test)]
 mod tests;
