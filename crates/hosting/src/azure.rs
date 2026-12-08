@@ -839,7 +839,7 @@ impl Host for Azure {
         let refname = format!("refs/heads/{branch}");
         let repo_id = self
             .http
-            .get(&Self::repo_path(repo, "").trim_end_matches('/'), &[API])?
+            .get(Self::repo_path(repo, "").trim_end_matches('/'), &[API])?
             .string("/id");
         let policies = self.http.get_all(
             &format!(

@@ -44,8 +44,7 @@ fn clone_link(v: &Value, name: &str) -> Option<String> {
 fn self_link(v: &Value) -> String {
     v.list("/links/self")
         .first()
-        .map(|l| l.string("/href"))
-        .unwrap_or_default()
+        .map_or_default(|l| l.string("/href"))
 }
 
 /// Dueño de un repo de la API: la clave del proyecto (`~usuario` en los
@@ -93,7 +92,7 @@ fn pull_of(v: &Value) -> PullRequest {
             _ => PrState::Open,
         },
         draft: v.bool_at("/draft"),
-        author: v.pointer("/author/user").map(login).unwrap_or_default(),
+        author: v.pointer("/author/user").map_or_default(login),
         source_branch: v.string("/fromRef/displayId"),
         target_branch: v.string("/toRef/displayId"),
         from_fork,
@@ -298,7 +297,7 @@ impl Host for BitbucketServer {
             .filter(|a| a.get("commentAnchor").is_none_or(Value::is_null))
             .filter_map(|a| a.get("comment"))
             .map(|c| Comment {
-                author: c.pointer("/author").map(login).unwrap_or_default(),
+                author: c.pointer("/author").map_or_default(login),
                 body: c.string("/text"),
                 created: seconds(c, "/createdDate"),
                 author_avatar: None,
@@ -438,7 +437,7 @@ impl Host for BitbucketServer {
                     _ => return None,
                 };
                 Some(Review {
-                    author: p.get("user").map(login).unwrap_or_default(),
+                    author: p.get("user").map_or_default(login),
                     verdict,
                     body: String::new(),
                     submitted: 0,
@@ -503,7 +502,7 @@ impl Host for BitbucketServer {
                     .then(|| anchor.u64_at("/line"))
                     .flatten();
                 Some(ReviewComment {
-                    author: comment.pointer("/author").map(login).unwrap_or_default(),
+                    author: comment.pointer("/author").map_or_default(login),
                     author_avatar: None,
                     body: comment.string("/text"),
                     path: anchor.string("/path"),

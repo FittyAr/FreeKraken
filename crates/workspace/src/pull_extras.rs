@@ -127,7 +127,12 @@ impl Workspace {
     // ── Sugerencias de código (PR-03) ──────────────────────────────────────
 
     /// Sugerencias de los comentarios de revisión del PR abierto, con
-    /// «Aplicar» si la rama del PR es la activa.
+    /// «Aplicar» si la rama del PR es la activa, y casillas para aplicar
+    /// varias en un commit.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "cabecera con el commit en lote y una fila por sugerencia"
+    )]
     pub(crate) fn render_suggestions(
         &self,
         source_branch: &str,
@@ -160,8 +165,7 @@ impl Workspace {
             .hosting
             .view
             .as_ref()
-            .map(|v| v.picked.clone())
-            .unwrap_or_default();
+            .map_or_default(|v| v.picked.clone());
         let picked_count = picked.len();
         let rows = suggestions.into_iter().enumerate().map(|(ix, suggestion)| {
             let lines = if suggestion.start == suggestion.end {
@@ -338,16 +342,16 @@ impl Workspace {
                     .push(suggestion);
             }
             // Primero se calcula todo; solo si todo cabe se escribe.
-            let mut updates = Vec::with_capacity(by_path.len());
+            let mut pending = Vec::with_capacity(by_path.len());
             for (path, list) in &by_path {
                 let file = root.join(path);
                 let content = std::fs::read_to_string(&file).map_err(|err| err.to_string())?;
                 let updated = apply_suggestions(&content, list)
                     .ok_or_else(|| t_with("pulls.suggestions_conflict", &[("path", path)]))?;
-                updates.push((file, std::path::PathBuf::from(path), updated));
+                pending.push((file, std::path::PathBuf::from(path), updated));
             }
-            let mut paths = Vec::with_capacity(updates.len());
-            for (file, path, updated) in updates {
+            let mut paths = Vec::with_capacity(pending.len());
+            for (file, path, updated) in pending {
                 std::fs::write(&file, updated).map_err(|err| err.to_string())?;
                 paths.push(path);
             }
