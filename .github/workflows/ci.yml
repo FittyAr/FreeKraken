@@ -53,6 +53,12 @@ jobs:
       - uses: ./.github/actions/jj
       - run: cargo nextest run --workspace --locked --profile ci
       - run: cargo test --workspace --doc --locked
+      # El corrector con diccionarios Hunspell reales (no los de prueba).
+      - name: Corrector con diccionarios reales
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends hunspell-en-us hunspell-es
+          cargo nextest run -p freekraken-spell --locked --profile ci --run-ignored only real_dictionaries
 
   supply-chain:
     name: Dependencias
