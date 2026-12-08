@@ -276,6 +276,7 @@ impl Workspace {
             | "palette.agents"
             | "palette.new_task"
             | "palette.close_tab"
+            | "palette.repo_settings"
             | "palette.filter_refs" => tab.is_some(),
             _ => true,
         }
@@ -373,6 +374,11 @@ impl Workspace {
                     "palette.apply_patch_worktree",
                     IconName::FileText,
                     Box::new(crate::actions::ApplyPatchToWorkingTree),
+                ),
+                action(
+                    "palette.repo_settings",
+                    IconName::Settings,
+                    Box::new(crate::actions::RepoSettings),
                 ),
                 action(
                     "palette.update_submodules",

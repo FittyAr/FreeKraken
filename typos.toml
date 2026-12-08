@@ -78,6 +78,9 @@ requiere = "requiere"
 posible = "posible"
 importan = "importan"
 frase = "frase"
+calcularon = "calcularon"
+copie = "copie"
+extensiones = "extensiones"
 
 [files]
 # La prosa en español (Markdown) no se revisa; solo código y configuración.

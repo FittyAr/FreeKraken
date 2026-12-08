@@ -497,6 +497,7 @@ impl Workspace {
                 self.reload_workdir_diff(repo, window, cx);
                 self.plugins_on_snapshot(repo, cx);
                 self.agents_on_snapshot(repo, cx);
+                self.daily_on_snapshot(repo, cx);
             }
             // La comparación con el árbol de trabajo se recalculó.
             RepoEvent::DetailChanged => self.reload_workdir_diff(repo, window, cx),
@@ -572,6 +573,15 @@ impl Workspace {
             DiffViewEvent::External { path, commit, base } => {
                 let (path, commit, base) = (path.clone(), *commit, *base);
                 self.launch_difftool(&path, commit, base, window, cx);
+            }
+            DiffViewEvent::StashPatch { patch } => {
+                self.run_operation(
+                    Operation::StashPatch {
+                        patch: patch.clone(),
+                        message: None,
+                    },
+                    cx,
+                );
             }
             DiffViewEvent::ApplyPatch {
                 patch,

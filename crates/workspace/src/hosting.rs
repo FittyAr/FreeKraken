@@ -877,6 +877,7 @@ impl Workspace {
                                     remote_branch: None,
                                     set_upstream: true,
                                     force_with_lease: false,
+                                    follow_tags: false,
                                 },
                             ),
                         });

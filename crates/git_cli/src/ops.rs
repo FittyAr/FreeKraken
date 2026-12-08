@@ -65,6 +65,9 @@ pub struct PushOptions {
     pub remote_branch: Option<String>,
     pub set_upstream: bool,
     pub force_with_lease: bool,
+    /// Publicar también los tags anotados de los commits que se suben
+    /// (`--follow-tags`, TAG-02).
+    pub follow_tags: bool,
 }
 
 /// Tipo de reset.
@@ -360,7 +363,26 @@ impl GitCli {
     /// actual. Al llegar a una rama con el árbol limpio, se vuelve a aplicar
     /// su stash automático, si tiene.
     pub fn checkout(&self, target: &str, detach: bool, changes: LocalChanges) -> Result<CmdOutput> {
-        let mut args = vec!["switch", "-q"];
+        self.checkout_with_progress(
+            target,
+            detach,
+            changes,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+    }
+
+    /// Como [`Self::checkout`], informando del avance al actualizar los
+    /// archivos (repos grandes, BR-12).
+    pub fn checkout_with_progress(
+        &self,
+        target: &str,
+        detach: bool,
+        changes: LocalChanges,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        let mut args = vec!["switch", "-q", "--progress"];
         if detach {
             args.push("--detach");
         }
@@ -372,7 +394,7 @@ impl GitCli {
             }
         }
         args.extend(["--end-of-options", target]);
-        let output = self.run(&args, None)?;
+        let output = self.run_with_progress(&args, cancel, on_progress)?;
         if !detach {
             self.restore_branch_stash(target)?;
         }
@@ -613,6 +635,9 @@ impl GitCli {
         }
         if options.force_with_lease {
             args.push("--force-with-lease".into());
+        }
+        if options.follow_tags {
+            args.push("--follow-tags".into());
         }
         let remote_branch = options.remote_branch.as_deref().unwrap_or(&options.branch);
         args.extend([

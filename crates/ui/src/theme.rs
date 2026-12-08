@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use freekraken_settings::{Density, ThemeChoice};
+use freekraken_settings::{Density, NotificationPosition, ThemeChoice};
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Pixels, SharedString, Window, px};
 
@@ -113,6 +113,26 @@ pub fn apply_theme(choice: ThemeChoice, window: Option<&mut Window>, cx: &mut Ap
         ThemeChoice::Light => Theme::change(ThemeMode::Light, window, cx),
         ThemeChoice::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
+}
+
+/// Esquina de la ventana de las notificaciones (NOTIF-02). Abajo se deja
+/// sitio para la barra de estado.
+pub fn set_notification_position(position: NotificationPosition, cx: &mut App) {
+    use gpui_kit::Anchor;
+    if !cx.has_global::<Theme>() {
+        return;
+    }
+    let anchor = match position {
+        NotificationPosition::TopRight => Anchor::TopRight,
+        NotificationPosition::TopLeft => Anchor::TopLeft,
+        NotificationPosition::TopCenter => Anchor::TopCenter,
+        NotificationPosition::BottomRight => Anchor::BottomRight,
+        NotificationPosition::BottomLeft => Anchor::BottomLeft,
+        NotificationPosition::BottomCenter => Anchor::BottomCenter,
+    };
+    let settings = &mut Theme::global_mut(cx).notification;
+    settings.placement = anchor;
+    settings.margins.bottom = px(40.);
 }
 
 /// Alterna entre claro y oscuro y devuelve la nueva elección.

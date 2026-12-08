@@ -106,6 +106,21 @@ pub struct Appearance {
     /// Las pestañas de los worktrees de un repo van juntas, con un borde
     /// común, y se mueven a la vez.
     pub group_worktree_tabs: bool,
+    /// Esquina de la ventana donde aparecen las notificaciones.
+    pub notification_position: NotificationPosition,
+}
+
+/// Dónde aparecen las notificaciones dentro de la ventana (NOTIF-02).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationPosition {
+    #[default]
+    TopRight,
+    TopLeft,
+    TopCenter,
+    BottomRight,
+    BottomLeft,
+    BottomCenter,
 }
 
 impl Default for Appearance {
@@ -118,6 +133,7 @@ impl Default for Appearance {
             zoom: 1.0,
             custom_theme: None,
             group_worktree_tabs: true,
+            notification_position: NotificationPosition::TopRight,
         }
     }
 }
@@ -321,6 +337,43 @@ pub struct GitSettings {
     /// Tras cada fetch, borrar las ramas locales ya fusionadas cuyo
     /// upstream desapareció del remoto (por ejemplo, al fusionar su PR).
     pub prune_gone_branches: bool,
+    /// Al hacer push, publicar también los tags anotados de los commits que
+    /// se suben (`--follow-tags`).
+    pub follow_tags: bool,
+    /// Revisar la ortografía del mensaje de commit.
+    pub spell_check: bool,
+    /// Idiomas del corrector (`es`, `en_US`…). Vacío: el de la interfaz y
+    /// el inglés.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spell_languages: Vec<String>,
+    /// Proxy de las operaciones de red de git.
+    pub proxy: ProxyMode,
+    /// Proxy manual (`http://host:puerto`), con `proxy = "manual"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
+    /// Usar Git Credential Manager como credential helper (si está
+    /// instalado), en lugar de los configurados en git.
+    pub credential_manager: bool,
+    /// Ejecutar git (y sus hooks) con las variables de entorno del shell de
+    /// inicio de sesión del usuario (`PATH` de nvm, pyenv…). Solo en Linux
+    /// y macOS.
+    pub login_shell_env: bool,
+}
+
+/// Proxy para git (AUTH-06).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    /// El del sistema (variables de entorno o la configuración del
+    /// escritorio); si no hay, sin proxy.
+    #[default]
+    System,
+    /// Lo que diga la configuración de git (`http.proxy`), sin tocarla.
+    Git,
+    /// Sin proxy, aunque el sistema o git tengan uno.
+    None,
+    /// El de `proxy_url`.
+    Manual,
 }
 
 impl Default for GitSettings {
@@ -336,6 +389,13 @@ impl Default for GitSettings {
             auto_fast_forward: true,
             confirm_force_push: true,
             prune_gone_branches: false,
+            follow_tags: false,
+            spell_check: true,
+            spell_languages: Vec::new(),
+            proxy: ProxyMode::System,
+            proxy_url: None,
+            credential_manager: false,
+            login_shell_env: true,
         }
     }
 }

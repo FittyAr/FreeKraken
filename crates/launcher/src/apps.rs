@@ -90,9 +90,28 @@ const CANDIDATES: &[Candidate] = &[
     editor("pycharm", "PyCharm", &["pycharm", "charm"], Some("PyCharm")),
     editor("webstorm", "WebStorm", &["webstorm"], Some("WebStorm")),
     editor("clion", "CLion", &["clion"], Some("CLion")),
+    editor("goland", "GoLand", &["goland"], Some("GoLand")),
+    editor("phpstorm", "PhpStorm", &["phpstorm"], Some("PhpStorm")),
+    editor("rider", "Rider", &["rider"], Some("Rider")),
+    editor("rubymine", "RubyMine", &["rubymine"], Some("RubyMine")),
+    editor("datagrip", "DataGrip", &["datagrip"], Some("DataGrip")),
+    editor(
+        "android-studio",
+        "Android Studio",
+        &["studio", "android-studio", "studio64.exe"],
+        Some("Android Studio"),
+    ),
     editor("fleet", "Fleet", &["fleet"], Some("Fleet")),
     editor("lapce", "Lapce", &["lapce"], Some("Lapce")),
     editor("kate", "Kate", &["kate"], None),
+    // Neovim con interfaz gráfica: el `nvim` de terminal necesita una
+    // terminal y se configura como editor personalizado.
+    editor(
+        "neovim",
+        "Neovim",
+        &["neovide", "nvim-qt", "gnvim"],
+        Some("Neovide"),
+    ),
     editor(
         "gedit",
         "Editor de texto (gedit)",
@@ -113,6 +132,21 @@ const CANDIDATES: &[Candidate] = &[
         None,
     ),
     terminal("cmd", "Símbolo del sistema", &["cmd"], &["/K"], None),
+    terminal(
+        "git-bash",
+        "Git Bash",
+        &["git-bash", "git-bash.exe"],
+        &["--cd={path}"],
+        None,
+    ),
+    terminal("wsl", "WSL", &["wsl.exe"], &["--cd", "{path}"], None),
+    terminal(
+        "kgx",
+        "Consola de GNOME",
+        &["kgx"],
+        &["--working-directory={path}"],
+        None,
+    ),
     terminal(
         "gnome-terminal",
         "GNOME Terminal",
@@ -189,7 +223,12 @@ pub fn detect(kind: AppKind) -> Vec<ExternalApp> {
         .iter()
         .filter(|c| c.kind == kind)
         .filter_map(|c| {
-            if let Some(program) = c.commands.iter().find_map(|cmd| which::which(cmd).ok()) {
+            let program = c
+                .commands
+                .iter()
+                .find_map(|cmd| which::which(cmd).ok())
+                .or_else(|| windows_install(c.id));
+            if let Some(program) = program {
                 return Some(ExternalApp {
                     id: c.id.to_owned(),
                     name: c.name.to_owned(),
@@ -212,12 +251,35 @@ pub fn detect(kind: AppKind) -> Vec<ExternalApp> {
         .collect()
 }
 
+/// Ruta de instalación habitual en Windows de las apps que no suelen estar
+/// en el `PATH` (Git Bash).
+fn windows_install(id: &str) -> Option<PathBuf> {
+    if !cfg!(windows) || id != "git-bash" {
+        return None;
+    }
+    ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .flat_map(|base| {
+            let base = PathBuf::from(base);
+            [
+                base.join("Git").join("git-bash.exe"),
+                base.join("Programs").join("Git").join("git-bash.exe"),
+            ]
+        })
+        .find(|p| p.is_file())
+}
+
+/// Marcador alternativo de la ruta en las líneas de comando personalizadas.
+const TARGET_PATH: &str = "%TARGET_PATH%";
+
 /// App a partir de una línea de comando del usuario (`code -n {path}`).
-/// Sin `{path}`, la ruta se añade al final.
+/// `%TARGET_PATH%` equivale a `{path}`. Sin ninguno de los dos, la ruta se
+/// añade al final.
 pub fn custom_app(kind: AppKind, command_line: &str) -> Option<ExternalApp> {
     let mut words = shell_words::split(command_line).ok()?.into_iter();
     let program = PathBuf::from(words.next()?);
-    let mut args: Vec<String> = words.collect();
+    let mut args: Vec<String> = words.map(|w| w.replace(TARGET_PATH, "{path}")).collect();
     if !args.iter().any(|a| a.contains("{path}")) && kind == AppKind::Editor {
         args.push("{path}".into());
     }
@@ -290,6 +352,9 @@ mod tests {
         assert_eq!(app.program, PathBuf::from("/opt/my editor/bin"));
         assert_eq!(app.args, ["-g", "{path}:1"]);
         assert!(custom_app(AppKind::Editor, "  ").is_none());
+
+        let app = custom_app(AppKind::Terminal, "term --cwd=%TARGET_PATH%").unwrap();
+        assert_eq!(app.args, ["--cwd={path}"]);
     }
 
     #[test]

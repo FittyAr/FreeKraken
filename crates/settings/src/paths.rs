@@ -56,6 +56,12 @@ impl AppPaths {
         self.data_dir.join("plugins")
     }
 
+    /// Diccionarios Hunspell propios del corrector (`.aff` + `.dic`) y la
+    /// lista de palabras personal.
+    pub fn dictionaries_dir(&self) -> PathBuf {
+        self.config_dir.join("dictionaries")
+    }
+
     pub fn avatars_dir(&self) -> PathBuf {
         self.cache_dir.join("avatars")
     }

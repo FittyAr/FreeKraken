@@ -930,6 +930,7 @@ impl Workspace {
             remote_branch: None,
             set_upstream: true,
             force_with_lease: false,
+            follow_tags: false,
         };
         self.hosting.pending_pr = Some((repo.entity_id(), new));
         self.run_operation(Operation::Push(options), cx);

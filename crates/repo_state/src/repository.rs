@@ -666,7 +666,10 @@ impl Repository {
             label: job.label(),
             progress: None,
             network: job.is_network(),
+            cancelable: job.is_cancelable(),
+            overall: None,
         });
+        let mut overall = freekraken_git_cli::OverallProgress::new(job.progress_kind());
         let cancel = Arc::new(AtomicBool::new(false));
         self.op_cancel = cancel.clone();
         let git = self.git.clone();
@@ -686,6 +689,7 @@ impl Repository {
             while let Some(progress) = rx.next().await {
                 let alive = this.update(cx, |this, cx| {
                     if let Some(running) = &mut this.running {
+                        running.overall = Some(overall.update(&progress));
                         running.progress = Some(progress);
                         cx.emit(RepoEvent::OperationProgress);
                         cx.notify();

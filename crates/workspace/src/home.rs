@@ -14,6 +14,7 @@ use freekraken_db::Database;
 use freekraken_db::repo_groups::{self, GroupLayout};
 use freekraken_db::repositories::{self, Repository};
 use freekraken_fuzzy::Fuzzy;
+use freekraken_git_cli::GitCli;
 use freekraken_i18n::{t, t_with};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
@@ -60,6 +61,8 @@ pub(crate) struct HomeState {
     pub filter: Entity<InputState>,
     pub editing: Option<(i32, EditKind)>,
     pub edit_input: Entity<InputState>,
+    /// Rama, distancia y cambios de cada repo, por su id (REPO-04).
+    pub summaries: std::collections::HashMap<i32, freekraken_git_cli::RepoSummary>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -95,6 +98,7 @@ impl HomeState {
             filter,
             editing: None,
             edit_input,
+            summaries: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -173,9 +177,40 @@ impl Workspace {
                         this.home.repos = repos;
                         this.home.groups = groups;
                         this.home.layouts = layouts;
+                        this.refresh_repo_summaries(cx);
                     }
                     Err(err) => tracing::warn!(%err, "no se pudo leer la lista de repos"),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Lee en segundo plano la rama, la distancia al upstream y los cambios
+    /// de los repos de la lista (REPO-04). Se refresca al abrir el gestor.
+    fn refresh_repo_summaries(&mut self, cx: &mut Context<Self>) {
+        // En los tests no se lanzan procesos desde la UI.
+        if !self.services.watch_files || !self.is_home_open() {
+            return;
+        }
+        let repos: Vec<(i32, GitCli)> = self
+            .home
+            .repos
+            .iter()
+            .filter(|r| !r.missing)
+            .map(|r| (r.id, self.base_git(std::path::Path::new(&r.path))))
+            .collect();
+        let task = cx.background_spawn(async move {
+            repos
+                .into_iter()
+                .filter_map(|(id, git)| Some((id, git.repo_summary().ok()?)))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let summaries = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.home.summaries = summaries;
                 cx.notify();
             });
         })
@@ -728,6 +763,9 @@ impl Workspace {
                     .text_color(theme.muted_foreground)
                     .child(repo.path.clone()),
             )
+            .when_some(self.home.summaries.get(&id), |this, summary| {
+                this.child(repo_indicators(summary, cx))
+            })
             .when(repo.missing, |this| {
                 // Solo se mira el disco para los marcados, que son pocos.
                 let key = if std::path::Path::new(&repo.path).is_dir() {
@@ -904,4 +942,50 @@ impl Workspace {
             })
             .into_any_element()
     }
+}
+
+/// Rama actual, distancia al upstream y si hay cambios (REPO-04).
+fn repo_indicators(summary: &freekraken_git_cli::RepoSummary, cx: &gpui::App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .flex_shrink_0()
+        .gap_1p5()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .when_some(summary.branch.clone(), |this, branch| {
+            this.child(
+                h_flex()
+                    .gap_0p5()
+                    .max_w(px(160.))
+                    .child(Icon::new(IconName::GitBranch).xsmall())
+                    .child(div().truncate().child(branch)),
+            )
+        })
+        .when_some(
+            summary.ahead_behind.filter(|(a, b)| *a > 0 || *b > 0),
+            |this, (ahead, behind)| {
+                this.child(
+                    div()
+                        .child(format!("↑{ahead} ↓{behind}"))
+                        .id("home-ab")
+                        .tooltip(move |window, cx| {
+                            gpui::component::tooltip::Tooltip::new(t_with(
+                                "home.ahead_behind",
+                                &[
+                                    ("ahead", &ahead.to_string()),
+                                    ("behind", &behind.to_string()),
+                                ],
+                            ))
+                            .build(window, cx)
+                        }),
+                )
+            },
+        )
+        .when(summary.is_dirty(), |this| {
+            this.child(div().text_color(theme.warning).child(t_with(
+                "home.changes",
+                &[("count", &summary.changed.to_string())],
+            )))
+        })
+        .into_any_element()
 }

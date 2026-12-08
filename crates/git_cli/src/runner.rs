@@ -63,6 +63,13 @@ impl GitCli {
         self
     }
 
+    /// Quita una variable puesta con [`Self::with_env`].
+    #[must_use]
+    pub fn without_env(mut self, key: &str) -> Self {
+        self.env.retain(|(k, _)| k != key);
+        self
+    }
+
     /// Descartar borra los archivos en lugar de enviarlos a la papelera (tests).
     #[must_use]
     pub fn without_trash(mut self) -> Self {

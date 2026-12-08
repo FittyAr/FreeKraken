@@ -92,6 +92,7 @@ fn push(git: &GitCli, branch: &str) -> freekraken_git::Result<()> {
         remote_branch: None,
         set_upstream: true,
         force_with_lease: false,
+        follow_tags: false,
     };
     git.push(&options, &AtomicBool::new(false), &mut no_progress)
         .map(|_| ())

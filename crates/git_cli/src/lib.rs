@@ -9,6 +9,8 @@ mod advanced;
 mod compose;
 mod config;
 mod daily;
+pub mod environment;
+mod extras;
 mod flow;
 mod journal;
 mod moves;
@@ -28,10 +30,13 @@ pub use config::{
     server_of, verify_key,
 };
 pub use daily::{FastForwarded, stale_lock_file};
+pub use extras::{
+    HookFailure, RepoSummary, WhitespaceReport, dubious_ownership, local_changes_overwritten,
+};
 pub use flow::{FinishOptions, FlowKind, GitflowConfig, PendingFinish};
 pub use journal::{HeadRef, RefState};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message};
-pub use progress::{Progress, ProgressParser};
+pub use progress::{OverallProgress, Progress, ProgressKind, ProgressParser};
 pub use rejection::{BlockedSecret, PushProtection, push_denied, push_protection};
 pub use runner::{CmdOutput, GitCli};
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};

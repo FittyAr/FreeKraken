@@ -497,6 +497,25 @@ impl Workspace {
                             |s| s.appearance.group_worktree_tabs,
                             |s, v| s.appearance.group_worktree_tabs = v,
                         ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.notifications",
+                        f.choice(
+                            options(&[
+                                ("top_right", "prefs.appearance.notif_top_right"),
+                                ("top_left", "prefs.appearance.notif_top_left"),
+                                ("top_center", "prefs.appearance.notif_top_center"),
+                                ("bottom_right", "prefs.appearance.notif_bottom_right"),
+                                ("bottom_left", "prefs.appearance.notif_bottom_left"),
+                                ("bottom_center", "prefs.appearance.notif_bottom_center"),
+                            ]),
+                            |s| variant_key(&s.appearance.notification_position),
+                            |s, v| {
+                                if let Some(p) = variant_from(v) {
+                                    s.appearance.notification_position = p;
+                                }
+                            },
+                        ),
                     )),
             );
 
@@ -692,9 +711,71 @@ impl Workspace {
                     .item(described(
                         "prefs.git.diff_tool",
                         f.text(|s| s.git.diff_tool.clone(), |s, v| s.git.diff_tool = v),
+                    ))
+                    .item(described(
+                        "prefs.git.follow_tags",
+                        f.switch(|s| s.git.follow_tags, |s, v| s.git.follow_tags = v),
+                    ))
+                    .item(described(
+                        "prefs.git.spell_check",
+                        f.switch(|s| s.git.spell_check, |s, v| s.git.spell_check = v),
+                    ))
+                    .item(described(
+                        "prefs.git.spell_languages",
+                        f.text(
+                            |s| {
+                                (!s.git.spell_languages.is_empty())
+                                    .then(|| s.git.spell_languages.join(", "))
+                            },
+                            |s, v| {
+                                s.git.spell_languages = v
+                                    .unwrap_or_default()
+                                    .split([',', ' '])
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty())
+                                    .map(str::to_owned)
+                                    .collect();
+                            },
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.git.login_shell_env",
+                        f.switch(|s| s.git.login_shell_env, |s, v| s.git.login_shell_env = v),
                     )),
             )
             .group(self.connection_settings(cx))
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.network.title"))
+                    .item(described(
+                        "prefs.network.proxy",
+                        f.choice(
+                            options(&[
+                                ("system", "prefs.network.proxy_system"),
+                                ("git", "prefs.network.proxy_git"),
+                                ("none", "prefs.network.proxy_none"),
+                                ("manual", "prefs.network.proxy_manual"),
+                            ]),
+                            |s| variant_key(&s.git.proxy),
+                            |s, v| {
+                                if let Some(p) = variant_from(v) {
+                                    s.git.proxy = p;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.network.proxy_url",
+                        f.text(|s| s.git.proxy_url.clone(), |s, v| s.git.proxy_url = v),
+                    ))
+                    .item(described(
+                        "prefs.network.credential_manager",
+                        f.switch(
+                            |s| s.git.credential_manager,
+                            |s, v| s.git.credential_manager = v,
+                        ),
+                    )),
+            )
             .group(
                 SettingGroup::new()
                     .title(t("prefs.hosting.title"))

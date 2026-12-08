@@ -325,6 +325,7 @@ fn apply_startup_theme(services: &Services, settings: &Settings, cx: &mut gpui::
         None,
         cx,
     );
+    freekraken_ui::set_notification_position(appearance.notification_position, cx);
     freekraken_ui::watch_user_themes(services.paths.themes_dir(), cx, move |cx| {
         if let Some(name) = appearance.custom_theme.as_deref() {
             freekraken_ui::apply_named_theme(name, None, cx);

@@ -1705,3 +1705,201 @@ fn moved_worktrees_are_repaired_and_folders_go_to_the_trash() {
     git.move_to_trash(&path).unwrap();
     assert!(!path.exists());
 }
+
+#[test]
+fn stashes_a_single_hunk() {
+    let repo = TestRepo::new();
+    let lines: String = (1..=20).fold(String::new(), |mut s, n| {
+        s.push_str(&n.to_string());
+        s.push('\n');
+        s
+    });
+    repo.commit("n.txt", &lines, "Base");
+    let changed: String = (1..=20)
+        .map(|n| match n {
+            2 => "dos\n".to_owned(),
+            19 => "diecinueve\n".to_owned(),
+            n => format!("{n}\n"),
+        })
+        .collect();
+    repo.write("n.txt", &changed);
+    let git = cli(&repo);
+    let diff = reader(&repo)
+        .wip_file_diff(Path::new("n.txt"), WipSide::Unstaged, 3)
+        .unwrap();
+    assert_eq!(diff.hunks.len(), 2);
+
+    let patch = partial_patch(&diff, 1, None, false).unwrap();
+    git.stash_patch(&patch, Some("solo el final")).unwrap();
+
+    // El árbol conserva el primer bloque; el stash tiene el segundo.
+    let now = std::fs::read_to_string(repo.path().join("n.txt")).unwrap();
+    assert!(
+        now.contains("dos\n") && !now.contains("diecinueve"),
+        "{now}"
+    );
+    let list = repo.git(&["stash", "list", "--format=%gs"]);
+    assert_eq!(
+        list.trim(),
+        format!("On {}: solo el final", repo.current_branch())
+    );
+    let stashed = repo.git(&["stash", "show", "-p", "stash@{0}"]);
+    assert!(
+        stashed.contains("+diecinueve") && !stashed.contains("+dos"),
+        "{stashed}"
+    );
+
+    // Con el resto commiteado, al aplicarlo vuelve el bloque.
+    repo.git(&["commit", "-qam", "Primer bloque"]);
+    git.stash_pop(0).unwrap();
+    let back = std::fs::read_to_string(repo.path().join("n.txt")).unwrap();
+    assert_eq!(back, changed);
+}
+
+#[test]
+fn rewords_head_without_the_staged_changes() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.commit("b.txt", "b\n", "Mensaje viejo");
+    repo.write("c.txt", "c\n");
+    repo.git(&["add", "c.txt"]);
+    let git = cli(&repo);
+    git.reword_head("Mensaje nuevo\n\nCon cuerpo", false)
+        .unwrap();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%B"]).trim(),
+        "Mensaje nuevo\n\nCon cuerpo"
+    );
+    // Lo preparado sigue preparado y fuera del commit.
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]).trim(),
+        "c.txt"
+    );
+    assert_eq!(
+        repo.git(&["show", "--name-only", "--format="]).trim(),
+        "b.txt"
+    );
+}
+
+#[test]
+fn reports_line_ending_and_whitespace_changes() {
+    let repo = TestRepo::new();
+    repo.commit("crlf.txt", "a\nb\n", "Base");
+    repo.commit("ws.txt", "x y\n", "Otro");
+    repo.commit("real.txt", "q\n", "Más");
+    repo.write("crlf.txt", "a\r\nb\r\n");
+    repo.write("ws.txt", "x  y\n");
+    repo.write("real.txt", "r\n");
+    let report = cli(&repo).whitespace_report().unwrap();
+    assert_eq!(report.line_endings, [PathBuf::from("crlf.txt")]);
+    assert_eq!(report.whitespace, [PathBuf::from("ws.txt")]);
+}
+
+#[test]
+fn lists_unpublished_commits() {
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let git = cli(&repo);
+    // Sin remotos no hay nada «sin publicar».
+    assert!(git.unpublished_commits(10).unwrap().is_empty());
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        &remote.path().display().to_string(),
+    ]);
+    repo.git(&["push", "-q", "origin", "HEAD"]);
+    let local = repo.commit("b.txt", "b\n", "Local");
+    let unpublished = git.unpublished_commits(10).unwrap();
+    assert_eq!(
+        unpublished
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [local]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn detects_a_failing_pre_commit_hook() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let hook = repo.path().join(".git/hooks/pre-commit");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho 'lint: falta un punto y coma' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.write("b.txt", "b\n");
+    repo.git(&["add", "b.txt"]);
+    let git = cli(&repo);
+    let err = git
+        .commit(&CommitOptions {
+            message: "Algo".into(),
+            ..CommitOptions::default()
+        })
+        .unwrap_err()
+        .to_string();
+    let failure = git.hook_failure("commit", &err).unwrap();
+    assert_eq!(failure.hook, "pre-commit");
+    assert!(failure.output.contains("falta un punto y coma"), "{err}");
+    assert!(git.hook_failure("commit", "fatal: otra cosa").is_none());
+}
+
+#[test]
+fn checkout_reports_overwritten_changes() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.branch("otra");
+    repo.commit("a.txt", "b\n", "Cambio");
+    repo.write("a.txt", "local\n");
+    let err = cli(&repo)
+        .checkout("otra", false, LocalChanges::Keep)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        crate::local_changes_overwritten(&err),
+        Some(vec![PathBuf::from("a.txt")])
+    );
+}
+
+#[test]
+fn sets_and_unsets_local_config() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let git = cli(&repo);
+    git.set_local_config(&[
+        ("user.name".into(), Some("Ana".into())),
+        ("core.hooksPath".into(), Some(".githooks".into())),
+    ])
+    .unwrap();
+    assert_eq!(git.local_config_get("user.name").as_deref(), Some("Ana"));
+    git.set_local_config(&[
+        ("core.hooksPath".into(), None),
+        ("user.email".into(), Some("  ".into())),
+    ])
+    .unwrap();
+    assert_eq!(git.local_config_get("core.hooksPath"), None);
+    assert_eq!(git.local_config_get("user.email"), None);
+    assert!(
+        git.set_local_config(&[("--add".into(), Some("x".into()))])
+            .is_err()
+    );
+}
+
+#[test]
+fn summarizes_a_repo_for_the_manager() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.write("a.txt", "b\n");
+    repo.write("nuevo.txt", "n\n");
+    let summary = cli(&repo).repo_summary().unwrap();
+    assert_eq!(summary.changed, 1);
+    assert!(summary.untracked);
+    assert!(summary.branch.is_some());
+    assert_eq!(summary.ahead_behind, None);
+}

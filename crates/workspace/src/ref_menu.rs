@@ -730,6 +730,30 @@ impl Workspace {
                         },
                     ),
                 )));
+                // Ocultar o volver a mostrar el stash (STASH-01).
+                if let Some(oid) = refs
+                    .as_ref()
+                    .and_then(|s| s.refs.stashes.iter().find(|st| st.index == index))
+                    .map(|st| st.oid.to_string())
+                {
+                    let hidden = self
+                        .active_repo()
+                        .is_some_and(|repo| self.is_stash_hidden(repo.entity_id(), &oid));
+                    entries.push(Some((
+                        t(if hidden {
+                            "menu.stash_show"
+                        } else {
+                            "menu.stash_hide"
+                        }),
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  _: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                this.toggle_stash_hidden(oid.clone(), cx);
+                            },
+                        ),
+                    )));
+                }
                 entries.push(None);
                 entries.push(Some((
                     t("menu.stash_drop"),

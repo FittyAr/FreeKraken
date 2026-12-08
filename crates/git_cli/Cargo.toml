@@ -11,6 +11,7 @@ publish.workspace = true
 freekraken-git.workspace = true
 trash.workspace = true
 tracing.workspace = true
+which.workspace = true
 
 [dev-dependencies]
 freekraken-git-gix.workspace = true

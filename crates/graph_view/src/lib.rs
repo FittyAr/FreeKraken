@@ -322,6 +322,8 @@ pub struct GraphView {
     /// al empezar.
     resize_origin: Option<(ColumnId, Pixels, f32)>,
     stash_edit: Option<StashEdit>,
+    /// Commits de ramas locales que no están en ningún remoto (GRAPH-18).
+    unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -388,6 +390,7 @@ impl GraphView {
             columns: ColumnLayout::default(),
             resize_origin: None,
             stash_edit: None,
+            unpublished: Arc::default(),
             avatars,
             _subscriptions: subscriptions,
         }
@@ -708,6 +711,18 @@ impl GraphView {
 
     /// Ctrl+clic (⌘+clic): compara la fila `ix` con el commit seleccionado.
     /// Fija el constructor del menú contextual de las filas.
+    /// Marca los commits que aún no se publicaron en ningún remoto.
+    pub fn set_unpublished(
+        &mut self,
+        unpublished: std::collections::HashSet<freekraken_git::Oid>,
+        cx: &mut Context<Self>,
+    ) {
+        if *self.unpublished != unpublished {
+            self.unpublished = Arc::new(unpublished);
+            cx.notify();
+        }
+    }
+
     pub fn set_row_menu(&mut self, menu: RowMenu) {
         self.row_menu = Some(menu);
     }
@@ -1391,6 +1406,7 @@ struct RowContext {
     remotes: std::collections::HashMap<String, (IconName, Option<&'static str>)>,
     /// Stash que se renombra en su fila y su campo.
     stash_edit: Option<(usize, Entity<InputState>)>,
+    unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
@@ -1480,6 +1496,7 @@ impl Render for GraphView {
                 .collect(),
             ambiguous: ambiguous.clone(),
             stash_edit: self.stash_edit.as_ref().map(|e| (e.index, e.input.clone())),
+            unpublished: self.unpublished.clone(),
             avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
@@ -1613,6 +1630,11 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         }),
         _ => None,
     };
+    let unpublished = data
+        .item
+        .oid()
+        .is_some_and(|oid| ctx.unpublished.contains(&oid));
+
     h_flex()
         .id(("graph-row", ix))
         .role(gpui::Role::ListBoxOption)
@@ -1699,16 +1721,39 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                 ColumnId::Refs => {
                     render_labels(data, node_color, width, ctx, cx).into_any_element()
                 }
-                ColumnId::Graph => render_graph_cell(
-                    &data.row,
-                    &data.item,
-                    avatar.clone(),
-                    ctx.graph_width,
-                    ctx.row_height,
-                    ctx.dark,
-                    theme.background,
-                )
-                .into_any_element(),
+                ColumnId::Graph => h_flex()
+                    .flex_shrink_0()
+                    .child(render_graph_cell(
+                        &data.row,
+                        &data.item,
+                        avatar.clone(),
+                        ctx.graph_width,
+                        ctx.row_height,
+                        ctx.dark,
+                        theme.background,
+                    ))
+                    // Commit de una rama local que no está en ningún remoto (GRAPH-18).
+                    .when(unpublished, |this| {
+                        this.child(
+                            div()
+                                .id(("graph-unpublished", ix))
+                                .flex_shrink_0()
+                                .pl_2()
+                                .debug_selector(|| "graph-unpublished".into())
+                                .tooltip(|window, cx| {
+                                    gpui::component::tooltip::Tooltip::new(freekraken_i18n::t(
+                                        "graph.unpublished",
+                                    ))
+                                    .build(window, cx)
+                                })
+                                .child(
+                                    gpui::component::Icon::new(IconName::ArrowUp)
+                                        .xsmall()
+                                        .text_color(theme.warning),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
                 ColumnId::Message => match (&data.item, &ctx.stash_edit) {
                     (GraphItem::Stash(stash), Some((index, input))) if stash.index == *index => {
                         div()

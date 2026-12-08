@@ -126,6 +126,7 @@ pub(crate) fn push_branch_options(
             remote_branch: Some(upstream[remote.len() + 1..].to_owned()),
             set_upstream: false,
             force_with_lease: false,
+            follow_tags: false,
         });
     }
     let remote = refs
@@ -140,6 +141,7 @@ pub(crate) fn push_branch_options(
         remote_branch: None,
         set_upstream: true,
         force_with_lease: false,
+        follow_tags: false,
     })
 }
 
@@ -189,7 +191,10 @@ impl Workspace {
             return;
         };
         match push_options(&snapshot.refs) {
-            Ok(options) => self.run_operation(Operation::Push(options), cx),
+            Ok(mut options) => {
+                options.follow_tags = self.settings.git.follow_tags;
+                self.run_operation(Operation::Push(options), cx);
+            }
             Err(err) => crate::view::notify_error(window, err, cx),
         }
     }
@@ -717,13 +722,23 @@ impl Workspace {
             }
         }
         let queued = repo.queued();
-        let network = running.network;
+        // Cancelable: las de red y el commit con hooks (SYNC-05, HOOK-02).
+        let cancelable = running.cancelable;
+        // Avance ponderado de todas las etapas (SYNC-05).
+        let overall = running.overall;
         let repo = tab.repo.clone();
         Some(
             h_flex()
                 .gap_2()
                 .child(Icon::new(IconName::LoaderCircle).xsmall())
                 .child(div().child(text))
+                .when_some(overall, |this, overall| {
+                    this.child(
+                        gpui::component::progress::Progress::new("op-progress")
+                            .w(gpui::px(120.))
+                            .value(f32::from(overall)),
+                    )
+                })
                 .when(queued > 0, |this| {
                     this.child(
                         div()
@@ -731,7 +746,7 @@ impl Workspace {
                             .child(t_with("ops.queued", &[("count", &queued.to_string())])),
                     )
                 })
-                .when(network, |this| {
+                .when(cancelable, |this| {
                     this.child(
                         Button::new("cancel-op")
                             .ghost()
@@ -818,6 +833,7 @@ mod tests {
                 remote_branch: Some("feature/x".into()),
                 set_upstream: false,
                 force_with_lease: false,
+                follow_tags: false,
             })
         );
         let new = push_options(&snapshot(None, &["upstream", "origin"])).unwrap();

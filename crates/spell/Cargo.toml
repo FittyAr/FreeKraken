@@ -1,0 +1,18 @@
+[package]
+name = "freekraken-spell"
+description = "Corrector ortográfico del mensaje de commit de FreeKraken, con diccionarios Hunspell (spellbook)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+spellbook.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

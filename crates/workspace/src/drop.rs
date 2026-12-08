@@ -556,6 +556,7 @@ impl Workspace {
                     remote_branch: Some(remote_branch),
                     set_upstream: false,
                     force_with_lease: false,
+                    follow_tags: false,
                 };
                 self.run_operation(Operation::Push(options), cx);
             }
