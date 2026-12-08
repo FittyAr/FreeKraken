@@ -892,11 +892,12 @@ impl Workspace {
                 .ghost()
                 .small()
                 .icon(Icon::new(icon))
+                .accessibility_label(t(label))
                 .disabled(!enabled);
+            // Compacta, el nombre pasa al tooltip si no tiene otro.
             let button = match (compact, tooltip) {
                 (false, tooltip) => button.label(t(label)).when_some(tooltip, Button::tooltip),
-                (true, Some(tooltip)) => button.accessibility_label(t(label)).tooltip(tooltip),
-                (true, None) => button.hint(t(label)),
+                (true, tooltip) => button.tooltip(tooltip.unwrap_or_else(|| t(label))),
             };
             button.on_click({
                 let focus = focus.clone();
