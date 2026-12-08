@@ -4,7 +4,15 @@
 //!
 //! Se usan varias API del servidor, todas bajo `/rest`: `api/1.0` (repos,
 //! PRs, usuarios), `build-status/1.0` (comprobaciones de un commit),
-//! `branch-permissions/2.0` (restricciones de ramas) y `ssh/1.0` (claves).
+//! `branch-permissions/2.0` (restricciones de ramas), `branch-utils/1.0`
+//! (modelo de ramas) y `ssh/1.0` (claves).
+//!
+//! El servidor puede vivir bajo una ruta de contexto (`https://host/bitbucket`):
+//! la raíz se toma de la URL de la API de la cuenta.
+//!
+//! Las comprobaciones no tienen pasos: ni `build-status` ni la API de builds
+//! de cada commit (`…/commits/{id}/builds`) los publican, solo el estado, el
+//! enlace, la duración y el recuento de tests de cada build.
 
 use serde_json::{Value, json};
 
@@ -19,10 +27,126 @@ use crate::{
 /// Restricciones de rama que impiden el push directo de cualquiera.
 const BLOCKING_RESTRICTIONS: [&str; 3] = ["read-only", "fast-forward-only", "pull-request-only"];
 
+/// Tamaño de los avatares que se piden a la API (`avatarSize`).
+const AVATAR_SIZE: &str = "64";
+/// Repos de la lista a los que se pide la rama principal (va en otra
+/// llamada por repo), y cuántas a la vez.
+const DEFAULT_BRANCH_LIMIT: usize = 100;
+const DEFAULT_BRANCH_THREADS: usize = 4;
+
 pub(crate) struct BitbucketServer {
     http: Http,
     host: String,
     username: String,
+    /// Raíz del servidor, con la ruta de contexto si la hay y sin `/` final
+    /// (`https://host/bitbucket`).
+    root: String,
+}
+
+/// Raíz del servidor a partir de la URL de la cuenta, que puede ser la de
+/// la web o la de la API (`…/rest/api/1.0`).
+pub(crate) fn server_root(account: &Account) -> String {
+    let root = account
+        .api_base
+        .clone()
+        .filter(|b| !b.trim().is_empty())
+        .unwrap_or_else(|| format!("https://{}", account.host));
+    let root = root.trim_end_matches('/');
+    root.strip_suffix("/rest/api/1.0")
+        .or_else(|| root.strip_suffix("/rest/api/latest"))
+        .or_else(|| root.strip_suffix("/rest"))
+        .unwrap_or(root)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Token HTTP de acceso (Bearer) o `usuario:contraseña` (Basic).
+fn auth_of(token: &str) -> Auth {
+    match token.split_once(':') {
+        Some((user, pass)) => Auth::Basic(user.to_owned(), pass.to_owned()),
+        None => Auth::Bearer(token.to_owned()),
+    }
+}
+
+/// Origen (`https://host:puerto`) y ruta de contexto (`/bitbucket`, o vacía)
+/// de la raíz del servidor.
+fn split_root(root: &str) -> (&str, &str) {
+    let after_scheme = root.find("://").map_or(0, |at| at + 3);
+    match root[after_scheme..].find('/') {
+        Some(at) => root.split_at(after_scheme + at),
+        None => (root, ""),
+    }
+}
+
+/// Dirección absoluta de un avatar de la API. Los del propio servidor
+/// llegan relativos (`/users/ana/avatar.png?s=64`, con o sin la ruta de
+/// contexto delante); los de Gravatar, absolutos.
+pub(crate) fn absolute_avatar(root: &str, url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        return Some(url.to_owned());
+    }
+    if let Some(rest) = url.strip_prefix("//") {
+        return Some(format!("https://{rest}"));
+    }
+    let (origin, context) = split_root(root);
+    let Some(path) = url.strip_prefix('/') else {
+        return Some(format!("{root}/{url}"));
+    };
+    let path = format!("/{path}");
+    let with_context =
+        !context.is_empty() && (path == context || path.starts_with(&format!("{context}/")));
+    Some(if with_context {
+        format!("{origin}{path}")
+    } else {
+        format!("{origin}{context}{path}")
+    })
+}
+
+/// Prefijo de las direcciones de los avatares del servidor de `account` y
+/// la cabecera `Authorization` con que pedirlos: la API los sirve solo con
+/// sesión. Fuera de ese prefijo (Gravatar) no se manda el token.
+pub fn avatar_auth(account: &Account, token: &str) -> Option<(String, String)> {
+    if account.kind != ProviderKind::BitbucketServer || token.is_empty() {
+        return None;
+    }
+    let header = match auth_of(token) {
+        Auth::Bearer(token) => format!("Bearer {token}"),
+        Auth::Basic(user, pass) => {
+            use base64::Engine as _;
+            let raw = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+            format!("Basic {raw}")
+        }
+        _ => return None,
+    };
+    Some((format!("{}/", server_root(account)), header))
+}
+
+/// Ramas del modelo de ramas del repo: desarrollo, producción y los
+/// prefijos de cada tipo (`FEATURE` → `feature/`).
+#[derive(Debug, Default)]
+struct BranchModel {
+    development: Option<String>,
+    production: Option<String>,
+    prefixes: Vec<(String, String)>,
+}
+
+impl BranchModel {
+    fn from_json(v: &Value) -> Self {
+        Self {
+            development: v.opt_string("/development/displayId"),
+            production: v.opt_string("/production/displayId"),
+            prefixes: v
+                .list("/types")
+                .iter()
+                .filter_map(|t| Some((t.opt_string("/id")?, t.opt_string("/prefix")?)))
+                .filter(|(_, prefix)| !prefix.is_empty())
+                .collect(),
+        }
+    }
 }
 
 /// Milisegundos de la API en segundos Unix.
@@ -76,7 +200,13 @@ fn login(user: &Value) -> String {
         .unwrap_or_else(|| user.string("/slug"))
 }
 
-fn pull_of(v: &Value) -> PullRequest {
+/// Avatar de un usuario de la API (pedido con `avatarSize`).
+fn avatar_of(root: &str, user: &Value) -> Option<String> {
+    user.opt_string("/avatarUrl")
+        .and_then(|url| absolute_avatar(root, &url))
+}
+
+fn pull_of(v: &Value, root: &str) -> PullRequest {
     let repo_id = |side: &str| {
         let repo = v.pointer(&format!("/{side}/repository"));
         repo.map(|r| (owner_of(r), r.string("/slug")))
@@ -111,8 +241,9 @@ fn pull_of(v: &Value) -> PullRequest {
             .iter()
             .filter_map(|r| r.get("user").map(login))
             .collect(),
-        // Los avatares de la API son relativos al servidor y piden sesión.
-        author_avatar: None,
+        // Relativos al servidor y con sesión: la caché de avatares los pide
+        // con el token de la cuenta (`avatar_auth`).
+        author_avatar: v.pointer("/author/user").and_then(|u| avatar_of(root, u)),
     }
 }
 
@@ -126,9 +257,10 @@ fn check_status(state: Option<&str>) -> CheckStatus {
 }
 
 /// Si una restricción (`matcher`) se aplica a `branch`. Las del modelo de
-/// ramas (`MODEL_BRANCH`, `MODEL_CATEGORY`) necesitan el modelo del repo y
-/// no se cuentan.
-fn matcher_applies(matcher: &Value, branch: &str) -> bool {
+/// ramas (`MODEL_BRANCH`: la de desarrollo o la de producción;
+/// `MODEL_CATEGORY`: un tipo, por su prefijo) se miran en `model`; sin él no
+/// se cuentan.
+fn matcher_applies(matcher: &Value, branch: &str, model: Option<&BranchModel>) -> bool {
     let full = format!("refs/heads/{branch}");
     let id = matcher.string("/id");
     match matcher.str_at("/type/id") {
@@ -141,33 +273,83 @@ fn matcher_applies(matcher: &Value, branch: &str) -> bool {
                 || (!id.starts_with("refs/") && glob_match(&format!("*/{id}"), &full))
         }
         Some("ANY_REF") => true,
+        Some("MODEL_BRANCH") => model.is_some_and(|m| {
+            let target = if id.eq_ignore_ascii_case("production") {
+                m.production.as_deref()
+            } else if id.eq_ignore_ascii_case("development") {
+                m.development.as_deref()
+            } else {
+                None
+            };
+            target == Some(branch)
+        }),
+        Some("MODEL_CATEGORY") => model.is_some_and(|m| {
+            m.prefixes
+                .iter()
+                .any(|(kind, prefix)| kind.eq_ignore_ascii_case(&id) && branch.starts_with(prefix))
+        }),
         _ => false,
     }
 }
 
+/// Si la restricción usa el modelo de ramas.
+fn uses_model(restriction: &Value) -> bool {
+    matches!(
+        restriction.str_at("/matcher/type/id"),
+        Some("MODEL_BRANCH" | "MODEL_CATEGORY")
+    )
+}
+
 impl BitbucketServer {
     pub(crate) fn new(account: &Account, token: &str) -> Self {
-        let root = account
-            .api_base
-            .clone()
-            .unwrap_or_else(|| format!("https://{}", account.host));
         // Se acepta también la URL de la API (`…/rest/api/1.0`).
-        let root = root.trim_end_matches('/');
-        let root = root
-            .strip_suffix("/rest/api/1.0")
-            .or_else(|| root.strip_suffix("/rest/api/latest"))
-            .or_else(|| root.strip_suffix("/rest"))
-            .unwrap_or(root);
-        // Token HTTP de acceso (Bearer) o `usuario:contraseña`.
-        let auth = match token.split_once(':') {
-            Some((user, pass)) => Auth::Basic(user.to_owned(), pass.to_owned()),
-            None => Auth::Bearer(token.to_owned()),
-        };
+        let root = server_root(account);
         Self {
-            http: Http::new(format!("{root}/rest"), auth),
+            http: Http::new(format!("{root}/rest"), auth_of(token)),
             host: account.host.clone(),
             username: account.username.clone(),
+            root,
         }
+    }
+
+    fn pull_of(&self, v: &Value) -> PullRequest {
+        pull_of(v, &self.root)
+    }
+
+    fn avatar(&self, user: &Value) -> Option<String> {
+        avatar_of(&self.root, user)
+    }
+
+    /// Rama principal de un repo: `default-branch` (servidores 7.5 en
+    /// adelante) o, en los anteriores, `branches/default`. `None` si el repo
+    /// está vacío o la API no la da.
+    fn default_branch(&self, owner: &str, slug: &str) -> Option<String> {
+        let path = |rest: &str| {
+            format!(
+                "api/1.0/projects/{}/repos/{}/{rest}",
+                encode_segment(owner),
+                encode_segment(slug)
+            )
+        };
+        let v = match self.http.get(&path("default-branch"), &[]) {
+            Err(HostError::NotFound) => self.http.get(&path("branches/default"), &[]),
+            other => other,
+        }
+        .ok()?;
+        v.opt_string("/displayId")
+    }
+
+    /// Modelo de ramas del repo.
+    fn branch_model(&self, repo: &RepoRef) -> Option<BranchModel> {
+        let path = format!(
+            "branch-utils/1.0/projects/{}/repos/{}/branchmodel",
+            encode_segment(&repo.owner),
+            encode_segment(&repo.name)
+        );
+        self.http
+            .get(&path, &[])
+            .ok()
+            .map(|v| BranchModel::from_json(&v))
     }
 
     fn repo_path(repo: &RepoRef, rest: &str) -> String {
@@ -221,7 +403,7 @@ impl BitbucketServer {
     fn activities(&self, repo: &RepoRef, number: u64) -> Result<Vec<Value>> {
         self.http.get_all(
             &Self::pull_path(repo, number, "activities"),
-            &[("limit", "100")],
+            &[("limit", "100"), ("avatarSize", AVATAR_SIZE)],
             Paging::Start,
         )
     }
@@ -243,13 +425,14 @@ impl Host for BitbucketServer {
 
     fn current_user(&self) -> Result<User> {
         let name = self.me()?;
-        let v = self
-            .http
-            .get(&format!("api/1.0/users/{}", encode_segment(&name)), &[])?;
+        let v = self.http.get(
+            &format!("api/1.0/users/{}", encode_segment(&name)),
+            &[("avatarSize", AVATAR_SIZE)],
+        )?;
         Ok(User {
             login: v.opt_string("/name").unwrap_or(name),
             name: v.opt_string("/displayName"),
-            avatar_url: None,
+            avatar_url: self.avatar(&v),
         })
     }
 
@@ -267,7 +450,25 @@ impl Host for BitbucketServer {
             &[("permission", "REPO_READ"), ("limit", "100")],
             Paging::Start,
         )?;
-        Ok(items.iter().map(repo_of).collect())
+        let mut repos: Vec<RemoteRepo> = items.iter().map(repo_of).collect();
+        // La rama principal no viene en la lista: se pide aparte, para los
+        // primeros repos y unos pocos a la vez.
+        let wanted = repos.len().min(DEFAULT_BRANCH_LIMIT);
+        let per_thread = wanted.div_ceil(DEFAULT_BRANCH_THREADS).max(1);
+        std::thread::scope(|scope| {
+            for chunk in repos[..wanted].chunks_mut(per_thread) {
+                scope.spawn(move || {
+                    for repo in chunk {
+                        let (owner, slug) = repo
+                            .full_name
+                            .rsplit_once('/')
+                            .map_or_else(Default::default, |(o, s)| (o.to_owned(), s.to_owned()));
+                        repo.default_branch = self.default_branch(&owner, &slug);
+                    }
+                });
+            }
+        });
+        Ok(repos)
     }
 
     fn pull_requests(&self, repo: &RepoRef, state: ListState) -> Result<Vec<PullRequest>> {
@@ -277,19 +478,26 @@ impl Host for BitbucketServer {
         };
         let items = self.http.get_all(
             &Self::repo_path(repo, "pull-requests"),
-            &[("state", param), ("limit", "50")],
+            &[
+                ("state", param),
+                ("limit", "50"),
+                ("avatarSize", AVATAR_SIZE),
+            ],
             Paging::Start,
         )?;
         // Cerrados son los fusionados y los rechazados.
         Ok(items
             .iter()
-            .map(pull_of)
+            .map(|v| self.pull_of(v))
             .filter(|pr| state != ListState::Closed || pr.state != PrState::Open)
             .collect())
     }
 
     fn pull_request(&self, repo: &RepoRef, number: u64) -> Result<PullRequestDetail> {
-        let v = self.http.get(&Self::pull_path(repo, number, ""), &[])?;
+        let v = self.http.get(
+            &Self::pull_path(repo, number, ""),
+            &[("avatarSize", AVATAR_SIZE)],
+        )?;
         let mut comments: Vec<Comment> = self
             .activities(repo, number)?
             .iter()
@@ -300,7 +508,7 @@ impl Host for BitbucketServer {
                 author: c.pointer("/author").map_or_default(login),
                 body: c.string("/text"),
                 created: seconds(c, "/createdDate"),
-                author_avatar: None,
+                author_avatar: c.pointer("/author").and_then(|u| self.avatar(u)),
             })
             .collect();
         // La actividad llega de la más nueva a la más vieja.
@@ -328,7 +536,7 @@ impl Host for BitbucketServer {
             None => Vec::new(),
         };
         Ok(PullRequestDetail {
-            pr: pull_of(&v),
+            pr: self.pull_of(&v),
             comments,
             checks,
             head_sha,
@@ -357,7 +565,7 @@ impl Host for BitbucketServer {
         let v = self
             .http
             .send("POST", &Self::repo_path(repo, "pull-requests"), &body)?;
-        Ok(pull_of(&v))
+        Ok(self.pull_of(&v))
     }
 
     fn merge_pull_request(&self, repo: &RepoRef, number: u64, method: MergeMethod) -> Result<()> {
@@ -421,12 +629,15 @@ impl Host for BitbucketServer {
                 &Value::Null,
             )?;
         }
-        Ok(pull_of(&current))
+        Ok(self.pull_of(&current))
     }
 
     /// Bitbucket guarda el estado de cada revisor, no un historial.
     fn reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>> {
-        let v = self.http.get(&Self::pull_path(repo, number, ""), &[])?;
+        let v = self.http.get(
+            &Self::pull_path(repo, number, ""),
+            &[("avatarSize", AVATAR_SIZE)],
+        )?;
         Ok(v.list("/reviewers")
             .into_iter()
             .chain(v.list("/participants"))
@@ -441,7 +652,7 @@ impl Host for BitbucketServer {
                     verdict,
                     body: String::new(),
                     submitted: 0,
-                    author_avatar: None,
+                    author_avatar: p.get("user").and_then(|u| self.avatar(u)),
                 })
             })
             .collect())
@@ -503,7 +714,7 @@ impl Host for BitbucketServer {
                     .flatten();
                 Some(ReviewComment {
                     author: comment.pointer("/author").map_or_default(login),
-                    author_avatar: None,
+                    author_avatar: comment.pointer("/author").and_then(|u| self.avatar(u)),
                     body: comment.string("/text"),
                     path: anchor.string("/path"),
                     line,
@@ -532,6 +743,7 @@ impl Host for BitbucketServer {
                 ("permission.1.projectKey", &repo.owner),
                 ("permission.1.repositorySlug", &repo.name),
                 ("limit", "100"),
+                ("avatarSize", AVATAR_SIZE),
             ],
             Paging::Start,
         )?;
@@ -540,7 +752,7 @@ impl Host for BitbucketServer {
             .map(|u| User {
                 login: login(u),
                 name: u.opt_string("/displayName"),
-                avatar_url: None,
+                avatar_url: self.avatar(u),
             })
             .collect())
     }
@@ -552,14 +764,19 @@ impl Host for BitbucketServer {
         for role in ["AUTHOR", "REVIEWER"] {
             let pulls = self.http.get_all(
                 "api/1.0/dashboard/pull-requests",
-                &[("state", "OPEN"), ("role", role), ("limit", "50")],
+                &[
+                    ("state", "OPEN"),
+                    ("role", role),
+                    ("limit", "50"),
+                    ("avatarSize", AVATAR_SIZE),
+                ],
                 Paging::Start,
             )?;
             for v in &pulls {
                 let Some(repo) = v.pointer("/toRef/repository") else {
                     continue;
                 };
-                items.pulls.push((self.repo_ref(repo), pull_of(v)));
+                items.pulls.push((self.repo_ref(repo), self.pull_of(v)));
             }
         }
         items.dedup();
@@ -567,7 +784,9 @@ impl Host for BitbucketServer {
     }
 
     /// Restricciones de la rama: protegida si alguna impide el push directo
-    /// (solo lectura, solo avance rápido o solo por PR).
+    /// (solo lectura, solo avance rápido o solo por PR), también las que
+    /// apuntan al modelo de ramas (la de desarrollo, la de producción o un
+    /// tipo de rama por su prefijo).
     fn branch_rules(&self, repo: &RepoRef, branch: &str) -> Result<BranchRules> {
         let path = format!(
             "branch-permissions/2.0/projects/{}/repos/{}/restrictions",
@@ -577,10 +796,22 @@ impl Host for BitbucketServer {
         let restrictions = self
             .http
             .get_all(&path, &[("limit", "100")], Paging::Start)?;
-        let protected = restrictions.iter().any(|r| {
-            r.str_at("/type")
-                .is_some_and(|t| BLOCKING_RESTRICTIONS.contains(&t))
-                && r.get("matcher").is_some_and(|m| matcher_applies(m, branch))
+        let blocking: Vec<&Value> = restrictions
+            .iter()
+            .filter(|r| {
+                r.str_at("/type")
+                    .is_some_and(|t| BLOCKING_RESTRICTIONS.contains(&t))
+            })
+            .collect();
+        // El modelo de ramas solo se pide si alguna restricción lo usa.
+        let model = blocking
+            .iter()
+            .any(|r| uses_model(r))
+            .then(|| self.branch_model(repo))
+            .flatten();
+        let protected = blocking.iter().any(|r| {
+            r.get("matcher")
+                .is_some_and(|m| matcher_applies(m, branch, model.as_ref()))
         });
         Ok(BranchRules {
             protected,
@@ -649,5 +880,80 @@ impl Host for BitbucketServer {
             &json!({}),
         )?;
         Ok(repo_of(&v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatars_become_absolute_on_the_server() {
+        let root = "https://git.dc.test/bitbucket";
+        assert_eq!(
+            absolute_avatar(root, "/users/ana/avatar.png?s=64").as_deref(),
+            Some("https://git.dc.test/bitbucket/users/ana/avatar.png?s=64")
+        );
+        // Ya con la ruta de contexto delante.
+        assert_eq!(
+            absolute_avatar(root, "/bitbucket/users/ana/avatar.png").as_deref(),
+            Some("https://git.dc.test/bitbucket/users/ana/avatar.png")
+        );
+        assert_eq!(
+            absolute_avatar("https://git.dc.test", "/users/ana/avatar.png").as_deref(),
+            Some("https://git.dc.test/users/ana/avatar.png")
+        );
+        // Gravatar llega absoluto, a veces sin esquema.
+        assert_eq!(
+            absolute_avatar(root, "//secure.gravatar.com/avatar/x").as_deref(),
+            Some("https://secure.gravatar.com/avatar/x")
+        );
+        assert_eq!(absolute_avatar(root, " "), None);
+    }
+
+    #[test]
+    fn avatar_auth_only_covers_the_server() {
+        let account = Account {
+            kind: ProviderKind::BitbucketServer,
+            host: "git.dc.test".into(),
+            username: "ana".into(),
+            api_base: Some("https://git.dc.test/bitbucket/rest/api/1.0".into()),
+        };
+        let (prefix, header) = avatar_auth(&account, "secreto").unwrap();
+        assert_eq!(prefix, "https://git.dc.test/bitbucket/");
+        assert_eq!(header, "Bearer secreto");
+        let (_, basic) = avatar_auth(&account, "ana:clave").unwrap();
+        assert!(basic.starts_with("Basic "));
+        let cloud = Account {
+            kind: ProviderKind::Bitbucket,
+            ..account
+        };
+        assert!(avatar_auth(&cloud, "secreto").is_none());
+    }
+
+    #[test]
+    fn restrictions_follow_the_branch_model() {
+        let model = BranchModel::from_json(&serde_json::json!({
+            "development": {"id": "refs/heads/develop", "displayId": "develop"},
+            "production": {"id": "refs/heads/main", "displayId": "main"},
+            "types": [
+                {"id": "FEATURE", "displayName": "Feature", "prefix": "feature/"},
+                {"id": "RELEASE", "displayName": "Release", "prefix": "release/"}
+            ]
+        }));
+        let matcher = |kind: &str, id: &str| serde_json::json!({"id": id, "displayId": id, "type": {"id": kind}});
+        let production = matcher("MODEL_BRANCH", "production");
+        assert!(matcher_applies(&production, "main", Some(&model)));
+        assert!(!matcher_applies(&production, "develop", Some(&model)));
+        assert!(matcher_applies(
+            &matcher("MODEL_BRANCH", "development"),
+            "develop",
+            Some(&model)
+        ));
+        let release = matcher("MODEL_CATEGORY", "RELEASE");
+        assert!(matcher_applies(&release, "release/2.0", Some(&model)));
+        assert!(!matcher_applies(&release, "feature/x", Some(&model)));
+        // Sin modelo no se cuentan.
+        assert!(!matcher_applies(&production, "main", None));
     }
 }

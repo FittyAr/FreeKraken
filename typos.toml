@@ -92,4 +92,4 @@ ser = "ser"
 
 [files]
 # La prosa en español (Markdown) no se revisa; solo código y configuración.
-extend-exclude = ["locales/*.yml", "*.md", "*.lock", "*.snap", "third_party.tsv"]
+extend-exclude = ["locales/*.yml", "*.md", "*.lock", "*.snap", "*.svg", "third_party.tsv"]

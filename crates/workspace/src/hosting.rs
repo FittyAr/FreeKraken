@@ -261,6 +261,13 @@ pub(crate) struct HostingState {
     pub servers: HashMap<i32, String>,
     /// Ramas creadas desde una issue, por id de repo en la base (ISS-03).
     pub issue_links: HashMap<i32, crate::issue_links::BranchLinks>,
+    /// Repo cuyo commit de sugerencias, al acabar bien, ofrece publicar la
+    /// rama.
+    pub push_after_suggestions: Option<EntityId>,
+    /// Prefijo de las direcciones de avatares de cada servidor de
+    /// Bitbucket Data Center con cuenta y la cabecera con que pedirlos (los
+    /// sirve solo con sesión).
+    pub avatar_auth: Vec<(String, String)>,
 }
 
 /// Texto de la versión del servidor: `17.2 · enterprise`. `None` si el
@@ -308,6 +315,14 @@ impl Workspace {
                     .iter()
                     .filter(|(_, a)| matches!(tokens.get(a), Err(HostError::MissingToken)))
                     .map(|(id, _)| *id)
+                    .collect();
+                // Los avatares de Bitbucket Data Center se piden con sesión.
+                self.hosting.avatar_auth = self
+                    .hosting
+                    .accounts
+                    .iter()
+                    .filter(|(_, a)| a.kind == ProviderKind::BitbucketServer)
+                    .filter_map(|(_, a)| freekraken_hosting::avatar_auth(a, &tokens.get(a).ok()?))
                     .collect();
             }
             Err(err) => tracing::warn!(%err, "no se pudieron leer las cuentas"),
@@ -547,8 +562,15 @@ impl Workspace {
                 .find(|(_, a)| a.serves_host(host))
                 .map(|(_, a)| a.kind)
         };
-        let repo = parse_remote(found.url.as_deref()?, &known)?;
-        Some((web_url(&repo, target), repo.kind.name()))
+        let url = found.url.as_deref()?;
+        let repo = parse_remote(url, &known)?;
+        // Servidores bajo una ruta de contexto (Bitbucket Data Center).
+        let account = accounts.iter().map(|(_, a)| a).find(|a| a.matches(&repo));
+        let root = freekraken_hosting::web_root(&repo, account, Some(url));
+        Some((
+            freekraken_hosting::web_url_in(root.as_deref(), &repo, target),
+            repo.kind.name(),
+        ))
     }
 
     /// Proveedor de la URL de un remoto (también de hosts propios con
@@ -1109,11 +1131,10 @@ impl Workspace {
             return;
         }
         let workspace = cx.entity().downgrade();
-        let github = self.settings.hosting.github_client_id.clone();
-        let gitlab = self.settings.hosting.gitlab_client_id.clone();
+        let clients = OAuthClients::from_settings(&self.settings.hosting);
         let suggested = self.active_hosting().map(|h| h.repo.clone());
         self.load_server_info(cx);
-        let form = cx.new(|cx| AccountsForm::new(workspace, github, gitlab, suggested, window, cx));
+        let form = cx.new(|cx| AccountsForm::new(workspace, clients, suggested, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(t("accounts.title"))
@@ -1358,25 +1379,49 @@ pub(crate) fn provider_initials(kind: ProviderKind) -> &'static str {
     }
 }
 
-/// Insignia del proveedor de un remoto (HOST-05), con su nombre al pasar el
-/// ratón.
+/// Logotipo del proveedor entre los assets de la app (Simple Icons). Azure
+/// DevOps no tiene: se muestran sus iniciales.
+pub(crate) fn provider_logo(kind: ProviderKind) -> Option<SharedString> {
+    let name = match kind {
+        ProviderKind::GitHub => "github",
+        ProviderKind::GitLab => "gitlab",
+        ProviderKind::Bitbucket | ProviderKind::BitbucketServer => "bitbucket",
+        ProviderKind::Gitea => "gitea",
+        ProviderKind::AzureDevOps => return None,
+    };
+    freekraken_ui::logo_path(name)
+}
+
+/// Insignia del proveedor de un remoto (HOST-05): su logotipo o, sin él,
+/// sus iniciales, con su nombre al pasar el ratón.
 pub(crate) fn provider_badge(id: SharedString, kind: ProviderKind, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    div()
+    let badge = div()
         .id(id)
         .flex_shrink_0()
-        .px_1()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
         .text_color(theme.muted_foreground)
-        .text_size(px(9.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(provider_initials(kind))
         .tooltip(move |window, cx| {
             gpui::component::tooltip::Tooltip::new(kind.name()).build(window, cx)
-        })
-        .into_any_element()
+        });
+    match provider_logo(kind) {
+        Some(logo) => badge
+            .child(
+                gpui::svg()
+                    .path(logo)
+                    .size(px(12.))
+                    .text_color(theme.muted_foreground),
+            )
+            .into_any_element(),
+        None => badge
+            .px_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(9.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(provider_initials(kind))
+            .into_any_element(),
+    }
 }
 
 /// Avatar redondo del proveedor o, sin él, el icono.
@@ -1495,6 +1540,39 @@ pub(crate) fn preview_meta(author: &str, labels: &[String]) -> String {
     parts.join(" · ")
 }
 
+/// Aplicaciones OAuth configuradas para iniciar sesión en el navegador.
+#[derive(Clone, Default)]
+pub(crate) struct OAuthClients {
+    github: Option<String>,
+    gitlab: Option<String>,
+    /// Aplicación de Microsoft Entra ID (Azure DevOps).
+    azure: Option<String>,
+    /// «Consumer» de Bitbucket Cloud con su secreto.
+    bitbucket: Option<(String, Option<String>)>,
+}
+
+impl OAuthClients {
+    fn from_settings(settings: &freekraken_settings::HostingSettings) -> Self {
+        let id = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            github: id(&settings.github_client_id),
+            gitlab: id(&settings.gitlab_client_id),
+            azure: id(&settings.azure_client_id),
+            bitbucket: id(&settings.bitbucket_client_id)
+                .map(|client| (client, id(&settings.bitbucket_client_secret))),
+        }
+    }
+}
+
+/// Tiempo máximo para autorizar en el navegador con el flujo de código.
+const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Formulario de cuentas.
 pub(crate) struct AccountsForm {
     workspace: WeakEntity<Workspace>,
@@ -1506,9 +1584,11 @@ pub(crate) struct AccountsForm {
     api_base: Entity<InputState>,
     status: Option<String>,
     busy: bool,
-    client_ids: (Option<String>, Option<String>),
+    clients: OAuthClients,
     /// Sondeo del inicio de sesión en el navegador.
     device: Option<gpui::Task<()>>,
+    /// Cancela la espera del inicio de sesión con el flujo de código.
+    cancel_login: Arc<std::sync::atomic::AtomicBool>,
     /// Redibuja la lista de cuentas al añadir o quitar una.
     _accounts_changed: Option<gpui::Subscription>,
 }
@@ -1516,8 +1596,7 @@ pub(crate) struct AccountsForm {
 impl AccountsForm {
     fn new(
         workspace: WeakEntity<Workspace>,
-        github: Option<String>,
-        gitlab: Option<String>,
+        clients: OAuthClients,
         suggested: Option<RepoRef>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1549,8 +1628,9 @@ impl AccountsForm {
             api_base: cx.new(|cx| InputState::new(window, cx).placeholder(t("accounts.api_base"))),
             status: None,
             busy: false,
-            client_ids: (github, gitlab),
+            clients,
             device: None,
+            cancel_login: Arc::default(),
             _accounts_changed: accounts_changed,
         }
     }
@@ -1565,9 +1645,30 @@ impl AccountsForm {
 
     fn client_id(&self) -> Option<&str> {
         match self.kind {
-            ProviderKind::GitHub => self.client_ids.0.as_deref(),
-            ProviderKind::GitLab => self.client_ids.1.as_deref(),
+            ProviderKind::GitHub => self.clients.github.as_deref(),
+            ProviderKind::GitLab => self.clients.gitlab.as_deref(),
+            ProviderKind::AzureDevOps => self.clients.azure.as_deref(),
+            ProviderKind::Bitbucket => self.clients.bitbucket.as_ref().map(|(id, _)| id.as_str()),
             _ => None,
+        }
+    }
+
+    /// Si se puede entrar en el navegador con la cuenta del formulario.
+    fn browser_login(&self, cx: &App) -> bool {
+        let account = self.draft_account(cx);
+        let Some(id) = self.client_id() else {
+            return false;
+        };
+        match account.kind {
+            ProviderKind::Bitbucket => {
+                let secret = self
+                    .clients
+                    .bitbucket
+                    .as_ref()
+                    .and_then(|(_, s)| s.as_deref());
+                freekraken_hosting::CodeFlow::new(account.kind, &account.host, id, secret).is_some()
+            }
+            kind => DeviceFlow::new(kind, &account.host, id).is_some(),
         }
     }
 
@@ -1645,9 +1746,20 @@ impl AccountsForm {
         cx.notify();
     }
 
-    /// Inicio de sesión en el navegador con el flujo de dispositivo.
+    /// Inicio de sesión en el navegador: flujo de código con vuelta a
+    /// loopback (Bitbucket Cloud) o de dispositivo (el resto).
     fn device_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let account = self.draft_account(cx);
+        // En Azure DevOps la cuenta es de una organización: hace falta antes.
+        if account.kind == ProviderKind::AzureDevOps && account.username.is_empty() {
+            self.status = Some(t("accounts.need_org"));
+            cx.notify();
+            return;
+        }
+        if account.kind == ProviderKind::Bitbucket {
+            self.code_login(&account, window, cx);
+            return;
+        }
         let Some(flow) = self
             .client_id()
             .and_then(|id| DeviceFlow::new(account.kind, &account.host, id))
@@ -1697,11 +1809,7 @@ impl AccountsForm {
                         let token =
                             freekraken_hosting::stored_token(account.kind, &grant.access_token);
                         // Los de vida corta se guardan con su renovación.
-                        let refresh = freekraken_hosting::RefreshInfo::from_grant(
-                            &grant,
-                            flow.token_url(),
-                            flow.client_id(),
-                        );
+                        let refresh = flow.refresh_info(&grant);
                         let _ = this.update_in(cx, |this, window, cx| {
                             this.validate(token, refresh, window, cx);
                         });
@@ -1719,6 +1827,80 @@ impl AccountsForm {
             }
         }));
         cx.notify();
+    }
+
+    /// Inicio de sesión con el flujo de código: abre la autorización en el
+    /// navegador y espera la vuelta en loopback.
+    fn code_login(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
+        let secret = self
+            .clients
+            .bitbucket
+            .as_ref()
+            .and_then(|(_, s)| s.as_deref());
+        let Some(flow) = self.client_id().and_then(|id| {
+            freekraken_hosting::CodeFlow::new(account.kind, &account.host, id, secret)
+        }) else {
+            return;
+        };
+        // Un inicio anterior que siga esperando deja de hacerlo.
+        self.cancel_login
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cancel_login = cancel.clone();
+        self.busy = true;
+        self.status = Some(t("accounts.loopback_waiting"));
+        let kind = account.kind;
+        let done_page = t("accounts.loopback_done");
+        self.device = Some(cx.spawn_in(window, async move |this, cx| {
+            let login = {
+                let flow = flow.clone();
+                cx.background_spawn(async move { flow.start() }).await
+            };
+            let login = match login {
+                Ok(login) => login,
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        this.status = Some(err.to_string());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |_, cx| cx.open_url(&login.url));
+            let grant = {
+                let flow = flow.clone();
+                cx.background_spawn(async move {
+                    flow.finish(&login, &done_page, BROWSER_LOGIN_TIMEOUT, &cancel)
+                })
+                .await
+            };
+            match grant {
+                Ok(grant) => {
+                    let token = freekraken_hosting::stored_token(kind, &grant.access_token);
+                    let refresh = flow.refresh_info(&grant);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.validate(token, refresh, window, cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        this.status = Some(format!("{}\n{err}", t("accounts.device_failed")));
+                        cx.notify();
+                    });
+                }
+            }
+        }));
+        cx.notify();
+    }
+}
+
+impl Drop for AccountsForm {
+    fn drop(&mut self) {
+        // Al cerrar el diálogo no se sigue esperando al navegador.
+        self.cancel_login
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1739,7 +1921,7 @@ impl Render for AccountsForm {
             self.kind,
             ProviderKind::AzureDevOps | ProviderKind::Bitbucket
         );
-        let device = self.client_id().is_some();
+        let device = self.browser_login(cx);
         v_flex()
             .gap_3()
             .child(

@@ -30,6 +30,9 @@ pub struct AvatarStore {
     slots: HashMap<String, Slot>,
     queue: VecDeque<String>,
     in_flight: usize,
+    /// Cabecera `Authorization` para los avatares de proveedor cuya URL
+    /// empieza por el prefijo (servidores que los sirven solo con sesión).
+    authorizations: Vec<(String, String)>,
 }
 
 impl AvatarStore {
@@ -41,7 +44,26 @@ impl AvatarStore {
             slots: HashMap::new(),
             queue: VecDeque::new(),
             in_flight: 0,
+            authorizations: Vec::new(),
         }
+    }
+
+    /// Cambia con qué cabecera se piden los avatares de proveedor de cada
+    /// prefijo de URL. Fuera de esos prefijos (Gravatar, otros proveedores)
+    /// no se manda ninguna.
+    pub fn set_authorizations(&mut self, authorizations: Vec<(String, String)>) {
+        if authorizations != self.authorizations {
+            // Los que faltaron sin sesión se reintentan con ella.
+            self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
+            self.authorizations = authorizations;
+        }
+    }
+
+    fn authorization(&self, url: &str) -> Option<String> {
+        self.authorizations
+            .iter()
+            .find(|(prefix, _)| url.starts_with(prefix.as_str()))
+            .map(|(_, header)| header.clone())
     }
 
     pub fn enabled(&self) -> bool {
@@ -126,9 +148,12 @@ impl AvatarStore {
             let cache = self.cache.clone();
             let network = self.network;
             let lookup = email.clone();
+            let authorization = lookup
+                .strip_prefix(URL_PREFIX)
+                .and_then(|url| self.authorization(url));
             let task = cx.background_spawn(async move {
                 match lookup.strip_prefix(URL_PREFIX) {
-                    Some(url) => cache.get_url(url, network),
+                    Some(url) => cache.get_url_authorized(url, authorization.as_deref(), network),
                     None => cache.get(&lookup, network),
                 }
             });
@@ -186,6 +211,26 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::AvatarStore;
+
+    #[test]
+    fn provider_avatars_carry_the_session_only_on_their_server() {
+        let mut store = AvatarStore::new(std::path::PathBuf::new(), true, true);
+        store.set_authorizations(vec![("https://git.dc.test/bb/".into(), "Bearer x".into())]);
+        assert_eq!(
+            store
+                .authorization("https://git.dc.test/bb/users/ana/avatar.png")
+                .as_deref(),
+            Some("Bearer x")
+        );
+        assert_eq!(
+            store.authorization("https://secure.gravatar.com/avatar/x"),
+            None
+        );
+        assert_eq!(
+            store.authorization("https://git.dc.test/otro/users/ana/avatar.png"),
+            None
+        );
+    }
 
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
 

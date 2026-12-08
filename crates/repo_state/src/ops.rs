@@ -360,11 +360,14 @@ pub enum Operation {
         options: CommitOptions,
     },
     /// Rebase de una pila de ramas (PR-07): la cima `top` sobre `onto`,
-    /// moviendo las intermedias, y push forzado (con lease) de `push` a
-    /// `remote` si termina sin conflictos.
+    /// moviendo las intermedias, luego cada otra cima de `above` (con la
+    /// rama de la que sale) si la pila se abre, y push forzado (con lease)
+    /// de `push` a `remote` si termina sin conflictos. Las ramas de `push`
+    /// que falten en local se crean desde `remote`.
     RebaseStack {
         onto: String,
         top: String,
+        above: Vec<(String, String)>,
         remote: String,
         push: Vec<String>,
     },
@@ -1026,11 +1029,13 @@ impl Operation {
             Operation::RebaseStack {
                 onto,
                 top,
+                above,
                 remote,
                 push,
             } => git.rebase_stack(
                 onto,
                 top,
+                above,
                 Some((remote.as_str(), push.as_slice())),
                 cancel,
                 on_progress,

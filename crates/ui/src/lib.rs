@@ -11,7 +11,7 @@ mod palette;
 mod theme;
 
 pub use a11y::ButtonHint;
-pub use assets::{AppIcons, FreeKrakenAssets};
+pub use assets::{AppIcons, FreeKrakenAssets, logo_path};
 pub use gpui_kit;
 pub use gpui_kit::assets::IconName;
 pub use minimap::{

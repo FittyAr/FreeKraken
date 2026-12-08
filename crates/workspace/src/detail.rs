@@ -707,10 +707,12 @@ fn merged_pull(
             .map(|pr| pr.title.clone()),
         _ => None,
     };
+    // Servidores bajo una ruta de contexto (Bitbucket Data Center).
+    let root = freekraken_hosting::web_root(&hosting.repo, hosting.account.as_ref(), None);
     Some((
         number,
         title,
-        freekraken_hosting::pull_web_url(&hosting.repo, number),
+        freekraken_hosting::pull_web_url_in(root.as_deref(), &hosting.repo, number),
     ))
 }
 

@@ -759,6 +759,47 @@ impl Workspace {
         {
             self.submit_pull(repo, new, window, cx);
         }
+        if kind == "commit_paths"
+            && self
+                .hosting
+                .push_after_suggestions
+                .take_if(|r| *r == id)
+                .is_some()
+            && ok
+        {
+            self.offer_push_suggestions(repo, window, cx);
+        }
+    }
+
+    /// Tras el commit de las sugerencias, ofrece publicar la rama del PR
+    /// (la activa) para que el PR las recoja.
+    fn offer_push_suggestions(
+        &mut self,
+        repo: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_repo().as_ref() != Some(repo) {
+            return;
+        }
+        let Some(branch) = repo
+            .read(cx)
+            .snapshot()
+            .and_then(|s| s.refs.head.branch_name().map(str::to_owned))
+        else {
+            return;
+        };
+        self.confirm(
+            t("pulls.suggestions_push_title"),
+            t_with("pulls.suggestions_push_body", &[("branch", &branch)]),
+            t("pulls.suggestions_push_ok"),
+            false,
+            std::rc::Rc::new(|this, window, cx| {
+                this.on_push(&crate::actions::Push, window, cx);
+            }),
+            window,
+            cx,
+        );
     }
 
     /// Crea una rama para trabajar en una issue y cambia a ella.

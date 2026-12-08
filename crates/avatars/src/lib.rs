@@ -204,7 +204,7 @@ impl AvatarCache {
         match self.cached(email) {
             Lookup::Hit(avatar) => Ok(Some(avatar)),
             Lookup::Unknown if network => {
-                self.download(&email_hash(email), &avatar_url(email, AVATAR_SIZE))
+                self.download(&email_hash(email), &avatar_url(email, AVATAR_SIZE), None)
             }
             Lookup::Missing | Lookup::Unknown => Ok(None),
         }
@@ -213,18 +213,39 @@ impl AvatarCache {
     /// Avatar de un proveedor de hosting por su URL: de la caché o, si
     /// `network`, descargándolo. Solo se aceptan URLs `https`.
     pub fn get_url(&self, url: &str, network: bool) -> Result<Option<Avatar>, AvatarError> {
+        self.get_url_authorized(url, None, network)
+    }
+
+    /// Como [`AvatarCache::get_url`], mandando la cabecera `Authorization`
+    /// dada (servidores que solo sirven los avatares con sesión, como
+    /// Bitbucket Data Center).
+    pub fn get_url_authorized(
+        &self,
+        url: &str,
+        authorization: Option<&str>,
+        network: bool,
+    ) -> Result<Option<Avatar>, AvatarError> {
         match self.cached_url(url) {
             Lookup::Hit(avatar) => Ok(Some(avatar)),
             Lookup::Unknown if network && url.starts_with("https://") => {
-                self.download(&url_key(url), url)
+                self.download(&url_key(url), url, authorization)
             }
             Lookup::Missing | Lookup::Unknown => Ok(None),
         }
     }
 
     /// Descarga el avatar y lo guarda (o anota que no existe).
-    fn download(&self, key: &str, url: &str) -> Result<Option<Avatar>, AvatarError> {
-        let avatar = match self.agent.get(url).call() {
+    fn download(
+        &self,
+        key: &str,
+        url: &str,
+        authorization: Option<&str>,
+    ) -> Result<Option<Avatar>, AvatarError> {
+        let mut request = self.agent.get(url);
+        if let Some(value) = authorization {
+            request = request.header("Authorization", value);
+        }
+        let avatar = match request.call() {
             Ok(mut response) => {
                 let bytes = response
                     .body_mut()

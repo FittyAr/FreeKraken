@@ -1,11 +1,29 @@
 //! Inicio de sesión OAuth con el flujo de dispositivo (RFC 8628): la app
 //! muestra un código, el usuario lo introduce en la web del proveedor y la
 //! app recibe el token sin manejar contraseñas.
+//!
+//! Azure DevOps (Services) no tiene flujo propio: se entra con Microsoft
+//! Entra ID, que sí lo tiene, pidiendo el recurso de Azure DevOps y
+//! `offline_access` (token de refresco). Hace falta registrar una
+//! aplicación pública en Entra; Azure DevOps Server (instalación propia) no
+//! usa Entra y sigue con token personal.
 
 use serde_json::Value;
 
 use crate::http::Json as _;
+use crate::refresh::RefreshInfo;
 use crate::{HostError, ProviderKind, Result};
+
+/// Recurso de Azure DevOps en Microsoft Entra ID, con el token de refresco.
+pub(crate) const AZURE_SCOPE: &str = "499b84ac-1321-427f-aa17-267ca6975798/.default offline_access";
+/// Inquilino de Entra para cuentas de cualquier organización.
+const ENTRA: &str = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
+
+/// Si `host` es Azure DevOps en la nube (no una instalación propia).
+fn azure_services(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "dev.azure.com" || host.ends_with(".visualstudio.com")
+}
 
 /// Código que el usuario debe introducir.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +57,7 @@ pub struct Grant {
 }
 
 impl Grant {
-    fn from_json(v: &Value) -> Option<Self> {
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
         Some(Self {
             access_token: v.opt_string("/access_token")?,
             refresh_token: v.opt_string("/refresh_token"),
@@ -73,6 +91,11 @@ impl DeviceFlow {
                 format!("https://{host}/oauth/token"),
                 "api",
             ),
+            ProviderKind::AzureDevOps if azure_services(host) => (
+                format!("{ENTRA}/devicecode"),
+                format!("{ENTRA}/token"),
+                AZURE_SCOPE,
+            ),
             _ => return None,
         };
         Some(Self::with_urls(code_url, token_url, client_id, scope))
@@ -98,17 +121,7 @@ impl DeviceFlow {
     }
 
     fn post(&self, url: &str, form: &[(&str, &str)]) -> Result<Value> {
-        let mut response = self
-            .agent
-            .post(url)
-            .header("Accept", "application/json")
-            .send_form(form.iter().copied())
-            .map_err(|err| HostError::Network(err.to_string()))?;
-        let body = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|err| HostError::Network(err.to_string()))?;
-        serde_json::from_str(&body).map_err(|err| HostError::Parse(err.to_string()))
+        self.post_as(url, form, None)
     }
 
     /// Pide el código para el usuario.
@@ -146,7 +159,11 @@ impl DeviceFlow {
         Ok(match v.str_at("/error") {
             Some("authorization_pending") => DevicePoll::Pending,
             Some("slow_down") => DevicePoll::SlowDown,
-            Some("access_denied") => DevicePoll::Denied,
+            // `authorization_declined` y `bad_verification_code` son de
+            // Entra ID.
+            Some("access_denied" | "authorization_declined" | "bad_verification_code") => {
+                DevicePoll::Denied
+            }
             Some("expired_token") => DevicePoll::Expired,
             other => {
                 return Err(HostError::Parse(
@@ -164,20 +181,59 @@ impl DeviceFlow {
     pub fn client_id(&self) -> &str {
         &self.client_id
     }
+
+    /// Con qué renovar el token de `grant`, si es de vida corta. Entra ID
+    /// pide también los scopes al renovar.
+    pub fn refresh_info(&self, grant: &Grant) -> Option<RefreshInfo> {
+        let info = RefreshInfo::from_grant(grant, &self.token_url, &self.client_id)?;
+        Some(RefreshInfo {
+            scope: (self.scope == AZURE_SCOPE).then(|| self.scope.to_owned()),
+            ..info
+        })
+    }
+
+    pub(crate) fn post_as(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        basic: Option<(&str, &str)>,
+    ) -> Result<Value> {
+        let mut request = self.agent.post(url).header("Accept", "application/json");
+        if let Some((user, pass)) = basic {
+            use base64::Engine as _;
+            let raw = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+            request = request.header("Authorization", format!("Basic {raw}"));
+        }
+        let mut response = request
+            .send_form(form.iter().copied())
+            .map_err(|err| HostError::Network(err.to_string()))?;
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|err| HostError::Network(err.to_string()))?;
+        serde_json::from_str(&body).map_err(|err| HostError::Parse(err.to_string()))
+    }
 }
 
-/// Renueva un token de vida corta en `token_url` con su `refresh_token`
-/// (RFC 6749, sección 6). Bloquea.
-pub fn refresh_grant(token_url: &str, client_id: &str, refresh_token: &str) -> Result<Grant> {
-    let flow = DeviceFlow::with_urls(String::new(), token_url.to_owned(), client_id, "");
-    let v = flow.post(
-        token_url,
-        &[
-            ("client_id", client_id),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-        ],
-    )?;
+/// Renueva un token de vida corta con su `refresh_token` (RFC 6749,
+/// sección 6). Con secreto de cliente (Bitbucket Cloud), el cliente se
+/// identifica con autenticación básica; con scope (Entra ID), se repite.
+/// Bloquea.
+pub fn refresh_grant(info: &RefreshInfo) -> Result<Grant> {
+    let flow = DeviceFlow::with_urls(String::new(), info.token_url.clone(), &info.client_id, "");
+    let mut form = vec![
+        ("client_id", info.client_id.as_str()),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", info.refresh_token.as_str()),
+    ];
+    if let Some(scope) = &info.scope {
+        form.push(("scope", scope));
+    }
+    let basic = info
+        .client_secret
+        .as_deref()
+        .map(|secret| (info.client_id.as_str(), secret));
+    let v = flow.post_as(&info.token_url, &form, basic)?;
     match Grant::from_json(&v) {
         Some(grant) => Ok(grant),
         // `bad_refresh_token`, `invalid_grant`: hay que volver a entrar.

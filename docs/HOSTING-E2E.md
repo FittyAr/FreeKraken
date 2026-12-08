@@ -78,6 +78,13 @@ publicada distinta de la principal.
   *Workspace membership* (lectura, para el usuario y los colaboradores),
   *Repositories*, *Pull requests* e *Issues* (lectura y escritura).
 - `_USER` es el nombre de usuario (no el correo).
+- Para probar el inicio de sesión en el navegador (no lo cubren las pruebas
+  automáticas): un *OAuth consumer* del workspace con la dirección de vuelta
+  `http://127.0.0.1:47813/callback` y los mismos permisos; su clave y su
+  secreto van en `[hosting] bitbucket_client_id` y
+  `bitbucket_client_secret`. Bitbucket Cloud no tiene flujo de dispositivo
+  ni PKCE: pide el secreto al cambiar el código y al renovar el token (que
+  dura dos horas).
 
 ### Bitbucket Data Center (y Server)
 
@@ -92,13 +99,24 @@ publicada distinta de la principal.
   `X-AUSERNAME` del servidor).
 - Si el servidor no está en la raíz del host, `_API` con su URL
   (`https://servidor/bitbucket`); vale también la de la API
-  (`…/rest/api/1.0`).
+  (`…/rest/api/1.0`). La app usa esa ruta de contexto también para las
+  direcciones web («Ver en el proveedor») y para los avatares.
+- Por validar contra el servidor real: que los avatares relativos
+  (`avatarUrl` con `avatarSize`) se sirvan con el token HTTP de acceso,
+  que `default-branch` (o `branches/default` en los anteriores a 7.5) dé la
+  rama principal de cada repo, y el modelo de ramas de `branch-utils`
+  (restricciones `MODEL_BRANCH` y `MODEL_CATEGORY`).
 - No tiene issues propias (se enlaza con Jira): las pruebas de issues se
   omiten.
 
 ### Azure DevOps (Services)
 
 - Organización de prueba con un proyecto y un repo Git.
+- Para probar el inicio de sesión en el navegador (no lo cubren las pruebas
+  automáticas): una aplicación pública registrada en Microsoft Entra ID con
+  el permiso delegado de Azure DevOps (`user_impersonation`) y los flujos
+  públicos activados; su id va en `[hosting] azure_client_id`. El token es
+  de vida corta y la app lo renueva con el de refresco.
 - Token de acceso personal de esa organización con los alcances *Code*
   (lectura y escritura, para PRs), *Work Items* (lectura y escritura, para las
   issues, que son work items) y *Project and Team* (lectura, para los

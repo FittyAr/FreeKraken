@@ -1095,6 +1095,8 @@ accounts:
   scope_push_title: "Al token le falta un permiso"
   scope_push_body: "El proveedor rechazó el push porque el token no tiene el permiso «%{scope}» (hace falta para cambiar los workflows de CI). Vuelve a conectar la cuenta con ese permiso o haz el push por SSH."
   reconnect: "Volver a conectar"
+  loopback_waiting: "Autoriza a FreeKraken en el navegador; la app espera a que vuelvas."
+  loopback_done: "Listo: ya puedes cerrar esta pestaña y volver a FreeKraken."
 
 hosting:
   connect: "Conecta una cuenta de %{provider} para ver PRs e issues"
@@ -1221,7 +1223,6 @@ pulls:
   saved_filters: "Filtros guardados"
   stack: "Pila de PRs (%{count})"
   stack_rebase: "Rebasear la pila"
-  stack_rebase_missing: "Hace falta tener en local todas las ramas de la pila."
   stack_rebase_body: "Se traerá %{onto} y se hará rebase de toda la pila sobre ella (%{branches}), moviendo cada rama; los cambios sin confirmar se guardan y se restauran. Si no hay conflictos, las ramas se publican en %{remote} con push forzado seguro (--force-with-lease). Ctrl+Z devuelve las ramas locales; lo publicado no se deshace."
   stack_rebase_ok: "Rebasear y publicar"
   suggestions_commit: "Aplicar %{count} en un commit"
@@ -1230,6 +1231,11 @@ pulls:
   suggestions_commit_body: "Se aplicarán %{count} sugerencias:\n%{list}\n\nY se hará un commit con solo esos archivos y el mensaje «%{message}». Lo demás que tengas preparado no entra."
   suggestions_commit_ok: "Aplicar y hacer commit"
   suggestions_conflict: "Las sugerencias de %{path} ya no encajan con el archivo o se pisan entre sí: no se aplicó ninguna."
+  stack_rebase_tops: "La pila se abre: se rebasean todas sus cimas (%{tops}), cada una desde la rama de la que sale."
+  stack_rebase_fetch: "No están en local y se crearán desde %{remote}: %{branches}."
+  suggestions_push_title: "¿Publicar las sugerencias?"
+  suggestions_push_body: "El commit con las sugerencias está en %{branch}. Publica la rama para que el pull request las recoja."
+  suggestions_push_ok: "Publicar la rama"
 
 launchpad:
   title: "Launchpad"
@@ -1625,6 +1631,12 @@ prefs:
     keep_running_hint: "Cerrar la ventana la minimiza (en macOS, la oculta) y los avisos siguen llegando. No hay icono en la bandeja: se vuelve a abrir desde un aviso o lanzando FreeKraken de nuevo."
     ssh_keys: "Claves SSH"
     ssh_manage: "Gestionar claves SSH…"
+    azure_client: "Client ID de Microsoft Entra ID para Azure DevOps"
+    azure_client_hint: "Aplicación pública con permiso para Azure DevOps: se entra en el navegador con un código y el token se renueva solo. Solo Azure DevOps en la nube."
+    bitbucket_client: "Clave del consumer OAuth de Bitbucket Cloud"
+    bitbucket_client_hint: "Consumer con la dirección de vuelta http://127.0.0.1:47813/callback: se entra en el navegador y el token se renueva solo."
+    bitbucket_secret: "Secreto del consumer de Bitbucket Cloud"
+    bitbucket_secret_hint: "Bitbucket lo pide al entrar y al renovar. Identifica a la app, no a tu cuenta."
   tools:
     title: "Herramientas"
     external: "Apps externas"

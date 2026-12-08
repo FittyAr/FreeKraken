@@ -205,8 +205,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Arc<gpui::Image>> {
         let url = url?;
-        self.avatars
-            .update(cx, |store, cx| store.request_url(url, cx));
+        let authorizations = self.hosting.avatar_auth.clone();
+        self.avatars.update(cx, |store, cx| {
+            store.set_authorizations(authorizations);
+            store.request_url(url, cx);
+        });
         self.avatars.read(cx).image_url(url)
     }
 
