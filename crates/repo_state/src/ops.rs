@@ -188,6 +188,19 @@ pub enum Operation {
         path: PathBuf,
         force: bool,
     },
+    /// Crea un worktree en el commit `start`, con una rama nueva o, sin
+    /// ella, con HEAD desacoplado.
+    AddWorktreeAt {
+        path: PathBuf,
+        branch: Option<String>,
+        start: Oid,
+    },
+    /// Quita el worktree y luego borra su rama, solo si ya está fusionada
+    /// (`git branch -d`): una rama con trabajo sin fusionar se queda.
+    RemoveWorktreeAndBranch {
+        path: PathBuf,
+        branch: String,
+    },
     /// Mueve o renombra un worktree.
     MoveWorktree {
         from: PathBuf,
@@ -483,6 +496,10 @@ impl Operation {
             Operation::ApplyPatchFile { .. } => t("ops.apply_patch_file"),
             Operation::AddWorktree { branch, .. } => one("ops.add_worktree", branch),
             Operation::RemoveWorktree { .. } => t("ops.remove_worktree"),
+            Operation::AddWorktreeAt { start, .. } => one("ops.add_worktree_at", &start.short(7)),
+            Operation::RemoveWorktreeAndBranch { branch, .. } => {
+                one("ops.remove_worktree_branch", branch)
+            }
             Operation::MoveWorktree { to, .. } => {
                 one("ops.move_worktree", &to.display().to_string())
             }
@@ -625,8 +642,10 @@ impl Operation {
             Operation::Resolve { .. } | Operation::WriteResolution { .. } => "resolve",
             Operation::RestoreFile { .. } => "restore_file",
             Operation::ApplyPatchFile { .. } => "apply_patch_file",
-            Operation::AddWorktree { .. } => "add_worktree",
-            Operation::RemoveWorktree { .. } => "remove_worktree",
+            Operation::AddWorktree { .. } | Operation::AddWorktreeAt { .. } => "add_worktree",
+            Operation::RemoveWorktree { .. } | Operation::RemoveWorktreeAndBranch { .. } => {
+                "remove_worktree"
+            }
             Operation::UpdateSubmodules | Operation::UpdateSubmodule(_) => "update_submodules",
             Operation::LfsPull => "lfs_pull",
             Operation::MoveWorktree { .. } => "move_worktree",
@@ -919,6 +938,14 @@ impl Operation {
                 new_branch,
             } => git.worktree_add(path, branch, *new_branch),
             Operation::RemoveWorktree { path, force } => git.worktree_remove(path, *force),
+            Operation::AddWorktreeAt {
+                path,
+                branch,
+                start,
+            } => git.worktree_add_at(path, branch.as_deref(), &start.to_string()),
+            Operation::RemoveWorktreeAndBranch { path, branch } => git
+                .worktree_remove(path, false)
+                .and_then(|_| git.delete_branch(branch, false)),
             Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
             Operation::MoveWorktree { from, to } => git.worktree_move(from, to),

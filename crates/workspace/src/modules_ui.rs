@@ -214,6 +214,27 @@ pub(crate) fn lfs_file_items(
 }
 
 impl Workspace {
+    /// Repo padre de la pestaña `ix` si es un submódulo.
+    pub(crate) fn superproject_of(&self, ix: usize, cx: &App) -> Option<PathBuf> {
+        let tab = self.tabs.get(ix)?;
+        freekraken_repo_state::superproject(tab.repo.read(cx).path())
+    }
+
+    /// Cierra la pestaña del submódulo `ix` y vuelve al repo padre,
+    /// abriéndolo si no lo estaba.
+    pub fn close_submodule(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.superproject_of(ix, cx) else {
+            crate::view::notify_warning(window, t("submodule.not_a_submodule"), cx);
+            return;
+        };
+        let before = self.tabs.len();
+        self.close_tab(ix, window, cx);
+        // Con cambios sin guardar en el editor la pestaña sigue abierta.
+        if self.tabs.len() < before {
+            self.open_paths(vec![parent], window, cx);
+        }
+    }
+
     /// Estado de los submódulos del repo activo.
     pub(crate) fn submodule_states(&self, _: &App) -> Vec<SubmoduleStatus> {
         self.active_tab()

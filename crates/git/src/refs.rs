@@ -105,6 +105,32 @@ pub struct Submodule {
     pub head: Option<Oid>,
 }
 
+/// Refs que no son ramas ni tags (GRAPH-22).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtraRefs {
+    /// Las de `git maintenance` (`refs/prefetch/remotes/<remoto>/<rama>`):
+    /// lo último que se trajo en segundo plano, sin tocar las remotas.
+    pub prefetch: Vec<RemoteBranch>,
+    /// Las de notes (`refs/notes/*`) con los commits que tienen nota.
+    pub notes: Vec<NotesRef>,
+}
+
+/// Una ref de notes y los commits anotados en ella.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesRef {
+    /// Nombre corto: `commits` para `refs/notes/commits`.
+    pub name: String,
+    pub annotated: Vec<Oid>,
+}
+
+/// Nota de un commit (`git notes`), con la ref en la que está.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitNote {
+    /// Nombre corto de la ref de notes (`commits`).
+    pub notes_ref: String,
+    pub text: String,
+}
+
 /// Todas las referencias del repo en un momento dado.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefsSnapshot {
@@ -116,6 +142,8 @@ pub struct RefsSnapshot {
     pub remotes: Vec<Remote>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
+    /// Prefetch y notes (GRAPH-22).
+    pub extra: ExtraRefs,
 }
 
 /// Tipo de etiqueta de ref en el grafo.
@@ -126,6 +154,10 @@ pub enum RefKind {
     LocalBranch,
     RemoteBranch,
     Tag,
+    /// Rama remota traída por `git maintenance` (`refs/prefetch/…`).
+    Prefetch,
+    /// El commit tiene una nota (`refs/notes/…`).
+    Notes,
 }
 
 /// Etiqueta que se pinta junto a un commit del grafo.
@@ -176,6 +208,40 @@ impl RefsSnapshot {
             .filter(|(_, count)| *count > 1)
             .map(|(name, _)| name.to_owned())
             .collect()
+    }
+
+    /// Etiquetas de prefetch y de notes por commit (GRAPH-22), aparte de
+    /// [`Self::labels`]: no dan dueño a las ramas del grafo y se pueden
+    /// ocultar. Las de notes se ponen en el commit anotado.
+    pub fn extra_labels(&self) -> HashMap<Oid, Vec<RefLabel>> {
+        let mut map: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
+        for r in &self.extra.prefetch {
+            map.entry(r.target).or_default().push(RefLabel {
+                kind: RefKind::Prefetch,
+                name: format!("prefetch/{}", r.short_name()),
+                merged_remote: None,
+                is_head: false,
+            });
+        }
+        for notes in &self.extra.notes {
+            let name = if notes.name == "commits" {
+                "notes".to_owned()
+            } else {
+                format!("notes/{}", notes.name)
+            };
+            for oid in &notes.annotated {
+                map.entry(*oid).or_default().push(RefLabel {
+                    kind: RefKind::Notes,
+                    name: name.clone(),
+                    merged_remote: None,
+                    is_head: false,
+                });
+            }
+        }
+        for labels in map.values_mut() {
+            labels.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
+        }
+        map
     }
 
     /// Etiquetas por commit, ordenadas: HEAD, local, remota, tag.
@@ -337,6 +403,7 @@ mod tests {
             remotes: vec![],
             worktrees: vec![],
             submodules: vec![],
+            extra: ExtraRefs::default(),
         }
     }
 

@@ -325,6 +325,10 @@ impl Workspace {
                 ));
             }
         }
+        if matches!(op, Operation::RemoveWorktreeAndBranch { .. }) {
+            description.push_str("\n\n");
+            description.push_str(&t("menu.remove_worktree_branch_detail"));
+        }
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             let op = op.clone();

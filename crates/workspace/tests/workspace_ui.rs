@@ -443,6 +443,14 @@ fn history_and_blame_stack_over_the_graph(cx: &mut TestAppContext) {
         Some(3)
     );
 
+    // El color por autor y la anotación por línea se guardan (HIST-02).
+    blame.update(h.cx, |v, cx| v.choose_color_by_author(true, cx));
+    h.cx.run_until_parked();
+    blame.update(h.cx, |v, cx| v.choose_every_line(true, cx));
+    h.cx.run_until_parked();
+    let saved = saved_settings(&h.services).blame;
+    assert!(saved.color_by_author && saved.every_line, "{saved:?}");
+
     // Esc cierra el blame y deja el historial; otro Esc vuelve al grafo.
     h.cx.simulate_keystrokes("escape");
     h.cx.run_until_parked();
@@ -1685,4 +1693,30 @@ fn sparse_checkout_and_gitflow_run_from_the_workspace(cx: &mut TestAppContext) {
     // Terminar una rama se puede deshacer como cualquier merge.
     let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
     assert!(active.read_with(h.cx, |r, _| r.undo_label().is_some()));
+}
+
+#[gpui::test]
+fn closing_a_submodule_goes_back_to_its_parent(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let repo = sample_repo("padre");
+    repo.submodule_conflict("sub");
+    let ws = h.workspace.clone();
+    let sub = repo.path().join("sub");
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![sub], window, cx));
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), 1);
+
+    ws.update_in(h.cx, |w, window, cx| {
+        let ix = w.active_index().unwrap();
+        w.close_submodule(ix, window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), 1);
+    let active = ws.read_with(h.cx, |w, cx| {
+        w.active_repo().map(|r| r.read(cx).path().to_path_buf())
+    });
+    assert_eq!(
+        active.map(|p| dunce::canonicalize(p).unwrap()),
+        Some(dunce::canonicalize(repo.path()).unwrap())
+    );
 }

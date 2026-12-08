@@ -556,6 +556,17 @@ impl Workspace {
                             |s| s.graph.hide_ambiguous_refs,
                             |s, v| s.graph.hide_ambiguous_refs = v,
                         ),
+                    ))
+                    .item(item(
+                        "prefs.graph.hide_prefetch",
+                        f.switch(
+                            |s| s.graph.hide_prefetch_refs,
+                            |s, v| s.graph.hide_prefetch_refs = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.graph.hide_notes",
+                        f.switch(|s| s.graph.hide_notes, |s, v| s.graph.hide_notes = v),
                     )),
             )
             .group(

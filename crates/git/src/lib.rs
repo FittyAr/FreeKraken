@@ -35,8 +35,8 @@ pub use process::hide_console;
 pub use progress_state::{InProgress, InProgressKind};
 pub use query::{CommitQuery, DeepQuery};
 pub use refs::{
-    Branch, Head, RefKind, RefLabel, RefsSnapshot, Remote, RemoteBranch, Stash, Submodule, Tag,
-    Worktree, sanitize_branch_name,
+    Branch, CommitNote, ExtraRefs, Head, NotesRef, RefKind, RefLabel, RefsSnapshot, Remote,
+    RemoteBranch, Stash, Submodule, Tag, Worktree, sanitize_branch_name,
 };
 pub use tag_version::{NextTags, next_tags};
 pub use trailers::{Person, take_co_authors, with_co_authors};
@@ -89,6 +89,8 @@ pub struct CommitDetail {
     pub co_authors: Vec<(String, String)>,
     /// Archivos cambiados respecto al primer padre (o al árbol vacío en la raíz).
     pub files: Vec<FileChange>,
+    /// Notas del commit (`git notes`), una por ref de notes (GRAPH-22).
+    pub notes: Vec<CommitNote>,
 }
 
 /// Información básica del repo abierto.

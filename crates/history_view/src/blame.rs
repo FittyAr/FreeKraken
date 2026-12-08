@@ -6,6 +6,7 @@ use std::sync::Arc;
 use freekraken_git::{Blame, CommitInfo, Oid, RepoReader};
 use freekraken_graph_view::format::relative_time;
 use freekraken_i18n::{t, t_with};
+use freekraken_settings::BlameSettings;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -152,6 +153,39 @@ impl BlameView {
         cx.notify();
     }
 
+    /// Lo que se guarda entre sesiones (HIST-02).
+    pub fn settings(&self) -> BlameSettings {
+        BlameSettings {
+            color_by_author: self.color_by_author,
+            every_line: self.every_line,
+        }
+    }
+
+    /// Aplica lo guardado sin avisar (al crear la vista o si otra pestaña
+    /// lo cambió).
+    pub fn set_settings(&mut self, settings: &BlameSettings, cx: &mut Context<Self>) {
+        self.color_by_author = settings.color_by_author;
+        self.every_line = settings.every_line;
+        cx.notify();
+    }
+
+    /// El usuario elige el color por autor (o por antigüedad): se guarda.
+    pub fn choose_color_by_author(&mut self, by_author: bool, cx: &mut Context<Self>) {
+        self.change_settings(|this| this.color_by_author = by_author, cx);
+    }
+
+    /// El usuario elige anotar cada línea (o solo cada tramo): se guarda.
+    pub fn choose_every_line(&mut self, every_line: bool, cx: &mut Context<Self>) {
+        self.change_settings(|this| this.every_line = every_line, cx);
+    }
+
+    /// El usuario cambió una opción: se aplica y se avisa para guardarla.
+    fn change_settings(&mut self, change: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
+        change(self);
+        cx.emit(HistoryEvent::BlameSettingsChanged(self.settings()));
+        cx.notify();
+    }
+
     pub fn color_by_author(&self) -> bool {
         self.color_by_author
     }
@@ -291,7 +325,7 @@ impl BlameView {
                             .selected(self.color_by_author),
                     )
                     .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
-                        this.set_color_by_author(clicked.contains(&1), cx);
+                        this.choose_color_by_author(clicked.contains(&1), cx);
                     })),
             )
             .child(
@@ -303,7 +337,7 @@ impl BlameView {
                     .selected(self.every_line)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let every = !this.every_line;
-                        this.set_every_line(every, cx);
+                        this.choose_every_line(every, cx);
                     })),
             )
             .when_some(selected, |this, oid| {

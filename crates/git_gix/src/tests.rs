@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use freekraken_git::{FileStatus, GitError, Head, LogQuery, Oid, RepoReader as _};
+use freekraken_git::{FileStatus, GitError, Head, LogQuery, Oid, RepoReader as _, WipSide};
 use freekraken_test_support::TestRepo;
 use pretty_assertions::assert_eq;
 
@@ -873,4 +873,120 @@ fn submodule_changes_are_listed_and_described_without_reading_their_commits() {
     // Una carpeta sin repo no es un submódulo inicializado.
     std::fs::create_dir_all(repo.path().join("vacio")).unwrap();
     assert_eq!(gix.submodule_state(Path::new("vacio")).unwrap(), None);
+}
+
+#[test]
+fn submodule_changes_in_the_wip_show_the_registered_and_checked_out_commits() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Primer commit");
+    let [base, ours, _] = repo.submodule_conflict("sub");
+    let gix = open(&repo);
+
+    // El submódulo saca otro commit: aparece sin preparar.
+    repo.git(&["-C", "sub", "checkout", "--quiet", "--detach", &base]);
+    let status = gix.working_status(&AtomicBool::new(false)).unwrap();
+    assert!(
+        status.unstaged.iter().any(|f| f.path == Path::new("sub")),
+        "{status:?}"
+    );
+    let diff = gix
+        .wip_file_diff(Path::new("sub"), WipSide::Unstaged, 3)
+        .unwrap();
+    assert!(diff.submodule);
+    assert_eq!(diff.status, FileStatus::Modified);
+    assert_eq!(diff.old_blob, Some(oid(&ours)));
+    assert_eq!(diff.new_blob, Some(oid(&base)));
+    assert!(diff.hunks.is_empty());
+
+    // Al prepararlo, el lado preparado compara HEAD con el índice.
+    repo.git(&["add", "sub"]);
+    let diff = gix
+        .wip_file_diff(Path::new("sub"), WipSide::Staged, 3)
+        .unwrap();
+    assert!(diff.submodule);
+    assert_eq!(diff.old_blob, Some(oid(&ours)));
+    assert_eq!(diff.new_blob, Some(oid(&base)));
+
+    // Un archivo normal no se toma por submódulo.
+    repo.write("a.txt", "dos\n");
+    let diff = gix
+        .wip_file_diff(Path::new("a.txt"), WipSide::Unstaged, 3)
+        .unwrap();
+    assert!(!diff.submodule);
+    assert!(!diff.hunks.is_empty());
+}
+
+#[test]
+fn prefetch_refs_and_notes_are_read() {
+    let repo = TestRepo::new();
+    let first = repo.commit("a.txt", "uno\n", "Primer commit");
+    let second = repo.commit("a.txt", "dos\n", "Segundo commit");
+    repo.git(&["update-ref", "refs/prefetch/remotes/origin/main", &first]);
+    repo.git(&["notes", "add", "-m", "Revisado", &first]);
+    repo.git(&[
+        "notes",
+        "--ref",
+        "revision",
+        "add",
+        "-m",
+        "Pendiente",
+        &second,
+    ]);
+    let gix = open(&repo);
+
+    let refs = gix.refs().unwrap();
+    assert_eq!(refs.extra.prefetch.len(), 1);
+    assert_eq!(refs.extra.prefetch[0].remote, "origin");
+    assert_eq!(refs.extra.prefetch[0].name, "main");
+    assert_eq!(refs.extra.prefetch[0].target, oid(&first));
+    let mut notes: Vec<(String, Vec<Oid>)> = refs
+        .extra
+        .notes
+        .iter()
+        .map(|n| (n.name.clone(), n.annotated.clone()))
+        .collect();
+    notes.sort();
+    assert_eq!(
+        notes,
+        vec![
+            ("commits".to_owned(), vec![oid(&first)]),
+            ("revision".to_owned(), vec![oid(&second)]),
+        ]
+    );
+
+    let detail = gix.commit_detail(oid(&first)).unwrap();
+    assert_eq!(detail.notes.len(), 1);
+    assert_eq!(detail.notes[0].notes_ref, "commits");
+    assert_eq!(detail.notes[0].text, "Revisado");
+    assert_eq!(
+        gix.commit_detail(oid(&second)).unwrap().notes[0].text,
+        "Pendiente"
+    );
+
+    // Las etiquetas: la de prefetch en su commit, la de notes en el anotado.
+    let labels = refs.extra_labels();
+    let names = |o: &str| {
+        labels[&oid(o)]
+            .iter()
+            .map(|l| l.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&first), ["prefetch/origin/main", "notes"]);
+    assert_eq!(names(&second), ["notes/revision"]);
+}
+
+#[test]
+fn a_submodule_knows_its_superproject() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Primer commit");
+    repo.submodule_conflict("sub");
+    let parent = super::superproject(&repo.path().join("sub")).unwrap();
+    assert_eq!(
+        dunce::canonicalize(parent).unwrap(),
+        dunce::canonicalize(repo.path()).unwrap()
+    );
+    // El repo padre no es submódulo de nada, y una carpeta normal tampoco.
+    assert_eq!(super::superproject(repo.path()), None);
+    std::fs::create_dir_all(repo.path().join("docs")).unwrap();
+    assert_eq!(super::superproject(&repo.path().join("docs")), None);
 }

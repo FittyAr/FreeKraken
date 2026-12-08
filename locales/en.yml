@@ -24,6 +24,7 @@ tabs:
     schedule_maintenance: "Schedule background maintenance"
     unschedule_maintenance: "Remove from scheduled maintenance"
     add_submodule: "Add a submodule…"
+    close_submodule: "Close the submodule and go back to its parent"
   home: "Home"
   launchpad: "Launchpad"
   new_tab: "New tab"
@@ -130,6 +131,7 @@ right:
   show_more: "Show more"
   show_less: "Show less"
   merged_pull: "Merged in pull request"
+  notes: "Notes (%{name})"
 empty:
   title: "No repositories open"
   title_more: "Open another repository"
@@ -220,6 +222,8 @@ graph:
     ref_local: "branch %{name}"
     ref_remote: "remote branch %{name}"
     ref_tag: "tag %{name}"
+    ref_prefetch: "branch fetched in the background %{name}"
+    ref_notes: "note in %{name}"
   author_emails: "%{name} · %{emails} emails (%{commits})"
   author_domains: "By domain"
   hide_ambiguous: "Hide ambiguous refs"
@@ -228,6 +232,10 @@ graph:
   unpublished: "Commit not published to any remote"
   drag_more_one: "and %{count} more"
   drag_more_other: "and %{count} more"
+  hide_prefetch: "Hide prefetch refs"
+  hide_notes: "Hide note markers"
+  prefetch_ref: "“%{name}”: what `git maintenance` fetched in the background, without moving the remote branch."
+  notes_ref: "This commit has a note (%{name}). It shows in the commit details."
 
 errors:
   not_a_repo: "%{path} is not a Git repository"
@@ -399,7 +407,7 @@ home:
   locate_hint: "Choose the folder it was moved to"
   locate_not_repo: "%{path} is not a repository"
   reclone: "Clone again…"
-  reclone_no_url: "This repository’s remote URL is unknown: clone it by hand."
+  reclone_no_url: "This repository’s remote URL is unknown: type it in the dialog."
   repair: "Repair worktrees"
   repaired: "Worktree links repaired"
   group_menu: "Group options"
@@ -657,6 +665,8 @@ ops:
   commit_paths_one: "Commit of %{count} file"
   commit_paths_other: "Commit of %{count} files"
   rebase_stack: "Rebase stack %{top} onto %{onto}"
+  add_worktree_at: "Create worktree at %{name}"
+  remove_worktree_branch: "Remove the worktree and branch %{name}"
 wip:
   large_files: "Files over 100 MiB: %{files}. Many servers reject them on push; consider tracking them with Git LFS (git lfs track) before committing."
   markers_title: "Conflict markers left"
@@ -800,6 +810,11 @@ menu:
   drop_body_commit: "You dropped the branch on a commit: you can move it on top of that commit with a rebase or, if it's the current branch, merge the commit into it."
   stash_hide: "Hide stash"
   stash_show: "Show stash"
+  new_worktree_here: "Create a worktree here…"
+  worktree_here_title: "Worktree at commit %{name}"
+  worktree_branch: "New branch (empty: no branch, detached HEAD)"
+  remove_worktree_branch: "Remove the worktree and delete branch “%{name}”"
+  remove_worktree_branch_detail: "The branch is only deleted if it is already merged; if it has unmerged work, it stays."
 lock:
   title: "Another git left the repository locked"
   body: "The operation could not start because %{path} exists. Git creates it while working and removes it when done: if it is still there, another git is running or quit halfway."
@@ -1062,6 +1077,7 @@ patch:
   apply: "Apply patch"
   save_file: "Save file as patch…"
   empty: "There are no changes to save in the patch."
+  save_files: "Save the selected files as a patch…"
 
 accounts:
   title: "Hosting accounts"
@@ -1558,6 +1574,8 @@ prefs:
     highlight: "Highlight the branch on hover"
     minimap: "History minimap"
     hide_ambiguous: "Hide refs with ambiguous names"
+    hide_prefetch: "Hide prefetch refs (git maintenance)"
+    hide_notes: "Hide the markers of commits with a note"
   diff:
     title: "Diff"
     layout: "Layout"
@@ -2210,6 +2228,7 @@ submodule:
   remove_body: "Its folder is emptied and it is removed from the index and from .gitmodules; the change is staged for the next commit. Git keeps its repository in .git/modules in case you go back to an old commit."
   follow: "Keep submodules always up to date"
   unfollow: "Stop updating submodules automatically"
+  not_a_submodule: "This repository is not a submodule of another one."
 lfs:
   title: "Git LFS"
   track_ext: "Track %{pattern} with LFS"

@@ -26,6 +26,8 @@ show_sha = true
 highlight_on_hover = true
 show_minimap = true
 hide_ambiguous_refs = false
+hide_prefetch_refs = true
+hide_notes = false
 
 [diff]
 layout = "unified"
@@ -36,6 +38,10 @@ ignore_whitespace = false
 image_mode = "side_by_side"
 tab_size = 4
 show_minimap = true
+
+[blame]
+color_by_author = false
+every_line = false
 
 [git]
 pull = "fast_forward_or_merge"

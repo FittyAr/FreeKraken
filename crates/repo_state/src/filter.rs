@@ -210,6 +210,7 @@ mod tests {
             remotes: vec![],
             worktrees: vec![],
             submodules: vec![],
+            extra: freekraken_git::ExtraRefs::default(),
         }
     }
 

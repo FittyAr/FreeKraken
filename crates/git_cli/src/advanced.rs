@@ -672,6 +672,28 @@ impl GitCli {
         self.run(&args, None)
     }
 
+    /// Worktree en `start` (un commit): con la rama nueva `branch` o, sin
+    /// ella, con HEAD desacoplado.
+    pub fn worktree_add_at(
+        &self,
+        path: &Path,
+        branch: Option<&str>,
+        start: &str,
+    ) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> = vec!["worktree".into(), "add".into()];
+        match branch {
+            Some(branch) => {
+                self.check_branch_name(branch)?;
+                args.push("-b".into());
+                args.push(branch.into());
+            }
+            None => args.push("--detach".into()),
+        }
+        args.push(path.as_os_str().to_owned());
+        args.push(start.into());
+        self.run(&args, None)
+    }
+
     pub fn worktree_remove(&self, path: &Path, force: bool) -> Result<CmdOutput> {
         let mut args: Vec<std::ffi::OsString> = vec!["worktree".into(), "remove".into()];
         if force {

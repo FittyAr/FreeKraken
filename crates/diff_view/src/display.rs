@@ -45,6 +45,114 @@ pub(crate) fn with_tab_size(diff: &FileDiff, tab: usize) -> Option<FileDiff> {
     Some(shown)
 }
 
+/// Un lado del diff tal como se pinta, con el original al lado: para cada
+/// byte del texto pintado, el byte del original del que sale.
+struct ShownSide {
+    shown: String,
+    original: String,
+    origin: Vec<usize>,
+}
+
+impl ShownSide {
+    fn new(lines: &[&str], tab: usize) -> Self {
+        let tab = tab.max(1);
+        let mut side = Self {
+            shown: String::new(),
+            original: String::new(),
+            origin: Vec::new(),
+        };
+        for (ix, line) in lines.iter().enumerate() {
+            if ix > 0 {
+                side.push_original('\n', '\n');
+            }
+            let mut column = 0;
+            for c in line.chars() {
+                if c == '\t' {
+                    let spaces = tab - column % tab;
+                    let at = side.original.len();
+                    side.original.push('\t');
+                    for _ in 0..spaces {
+                        side.shown.push(' ');
+                        side.origin.push(at);
+                    }
+                    column += spaces;
+                } else {
+                    side.push_original(c, c);
+                    column += 1;
+                }
+            }
+        }
+        side
+    }
+
+    fn push_original(&mut self, original: char, shown: char) {
+        let at = self.original.len();
+        self.original.push(original);
+        self.shown.push(shown);
+        self.origin
+            .extend(std::iter::repeat_n(at, shown.len_utf8()));
+    }
+
+    /// El original de `copied` si es un trozo de este lado. Un corte en
+    /// mitad de una tabulación la incluye entera.
+    fn original_of(&self, copied: &str) -> Option<String> {
+        let start = self.shown.find(copied)?;
+        let end = start + copied.len();
+        let from = self.origin[start];
+        let last = self.origin[end - 1];
+        let to = last
+            + self.original[last..]
+                .chars()
+                .next()
+                .map_or(0, char::len_utf8);
+        Some(self.original[from..to].to_owned())
+    }
+}
+
+/// Lo que se copia del diff con una tabulación distinta de la nativa: el
+/// componente pinta las tabulaciones como espacios, así que copiaría
+/// espacios. Se busca lo copiado en el lado viejo o el nuevo tal como se
+/// pintan y se devuelve el trozo original, con sus tabulaciones. Si es una
+/// selección de líneas que mezcla los dos lados (vista unificada), se
+/// traduce línea a línea. `None` si no hace falta cambiar nada.
+pub(crate) fn original_copy_text(diff: &FileDiff, tab: usize, copied: &str) -> Option<String> {
+    if tab == NATIVE_TAB || copied.is_empty() || !has_tabs(diff) {
+        return None;
+    }
+    let lines = || diff.hunks.iter().flat_map(|h| &h.lines);
+    let old: Vec<&str> = lines()
+        .filter(|l| l.kind != DiffLineKind::Added)
+        .map(|l| l.text.as_str())
+        .collect();
+    let new: Vec<&str> = lines()
+        .filter(|l| l.kind != DiffLineKind::Removed)
+        .map(|l| l.text.as_str())
+        .collect();
+    for side in [&new, &old] {
+        if let Some(text) = ShownSide::new(side, tab).original_of(copied) {
+            return (text != copied).then_some(text);
+        }
+    }
+    // Líneas enteras de los dos lados: cada una se cambia por su original.
+    let originals: std::collections::HashMap<String, &str> = lines()
+        .filter(|l| l.text.contains('\t'))
+        .map(|l| (expand_tabs(&l.text, tab), l.text.as_str()))
+        .collect();
+    let text = copied
+        .split('\n')
+        .map(|line| originals.get(line).copied().unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text != copied).then_some(text)
+}
+
+fn has_tabs(diff: &FileDiff) -> bool {
+    diff.hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .any(|l| l.text.contains('\t'))
+}
+
 /// Una fila del minimapa: el tipo de línea y su número en el lado nuevo (o
 /// en el viejo, si se quitó).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +257,40 @@ mod tests {
         assert_eq!(shown.hunks[0].lines[1].text, "  viejo");
         assert_eq!(shown.hunks[0].lines[2].text, "  nuevo x");
         assert_eq!(original.hunks[0].lines[2].text, "\tnuevo\tx");
+    }
+
+    #[test]
+    fn copying_with_another_tab_size_keeps_the_tabs() {
+        let original = diff();
+        let shown = |text: &str| expand_tabs(text, 2);
+        // Con la tabulación nativa no se toca nada.
+        assert_eq!(original_copy_text(&original, NATIVE_TAB, "  nuevo x"), None);
+        // Una línea entera del lado nuevo.
+        assert_eq!(
+            original_copy_text(&original, 2, &shown("\tnuevo\tx")).as_deref(),
+            Some("\tnuevo\tx")
+        );
+        // Un trozo que empieza en mitad de la tabulación la incluye.
+        assert_eq!(
+            original_copy_text(&original, 2, " nuevo").as_deref(),
+            Some("\tnuevo")
+        );
+        // Varias líneas del lado viejo.
+        assert_eq!(
+            original_copy_text(&original, 2, "fn a() {\n  viejo").as_deref(),
+            Some("fn a() {\n\tviejo")
+        );
+        // Selección de líneas de los dos lados (vista unificada).
+        assert_eq!(
+            original_copy_text(&original, 2, "  viejo\n  nuevo x").as_deref(),
+            Some("\tviejo\n\tnuevo\tx")
+        );
+        // Sin tabulaciones en lo copiado, no cambia.
+        assert_eq!(original_copy_text(&original, 2, "fn a()"), None);
+        // Texto con caracteres de varios bytes.
+        let mut wide = diff();
+        wide.hunks[0].lines[2].text = "ñ\tü".into();
+        assert_eq!(original_copy_text(&wide, 2, "ñ ü").as_deref(), Some("ñ\tü"));
     }
 
     #[test]

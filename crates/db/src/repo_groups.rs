@@ -88,6 +88,24 @@ pub fn move_group(db: &Database, group: &str, delta: isize) -> Result<()> {
     save(db, &all)
 }
 
+/// Pone `group` en el sitio de `target` (al arrastrarlo y soltarlo sobre
+/// él): si venía de arriba queda justo debajo de `target`; si venía de
+/// abajo, justo encima.
+pub fn move_group_to(db: &Database, group: &str, target: &str) -> Result<()> {
+    let mut all = layout(db)?;
+    let from = all.iter().position(|g| g.name == group);
+    let to = all.iter().position(|g| g.name == target);
+    let (Some(from), Some(to)) = (from, to) else {
+        return Ok(());
+    };
+    if from == to {
+        return Ok(());
+    }
+    let entry = all.remove(from);
+    all.insert(to, entry);
+    save(db, &all)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -116,6 +134,24 @@ mod tests {
         let arranged = arrange(&in_use, &saved);
         assert_eq!(names(&arranged), ["Trabajo", "Equipo", "Personal"]);
         assert_eq!(arranged[0].color, Some(2));
+    }
+
+    #[test]
+    fn dropping_a_group_on_another_takes_its_place() {
+        let db = Database::open_in_memory().unwrap();
+        let a = touch(&db, Path::new("/code/a")).unwrap();
+        for group in ["A", "B", "C", "D"] {
+            add_to_group(&db, a.id, group).unwrap();
+        }
+        // Hacia abajo queda debajo del destino; hacia arriba, encima.
+        move_group_to(&db, "A", "C").unwrap();
+        assert_eq!(names(&layout(&db).unwrap()), ["B", "C", "A", "D"]);
+        move_group_to(&db, "D", "B").unwrap();
+        assert_eq!(names(&layout(&db).unwrap()), ["D", "B", "C", "A"]);
+        // Sobre sí mismo o sobre un grupo que no existe, nada cambia.
+        move_group_to(&db, "B", "B").unwrap();
+        move_group_to(&db, "B", "Z").unwrap();
+        assert_eq!(names(&layout(&db).unwrap()), ["D", "B", "C", "A"]);
     }
 
     #[test]

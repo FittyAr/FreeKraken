@@ -15,6 +15,7 @@ mod display;
 mod pixels;
 mod preview;
 mod search;
+mod visible;
 
 pub use binary::LfsInfo;
 pub use conflict::{
@@ -22,6 +23,7 @@ pub use conflict::{
     SuggestionState,
 };
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,16 +41,16 @@ use gpui::component::diff::{
     Diff, DiffChangeIndicator, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator,
     DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
 };
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Copy, Input, InputEvent, InputState};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::slider::{SliderEvent, SliderState};
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui::component::{h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    Image, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    SharedString, Styled as _, Task, Window, actions, div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, Image, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    Render, SharedString, Styled as _, Task, Window, actions, div, px,
 };
 
 use binary::BinaryContent;
@@ -262,6 +264,9 @@ pub struct DiffView {
     forced_large: Option<std::path::PathBuf>,
     /// Botones extra de la barra, que pone quien contiene la vista.
     extra_actions: Vec<ExtraAction>,
+    /// Filas que la lista pintó en el último cuadro: la zona visible del
+    /// minimapa.
+    visible: Rc<visible::VisibleRows>,
     /// El diff se vuelve a medir tras pintarse (el ancho de las columnas en
     /// «Dividido»); hay que redibujar cuando lo pide.
     _state_changed: gpui::Subscription,
@@ -341,6 +346,7 @@ impl DiffView {
             difference_task: None,
             held: None,
             forced_large: None,
+            visible: Rc::default(),
             _state_changed: state_changed,
             _slider_changed: slider_changed,
         }
@@ -433,6 +439,7 @@ impl DiffView {
         }
         self.target = Some(target.clone());
         self.content = Content::Loading;
+        self.visible.reset();
         self.load_target(target, window, cx);
         if self.autofocus {
             window.focus(&self.focus_handle, cx);
@@ -1535,12 +1542,36 @@ impl DiffView {
 
     /// Minimapa del archivo: líneas añadidas y quitadas y coincidencias de la
     /// búsqueda; un clic lleva a esa línea (DIFF-06).
-    fn render_minimap(&self, diff: &FileDiff, cx: &mut Context<Self>) -> Option<AnyElement> {
+    ///
+    /// Devuelve también la fila del minimapa de cada línea, para las sondas
+    /// que anotan la zona visible (ver [`visible`]).
+    fn render_minimap(
+        &self,
+        diff: &FileDiff,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, ProbeRows)> {
         let path = self.state.read(cx).files().first()?.path().clone();
         let lines = display::minimap_lines(diff);
         if lines.is_empty() {
             return None;
         }
+        let rows: ProbeRows = Rc::new(
+            lines
+                .iter()
+                .enumerate()
+                .map(|(row, l)| {
+                    let side = if l.old_side {
+                        DiffSide::Original
+                    } else {
+                        DiffSide::Modified
+                    };
+                    (
+                        DiffLinePosition::new(path.clone(), side, l.line as usize),
+                        row,
+                    )
+                })
+                .collect(),
+        );
         let theme = cx.theme();
         let mut marks: Vec<MinimapMark> = lines
             .iter()
@@ -1576,29 +1607,29 @@ impl DiffView {
         let total = lines.len();
         let lines = Arc::new(lines);
         let state = self.state.clone();
-        Some(
-            freekraken_ui::minimap(
-                "diff-minimap",
-                total,
-                Arc::new(marks),
-                None,
-                MinimapColors {
-                    background: theme.secondary,
-                    viewport: theme.muted_foreground.opacity(0.25),
-                },
-                move |row, _, cx| {
-                    let Some(line) = lines.get(row) else { return };
-                    let side = if line.old_side {
-                        DiffSide::Original
-                    } else {
-                        DiffSide::Modified
-                    };
-                    let position = DiffLinePosition::new(path.clone(), side, line.line as usize);
-                    state.update(cx, |state, cx| state.scroll_to_line(position, cx));
-                },
-            )
-            .into_any_element(),
+        let visible = self.visible.clone();
+        let minimap = freekraken_ui::minimap_live(
+            "diff-minimap",
+            total,
+            Arc::new(marks),
+            move || visible.take(),
+            MinimapColors {
+                background: theme.secondary,
+                viewport: theme.muted_foreground.opacity(0.25),
+            },
+            move |row, _, cx| {
+                let Some(line) = lines.get(row) else { return };
+                let side = if line.old_side {
+                    DiffSide::Original
+                } else {
+                    DiffSide::Modified
+                };
+                let position = DiffLinePosition::new(path.clone(), side, line.line as usize);
+                state.update(cx, |state, cx| state.scroll_to_line(position, cx));
+            },
         )
+        .into_any_element();
+        Some((minimap, rows))
     }
 
     /// Cambio anterior y siguiente y la búsqueda (solo en diffs de texto).
@@ -1740,11 +1771,12 @@ impl DiffView {
                     .into_any_element()
             }
             Content::Text(file_diff) => {
-                let minimap = self
+                let (minimap, probes) = self
                     .settings
                     .show_minimap
                     .then(|| self.render_minimap(file_diff, cx))
-                    .flatten();
+                    .flatten()
+                    .unzip();
                 let (separator, indicator) = decorations(self.settings.layout);
                 let diff = Diff::new(&self.state)
                     .header_visible(false)
@@ -1754,32 +1786,55 @@ impl DiffView {
                     .hover_highlight(DiffHoverHighlight::Line)
                     .span_highlights(self.search_highlights(cx))
                     .size_full();
-                let body = match self.wip_side() {
-                    Some(side) => {
-                        let view = cx.entity().downgrade();
-                        div()
-                            .id("wip-diff-body")
-                            .size_full()
-                            .child(self.with_block_markers(diff, side, cx))
-                            .context_menu(move |popup, _, cx| match view.upgrade() {
-                                Some(view) => wip_menu(&view, side, popup, cx),
-                                None => popup,
-                            })
-                            .into_any_element()
-                    }
-                    None if self.can_revert_lines() => {
-                        self.with_revert_markers(diff, cx).into_any_element()
-                    }
-                    None => diff.into_any_element(),
+                let body = if let Some(side) = self.wip_side() {
+                    let view = cx.entity().downgrade();
+                    div()
+                        .id("wip-diff-body")
+                        .size_full()
+                        .child(self.with_markers(diff, self.block_markers(side, cx), probes))
+                        .context_menu(move |popup, _, cx| match view.upgrade() {
+                            Some(view) => wip_menu(&view, side, popup, cx),
+                            None => popup,
+                        })
+                        .into_any_element()
+                } else {
+                    let real = if self.can_revert_lines() {
+                        self.revert_markers(cx)
+                    } else {
+                        None
+                    };
+                    self.with_markers(diff, real, probes).into_any_element()
                 };
+                // Con otra tabulación, copiar devuelve las tabulaciones
+                // (el componente pinta espacios). Va en la fase de captura
+                // para adelantarse a la copia del componente.
+                let body = div()
+                    .id("diff-text")
+                    .size_full()
+                    .capture_action(cx.listener(|this, _: &Copy, window, cx| {
+                        this.copy_with_tabs(window, cx);
+                    }))
+                    .child(body);
                 match minimap {
                     Some(minimap) => h_flex()
                         .size_full()
                         .items_stretch()
-                        .child(div().flex_1().min_w_0().h_full().child(body))
+                        .child(
+                            div()
+                                .id("diff-with-minimap")
+                                .debug_selector(|| "diff-with-minimap".into())
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                // La rueda mueve la lista sin repintar sus
+                                // filas: se repinta la vista para que las
+                                // sondas anoten la zona visible nueva.
+                                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                                .child(body),
+                        )
                         .child(minimap)
                         .into_any_element(),
-                    None => body,
+                    None => body.into_any_element(),
                 }
             }
             Content::Binary(content) => self.render_binary(content, cx),
@@ -1866,13 +1921,20 @@ impl DiffView {
     }
 }
 
+/// Cómo se pinta una marca del margen.
+type MarkerRender = Rc<dyn Fn(&DiffGutterMarker, &mut Window, &mut App) -> AnyElement>;
+/// Marcas del margen y cómo se pintan.
+type Markers = (Vec<DiffGutterMarker>, MarkerRender);
+/// Fila del minimapa de cada línea del diff.
+type ProbeRows = Rc<HashMap<DiffLinePosition, usize>>;
+
 impl DiffView {
     /// Botón en el gutter al inicio de cada bloque del commit para
     /// revertirlo en el árbol de trabajo.
-    fn with_revert_markers(&self, diff: Diff, cx: &mut Context<Self>) -> Diff {
+    fn revert_markers(&self, cx: &mut Context<Self>) -> Option<Markers> {
         let positions = Rc::new(self.block_positions(cx));
         if positions.is_empty() {
-            return diff;
+            return None;
         }
         let tooltip: SharedString = t("diff.revert_block").into();
         let markers: Vec<DiffGutterMarker> = positions
@@ -1883,28 +1945,29 @@ impl DiffView {
             })
             .collect();
         let this = cx.entity().downgrade();
-        diff.gutter_markers(markers)
-            .render_gutter_marker(move |marker, _, _| {
-                let block = positions.iter().position(|p| p == marker.position());
-                let this = this.clone();
-                Button::new(marker.id().clone())
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Undo2))
-                    .tooltip(marker.label().clone())
-                    .on_click(move |_, _, cx| {
-                        if let Some(block) = block {
-                            let _ = this.update(cx, |this, cx| this.revert_block(block, cx));
-                        }
-                    })
-            })
+        let render: MarkerRender = Rc::new(move |marker, _, _| {
+            let block = positions.iter().position(|p| p == marker.position());
+            let this = this.clone();
+            Button::new(marker.id().clone())
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Undo2))
+                .tooltip(marker.label().clone())
+                .on_click(move |_, _, cx| {
+                    if let Some(block) = block {
+                        let _ = this.update(cx, |this, cx| this.revert_block(block, cx));
+                    }
+                })
+                .into_any_element()
+        });
+        Some((markers, render))
     }
 
     /// Botón en el gutter al inicio de cada bloque para stagearlo o quitarlo.
-    fn with_block_markers(&self, diff: Diff, side: WipSide, cx: &mut Context<Self>) -> Diff {
+    fn block_markers(&self, side: WipSide, cx: &mut Context<Self>) -> Option<Markers> {
         let positions = Rc::new(self.block_positions(cx));
         if positions.is_empty() {
-            return diff;
+            return None;
         }
         let (icon, tooltip) = match side {
             WipSide::Unstaged => (IconName::Plus, t("diff.stage_block")),
@@ -1918,21 +1981,69 @@ impl DiffView {
             })
             .collect();
         let this = cx.entity().downgrade();
+        let render: MarkerRender = Rc::new(move |marker, _, _| {
+            let block = positions.iter().position(|p| p == marker.position());
+            let this = this.clone();
+            Button::new(marker.id().clone())
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(marker.label().clone())
+                .on_click(move |_, _, cx| {
+                    if let Some(block) = block {
+                        let _ = this.update(cx, |this, cx| this.apply_block(block, cx));
+                    }
+                })
+                .into_any_element()
+        });
+        Some((markers, render))
+    }
+
+    /// Pone en el margen los botones de cada bloque (`real`) y, con el
+    /// minimapa abierto, una sonda vacía en cada línea que anota qué filas
+    /// se pintan (ver [`visible`]). Las sondas no llevan etiqueta; los
+    /// botones, sí.
+    fn with_markers(&self, diff: Diff, real: Option<Markers>, probes: Option<ProbeRows>) -> Diff {
+        let (mut markers, real_render) = real.unzip();
+        let markers_ref = markers.get_or_insert_with(Vec::new);
+        if let Some(rows) = &probes {
+            // Un botón y una sonda en la misma línea: se queda el botón
+            // (el primero de la lista), que también anota su fila.
+            markers_ref.extend(rows.iter().map(|(position, row)| {
+                DiffGutterMarker::new(("diff-probe", *row), position.clone())
+            }));
+        }
+        let Some(markers) = markers.filter(|m| !m.is_empty()) else {
+            return diff;
+        };
+        let visible = self.visible.clone();
         diff.gutter_markers(markers)
-            .render_gutter_marker(move |marker, _, _| {
-                let block = positions.iter().position(|p| p == marker.position());
-                let this = this.clone();
-                Button::new(marker.id().clone())
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(icon))
-                    .tooltip(marker.label().clone())
-                    .on_click(move |_, _, cx| {
-                        if let Some(block) = block {
-                            let _ = this.update(cx, |this, cx| this.apply_block(block, cx));
-                        }
-                    })
+            .render_gutter_marker(move |marker, window, cx| {
+                if let Some(row) = probes.as_ref().and_then(|rows| rows.get(marker.position())) {
+                    visible.record(*row);
+                }
+                match &real_render {
+                    Some(render) if !marker.label().is_empty() => render(marker, window, cx),
+                    _ => div().into_any_element(),
+                }
             })
+    }
+
+    /// Copia la selección con sus tabulaciones si la tabulación no es la
+    /// nativa; si no, deja que copie el componente.
+    fn copy_with_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Content::Text(diff) = &self.content else {
+            return;
+        };
+        let state = self.state.read(cx);
+        if !state.focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        let copied = state.selected_text(cx);
+        if let Some(text) = display::original_copy_text(diff, self.settings.tab_size(), &copied) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.stop_propagation();
+        }
     }
 }
 

@@ -146,6 +146,83 @@ fn is_conflicted(repo: &gix::Repository, path: &BStr) -> Result<bool> {
         .is_some_and(|e| e.stage_raw() != 0))
 }
 
+/// Diff de un submódulo del WIP (DIFF-11): el commit registrado antes y
+/// después. En lo preparado, HEAD contra el índice; en lo no preparado, el
+/// índice contra el commit que el submódulo tiene sacado en disco. `None` si
+/// `path` no es un submódulo en ninguno de los dos lados.
+fn submodule_wip_diff(
+    repo: &gix::Repository,
+    path: &Path,
+    rela: &BStr,
+    side: WipSide,
+) -> Result<Option<FileDiff>> {
+    let in_head = head_gitlink(repo, path)?;
+    let in_index = index_gitlink(repo, rela)?;
+    let (old_id, new_id) = match side {
+        WipSide::Staged => (in_head, in_index),
+        WipSide::Unstaged => (in_index, checked_out_gitlink(repo, path)),
+    };
+    // Basta con que el submódulo esté registrado en el lado viejo: si se
+    // borró la carpeta, el nuevo no tiene commit.
+    let registered = match side {
+        WipSide::Staged => in_head.is_some() || in_index.is_some(),
+        WipSide::Unstaged => in_index.is_some(),
+    };
+    if !registered {
+        return Ok(None);
+    }
+    let status = match (old_id, new_id) {
+        (Some(_), Some(_)) => FileStatus::Modified,
+        (None, Some(_)) => FileStatus::Added,
+        (Some(_), None) => FileStatus::Deleted,
+        (None, None) => return Err(GitError::ObjectNotFound(path.display().to_string())),
+    };
+    Ok(Some(FileDiff {
+        submodule: true,
+        path: path.to_path_buf(),
+        old_path: None,
+        status,
+        binary: false,
+        too_large: false,
+        old_size: 0,
+        new_size: 0,
+        old_blob: old_id.map(to_oid),
+        new_blob: new_id.map(to_oid),
+        hunks: Vec::new(),
+    }))
+}
+
+/// Commit al que apunta el submódulo `path` en el árbol de HEAD.
+fn head_gitlink(repo: &gix::Repository, path: &Path) -> Result<Option<gix::ObjectId>> {
+    let Ok(tree) = repo.head_tree() else {
+        return Ok(None);
+    };
+    let entry = tree.lookup_entry_by_path(path).map_err(be)?;
+    Ok(entry
+        .filter(|e| e.mode().is_commit())
+        .map(|e| e.object_id()))
+}
+
+/// Commit al que apunta el submódulo `path` en la etapa 0 del índice.
+fn index_gitlink(repo: &gix::Repository, path: &BStr) -> Result<Option<gix::ObjectId>> {
+    let index = repo.index_or_empty().map_err(be)?;
+    Ok(index
+        .entry_by_path_and_stage(path, gix::index::entry::Stage::Unconflicted)
+        .filter(|e| e.mode == gix::index::entry::Mode::COMMIT)
+        .map(|e| e.id))
+}
+
+/// Commit que el submódulo `path` tiene sacado en disco (`None` si no está
+/// inicializado o su carpeta no existe).
+fn checked_out_gitlink(repo: &gix::Repository, path: &Path) -> Option<gix::ObjectId> {
+    let dir = repo.workdir()?.join(path);
+    if !dir.join(".git").exists() {
+        return None;
+    }
+    let sub = gix::open(&dir).ok()?;
+    sub.head_id().ok().map(gix::Id::detach)
+}
+
 /// Contenido del archivo en el árbol de trabajo.
 pub(crate) fn worktree_side(repo: &gix::Repository, path: &Path) -> Result<Side> {
     let Some(workdir) = repo.workdir() else {
@@ -183,6 +260,9 @@ pub(crate) fn wip_file_diff(
     context: u32,
 ) -> Result<FileDiff> {
     let rela = to_bstring(path)?;
+    if let Some(diff) = submodule_wip_diff(repo, path, rela.as_ref(), side)? {
+        return Ok(diff);
+    }
     let (old_id, new_id, old, new, status) = match side {
         WipSide::Staged => {
             let old_id = head_blob(repo, path)?;

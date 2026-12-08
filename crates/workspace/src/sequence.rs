@@ -950,6 +950,7 @@ mod default_branch_tests {
                 .collect(),
             worktrees: Vec::new(),
             submodules: Vec::new(),
+            extra: freekraken_git::ExtraRefs::default(),
         }
     }
 

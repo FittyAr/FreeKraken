@@ -140,7 +140,7 @@ impl Workspace {
                         name: b.name.clone(),
                     })
             }),
-            RefKind::Head | RefKind::Tag => None,
+            RefKind::Head | RefKind::Tag | RefKind::Prefetch | RefKind::Notes => None,
         };
         if let Some(menu) = menu {
             self.ref_default_action(&menu, window, cx);
@@ -777,6 +777,16 @@ impl Workspace {
                 )));
                 let base = *oid;
                 entries.push(Some((
+                    t("menu.new_worktree_here"),
+                    Rc::new(
+                        move |this: &mut Workspace,
+                              window: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                            this.prompt_worktree_at(commit, window, cx);
+                        },
+                    ),
+                )));
+                entries.push(Some((
                     t("menu.compare_workdir"),
                     Rc::new(
                         move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
@@ -820,6 +830,26 @@ impl Workspace {
                             t("menu.delete_title"),
                         ),
                     )));
+                    // Con rama propia, quitarlo y borrarla de una vez.
+                    let branch = refs.as_ref().and_then(|s| {
+                        s.refs
+                            .worktrees
+                            .iter()
+                            .find(|w| w.path == *path)
+                            .and_then(|w| w.branch.clone())
+                    });
+                    if let Some(branch) = branch {
+                        entries.push(Some((
+                            t_with("menu.remove_worktree_branch", &[("name", &branch)]),
+                            confirmed(
+                                Operation::RemoveWorktreeAndBranch {
+                                    path: path.clone(),
+                                    branch,
+                                },
+                                t("menu.delete_title"),
+                            ),
+                        )));
+                    }
                 }
                 entries.push(None);
                 entries.push(Some((

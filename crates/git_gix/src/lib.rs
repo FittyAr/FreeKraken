@@ -5,6 +5,7 @@
 
 mod authors;
 mod history;
+mod notes;
 mod search;
 mod topo;
 mod workdir;
@@ -81,6 +82,26 @@ impl GixRepo {
         repo.object_cache_size_if_unset(OBJECT_CACHE_BYTES);
         repo
     }
+}
+
+/// Carpeta de trabajo del repo padre si `workdir` es un submódulo suyo: el
+/// repo que contiene la carpeta de encima la registra en su índice como
+/// submódulo. `None` si es un repo normal.
+pub fn superproject(workdir: &Path) -> Option<PathBuf> {
+    let parent = gix::discover(workdir.parent()?).ok()?;
+    let parent_dir = parent.workdir()?.to_path_buf();
+    let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let relative = canonical(workdir)
+        .strip_prefix(canonical(&parent_dir))
+        .ok()?
+        .to_path_buf();
+    let relative = gix::path::into_bstr(relative.as_path()).ok()?.into_owned();
+    let relative = gix::path::to_unix_separators_on_windows(relative);
+    let index = parent.index_or_empty().ok()?;
+    index
+        .entry_by_path(relative.as_ref())
+        .is_some_and(|e| e.mode == gix::index::entry::Mode::COMMIT)
+        .then(|| host_path(&parent_dir))
 }
 
 fn classify_open_error(path: &Path, err: &gix::Error) -> GitError {
@@ -256,6 +277,7 @@ impl RepoReader for GixRepo {
             remotes,
             worktrees: read_worktrees(&repo, &self.info),
             submodules: read_submodules(&repo),
+            extra: notes::read_extra(&repo),
         })
     }
 
@@ -296,6 +318,7 @@ impl RepoReader for GixRepo {
             body: body.to_owned(),
             info,
             files,
+            notes: notes::notes_of(&repo, oid),
         })
     }
 
