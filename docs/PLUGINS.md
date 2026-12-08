@@ -336,7 +336,8 @@ El repo tiene dos ramas sin historia común con `main`:
   workflows de comprobación y firma, `minisign.pub` y el plugin de ejemplo
   `conventional-commits`).
 
-Se crearon en local, sin publicar. Para publicarlas:
+Están publicadas (2026-12-07) y la CI ya hizo la primera firma con la clave real.
+Para publicarlas en un fork, o volver a hacerlo:
 
 ```bash
 git push origin plugin-template plugin-registry
