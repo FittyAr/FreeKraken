@@ -162,14 +162,15 @@ pub enum DiffViewEvent {
         action: WipAction,
     },
     /// Aplicar un parche parcial al índice (`cached`) o al árbol de trabajo.
+    /// `patch` lleva las líneas en la codificación del archivo.
     ApplyPatch {
-        patch: String,
+        patch: Vec<u8>,
         cached: bool,
         reverse: bool,
     },
     /// Guardar en un stash las líneas elegidas del WIP sin preparar y
     /// quitarlas del árbol de trabajo (STASH-02). `patch` va hacia delante.
-    StashPatch { patch: String },
+    StashPatch { patch: Vec<u8> },
     /// Abrir el archivo en la herramienta de diff externa (Ctrl+D):
     /// `commit` nuevo (`None`, el árbol de trabajo) contra `base`.
     External {

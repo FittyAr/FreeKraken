@@ -190,6 +190,58 @@ fn stage_a_hunk_and_single_lines() {
     );
 }
 
+/// Un archivo en ANSI de Windows se ve con sus acentos y una línea suelta
+/// se prepara con los bytes del archivo (no en UTF-8).
+#[test]
+fn legacy_encoded_files_show_and_stage_their_own_bytes() {
+    let repo = TestRepo::new();
+    let file = repo.path().join("ansi.txt");
+    std::fs::write(&file, b"Descripci\xf3n\r\nl\xednea dos\r\n").unwrap();
+    repo.git(&["add", "ansi.txt"]);
+    repo.git(&["commit", "-q", "-m", "ANSI"]);
+    std::fs::write(
+        &file,
+        b"Descripci\xf3n del a\xf1o\r\nl\xednea dos\r\ncanci\xf3n nueva\r\n",
+    )
+    .unwrap();
+    let gix = reader(&repo);
+    let git = cli(&repo);
+    let diff = gix
+        .wip_file_diff(Path::new("ansi.txt"), WipSide::Unstaged, 3)
+        .unwrap();
+    assert_eq!(
+        diff.encoding.map(freekraken_git::TextEncoding::name),
+        Some("windows-1252")
+    );
+    let texts: Vec<&str> = diff.hunks[0]
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(texts.contains(&"Descripción del año"), "{texts:?}");
+    let new_line = diff.hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.text == "canción nueva")
+        .unwrap();
+    git.apply_patch(
+        &partial_patch(&diff, 0, Some(&[new_line]), false).unwrap(),
+        true,
+        false,
+    )
+    .unwrap();
+    let staged = std::process::Command::new("git")
+        .args(["show", ":ansi.txt"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(
+        staged,
+        b"Descripci\xf3n\r\nl\xednea dos\r\ncanci\xf3n nueva\r\n"
+    );
+}
+
 #[test]
 fn discard_a_hunk_and_whole_files() {
     let repo = TestRepo::new();

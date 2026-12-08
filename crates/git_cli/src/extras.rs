@@ -110,7 +110,7 @@ impl GitCli {
     /// cambios: el de `HEAD`) y otro con el árbol, que es `HEAD` más el
     /// parche. Si el archivo tiene cambios preparados y el parche no entra
     /// sobre `HEAD`, se usa el índice como base.
-    pub fn stash_patch(&self, patch: &str, message: Option<&str>) -> Result<()> {
+    pub fn stash_patch(&self, patch: &[u8], message: Option<&str>) -> Result<()> {
         let head = self
             .head()
             .ok_or_else(|| GitError::Backend("HEAD no apunta a ningún commit".into()))?;
@@ -124,7 +124,7 @@ impl GitCli {
                 "--reverse",
                 "-",
             ],
-            Some(patch.as_bytes()),
+            Some(patch),
         )?;
         let git_dir = self.git_dir()?;
         let index = git_dir.join("freekraken-stash-index");
@@ -159,14 +159,14 @@ impl GitCli {
 
     /// Árbol de `HEAD` (o del índice) con `patch` aplicado, en un índice
     /// temporal.
-    fn stash_tree(&self, index: &Path, head: Oid, patch: &str) -> Result<String> {
+    fn stash_tree(&self, index: &Path, head: Oid, patch: &[u8]) -> Result<String> {
         let temp = self.clone().with_env("GIT_INDEX_FILE", index);
         let apply = ["apply", "--cached", "--recount", "--whitespace=nowarn", "-"];
         temp.run(&["read-tree", &head.to_string()], None)?;
-        if temp.run(&apply, Some(patch.as_bytes())).is_err() {
+        if temp.run(&apply, Some(patch)).is_err() {
             let current = self.run(&["write-tree"], None)?.stdout.trim().to_owned();
             temp.run(&["read-tree", &current], None)?;
-            temp.run(&apply, Some(patch.as_bytes()))?;
+            temp.run(&apply, Some(patch))?;
         }
         Ok(temp.run(&["write-tree"], None)?.stdout.trim().to_owned())
     }

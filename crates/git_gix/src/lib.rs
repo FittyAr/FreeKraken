@@ -651,13 +651,15 @@ fn file_diff(
     let new = load_side(repo, new_id, new_gitlink)?;
     let too_large = old.too_large() || new.too_large();
     let binary = !too_large && (old.is_binary() || new.is_binary());
-    let hunks = if binary || too_large {
-        Vec::new()
+    let text = if binary || too_large {
+        TextHunks::EMPTY
     } else {
-        build_hunks(&old.text(), &new.text(), context)
+        TextHunks::new(&old, &new, context)
     };
     Ok(FileDiff {
         submodule: old_gitlink || new_gitlink,
+        encoding: text.encoding,
+        crlf: text.crlf,
         path: path.to_path_buf(),
         old_path,
         status,
@@ -667,7 +669,7 @@ fn file_diff(
         new_size: new.size(),
         old_blob: old_id.filter(|id| !id.is_null()).map(to_oid),
         new_blob: new_id.filter(|id| !id.is_null()).map(to_oid),
-        hunks,
+        hunks: text.hunks,
     })
 }
 
@@ -769,10 +771,43 @@ impl Side {
         }
     }
 
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Side::Data(data) => data,
+            _ => &[],
+        }
+    }
+
     fn text(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Side::Data(data) => String::from_utf8_lossy(data),
             _ => std::borrow::Cow::Borrowed(""),
+        }
+    }
+}
+
+/// Hunks de dos lados de texto, decodificados (UTF-8 o, si no lo son, la
+/// codificación heredada más probable), con esa codificación y si las
+/// líneas terminan en `\r\n`.
+struct TextHunks {
+    hunks: Vec<freekraken_git::Hunk>,
+    encoding: Option<&'static freekraken_git::TextEncoding>,
+    crlf: bool,
+}
+
+impl TextHunks {
+    const EMPTY: Self = Self {
+        hunks: Vec::new(),
+        encoding: None,
+        crlf: false,
+    };
+
+    fn new(old: &Side, new: &Side, context: u32) -> Self {
+        let sides = freekraken_git::decode_sides(old.bytes(), new.bytes());
+        Self {
+            hunks: build_hunks(&sides.old, &sides.new, context),
+            encoding: sides.encoding,
+            crlf: sides.crlf,
         }
     }
 }

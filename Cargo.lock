@@ -2734,6 +2734,8 @@ dependencies = [
 name = "freekraken-git"
 version = "0.3.0"
 dependencies = [
+ "chardetng",
+ "encoding_rs",
  "imara-diff",
  "jiff",
  "pretty_assertions",

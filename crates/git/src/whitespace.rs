@@ -121,6 +121,8 @@ mod tests {
     fn diff(lines: Vec<DiffLine>) -> FileDiff {
         FileDiff {
             submodule: false,
+            encoding: None,
+            crlf: false,
             path: PathBuf::from("a.rs"),
             old_path: None,
             status: FileStatus::Modified,

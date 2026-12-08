@@ -16,6 +16,7 @@ mod progress_state;
 mod query;
 mod refs;
 mod tag_version;
+mod text;
 mod trailers;
 mod whitespace;
 mod worktree;
@@ -26,6 +27,8 @@ pub use conflict::{
     Segment, has_conflict_markers,
 };
 pub use diff::{DiffLine, DiffLineKind, FULL_CONTEXT, FileChange, FileDiff, FileStatus, Hunk};
+/// Codificación de texto (de `encoding_rs`), para [`FileDiff::encoding`].
+pub use encoding_rs::Encoding as TextEncoding;
 pub use error::GitError;
 pub use history::{Blame, BlameHunk, FileRevision};
 pub use hunks::{build_hunks, count_changes};
@@ -39,6 +42,7 @@ pub use refs::{
     RemoteBranch, Stash, Submodule, Tag, Worktree, sanitize_branch_name,
 };
 pub use tag_version::{NextTags, next_tags};
+pub use text::{DecodedSides, decode_sides};
 pub use trailers::{Person, take_co_authors, with_co_authors};
 pub use worktree::{
     LineSide, WipFile, WipSide, WorkingStatus, change_blocks, changes_between, partial_patch,

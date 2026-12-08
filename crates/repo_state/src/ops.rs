@@ -24,7 +24,7 @@ pub enum Operation {
     UnstageAll,
     /// Parche al índice (`cached`) o al árbol de trabajo.
     ApplyPatch {
-        patch: String,
+        patch: Vec<u8>,
         cached: bool,
         reverse: bool,
     },
@@ -329,7 +329,7 @@ pub enum Operation {
     /// Guarda en un stash solo las líneas de `patch` y las quita del
     /// árbol de trabajo (STASH-02).
     StashPatch {
-        patch: String,
+        patch: Vec<u8>,
         message: Option<String>,
     },
     /// Cambia el mensaje del último commit sin tocar su contenido

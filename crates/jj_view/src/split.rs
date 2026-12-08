@@ -119,6 +119,8 @@ mod tests {
             status: FileStatus::Modified,
             binary: false,
             submodule: false,
+            encoding: None,
+            crlf: false,
             too_large: false,
             old_size: 6,
             new_size: 7,

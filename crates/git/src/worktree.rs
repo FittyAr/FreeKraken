@@ -55,7 +55,8 @@ pub enum WipSide {
     Unstaged,
 }
 
-/// Parche con solo una parte del hunk `hunk` de `diff`, para `git apply`.
+/// Parche con solo una parte del hunk `hunk` de `diff`, para `git apply`,
+/// con las líneas en la codificación del archivo.
 ///
 /// `lines` son índices dentro de `hunk.lines` de las líneas elegidas; `None`
 /// toma todos los cambios del hunk. Con `reverse` el parche está pensado para
@@ -70,7 +71,7 @@ pub fn partial_patch(
     hunk: usize,
     lines: Option<&[usize]>,
     reverse: bool,
-) -> Option<String> {
+) -> Option<Vec<u8>> {
     let source = diff.hunks.get(hunk)?;
     let picks: Vec<usize> = match lines {
         Some(lines) => lines.to_vec(),
@@ -85,7 +86,7 @@ pub fn partial_patch_picks(
     diff: &FileDiff,
     picks: &[(usize, Vec<usize>)],
     reverse: bool,
-) -> Option<String> {
+) -> Option<Vec<u8>> {
     if diff.binary || diff.too_large || diff.status != FileStatus::Modified {
         return None;
     }
@@ -101,7 +102,7 @@ pub fn partial_patch_picks(
         old_path: None,
         ..diff.clone()
     };
-    Some(partial.to_patch())
+    Some(partial.to_patch_bytes())
 }
 
 fn partial_hunk(source: &Hunk, lines: &[usize], reverse: bool) -> Option<Hunk> {
@@ -234,6 +235,8 @@ mod tests {
     fn sample() -> FileDiff {
         FileDiff {
             submodule: false,
+            encoding: None,
+            crlf: false,
             path: "a.txt".into(),
             old_path: None,
             status: FileStatus::Modified,
@@ -259,8 +262,12 @@ mod tests {
         }
     }
 
-    fn body(patch: &str) -> Vec<&str> {
-        patch.lines().skip_while(|l| !l.starts_with("@@")).collect()
+    fn body(patch: &[u8]) -> Vec<&str> {
+        std::str::from_utf8(patch)
+            .unwrap()
+            .lines()
+            .skip_while(|l| !l.starts_with("@@"))
+            .collect()
     }
 
     #[test]

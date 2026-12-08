@@ -88,6 +88,10 @@ pub const FULL_CONTEXT: u32 = u32::MAX;
 
 /// Diff completo de un archivo.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "marcas independientes del archivo, no un estado"
+)]
 pub struct FileDiff {
     pub path: PathBuf,
     pub old_path: Option<PathBuf>,
@@ -104,6 +108,13 @@ pub struct FileDiff {
     /// Es un submódulo (DIFF-11): `old_blob` y `new_blob` son los commits
     /// registrados antes y después, no blobs, y no hay líneas.
     pub submodule: bool,
+    /// Codificación heredada en la que se leyeron las líneas (ANSI de
+    /// Windows, Latin-1…); `None` si el archivo es UTF-8. Los parches de
+    /// líneas se escriben en ella ([`FileDiff::to_patch_bytes`]).
+    pub encoding: Option<&'static encoding_rs::Encoding>,
+    /// Las líneas terminan en `\r\n` (el texto de [`DiffLine`] va sin el
+    /// fin de línea): los parches de líneas lo reponen.
+    pub crlf: bool,
 }
 
 impl FileDiff {
@@ -117,7 +128,30 @@ impl FileDiff {
 
     /// Parche en formato `git diff` (rutas siempre entrecomilladas). Los
     /// binarios y los archivos demasiado grandes llevan solo la cabecera.
+    /// Es texto para mostrar: para `git apply`, [`FileDiff::to_patch_bytes`].
     pub fn to_patch(&self) -> String {
+        let mut out = String::new();
+        self.write_patch(false, |chunk, _| out.push_str(chunk));
+        out
+    }
+
+    /// Como [`FileDiff::to_patch`], con las líneas en la codificación y con
+    /// el fin de línea del archivo: los bytes que `git apply` espera encontrar.
+    pub fn to_patch_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_patch(self.crlf, |chunk, is_line| {
+            if is_line {
+                out.extend(crate::text::encode(chunk, self.encoding));
+            } else {
+                out.extend_from_slice(chunk.as_bytes());
+            }
+        });
+        out
+    }
+
+    /// Escribe el parche por trozos: `emit(texto, es_el_texto_de_una_línea)`.
+    /// Con `crlf`, cada línea termina en `\r\n`.
+    fn write_patch(&self, crlf: bool, mut emit: impl FnMut(&str, bool)) {
         use std::fmt::Write as _;
 
         let new_path = quote(&self.path);
@@ -147,26 +181,31 @@ impl FileDiff {
         };
         if self.binary || self.too_large {
             let _ = writeln!(out, "Binary files {old_side} and {new_side} differ");
-            return out;
+            emit(&out, false);
+            return;
         }
         if self.hunks.is_empty() {
-            return out;
+            emit(&out, false);
+            return;
         }
         let _ = writeln!(out, "--- {old_side}\n+++ {new_side}");
+        emit(&out, false);
         for hunk in &self.hunks {
-            out.push_str(&hunk.header());
-            out.push('\n');
+            emit(&hunk.header(), false);
+            emit("\n", false);
             for line in &hunk.lines {
-                out.push(match line.kind {
-                    DiffLineKind::Context => ' ',
-                    DiffLineKind::Added => '+',
-                    DiffLineKind::Removed => '-',
-                });
-                out.push_str(&line.text);
-                out.push('\n');
+                emit(
+                    match line.kind {
+                        DiffLineKind::Context => " ",
+                        DiffLineKind::Added => "+",
+                        DiffLineKind::Removed => "-",
+                    },
+                    false,
+                );
+                emit(&line.text, true);
+                emit(if crlf { "\r\n" } else { "\n" }, false);
             }
         }
-        out
     }
 
     fn count(&self, kind: DiffLineKind) -> usize {
@@ -217,6 +256,8 @@ mod tests {
     fn file(status: FileStatus, hunks: Vec<Hunk>) -> FileDiff {
         FileDiff {
             submodule: false,
+            encoding: None,
+            crlf: false,
             path: PathBuf::from("src/a b.rs"),
             old_path: None,
             status,

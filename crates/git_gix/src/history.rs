@@ -117,7 +117,9 @@ pub(crate) fn blame(repo: &gix::Repository, commit: gix::ObjectId, path: &Path) 
         )
         .map_err(be)?;
 
-    let lines = String::from_utf8_lossy(&outcome.blob)
+    // Un archivo en ANSI (u otra codificación heredada) se lee como tal.
+    let lines = freekraken_git::decode_sides(&[], &outcome.blob)
+        .new
         .lines()
         .map(str::to_owned)
         .collect();

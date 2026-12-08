@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use freekraken_git::{FileDiff, FileStatus, GitError, Result, WipFile, WipSide, WorkingStatus};
 use gix::bstr::{BStr, BString};
 
-use crate::{MAX_TEXT_BYTES, Side, be, build_hunks, load_side, path_of, to_oid};
+use crate::{MAX_TEXT_BYTES, Side, TextHunks, be, load_side, path_of, to_oid};
 
 /// Archivos preparados y sin preparar, como `git status`.
 pub(crate) fn working_status(repo: &gix::Repository, cancel: &AtomicBool) -> Result<WorkingStatus> {
@@ -179,6 +179,8 @@ fn submodule_wip_diff(
     };
     Ok(Some(FileDiff {
         submodule: true,
+        encoding: None,
+        crlf: false,
         path: path.to_path_buf(),
         old_path: None,
         status,
@@ -304,13 +306,15 @@ pub(crate) fn wip_file_diff(
     };
     let too_large = old.too_large() || new.too_large();
     let binary = !too_large && (old.is_binary() || new.is_binary());
-    let hunks = if binary || too_large {
-        Vec::new()
+    let text = if binary || too_large {
+        TextHunks::EMPTY
     } else {
-        build_hunks(&old.text(), &new.text(), context)
+        TextHunks::new(&old, &new, context)
     };
     Ok(FileDiff {
         submodule: false,
+        encoding: text.encoding,
+        crlf: text.crlf,
         path: path.to_path_buf(),
         old_path: None,
         status,
@@ -320,6 +324,6 @@ pub(crate) fn wip_file_diff(
         new_size: new.size(),
         old_blob: old_id.map(to_oid),
         new_blob: new_id.map(to_oid),
-        hunks,
+        hunks: text.hunks,
     })
 }

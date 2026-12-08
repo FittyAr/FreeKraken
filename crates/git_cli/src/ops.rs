@@ -172,7 +172,7 @@ impl GitCli {
     }
 
     /// Aplica un parche al índice (`cached`) o al árbol de trabajo.
-    pub fn apply_patch(&self, patch: &str, cached: bool, reverse: bool) -> Result<CmdOutput> {
+    pub fn apply_patch(&self, patch: &[u8], cached: bool, reverse: bool) -> Result<CmdOutput> {
         let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
         if cached {
             args.push("--cached");
@@ -181,7 +181,7 @@ impl GitCli {
             args.push("--reverse");
         }
         args.push("-");
-        self.run(&args, Some(patch.as_bytes()))
+        self.run(&args, Some(patch))
     }
 
     /// Descarta los cambios sin preparar de `paths`. Los archivos actuales

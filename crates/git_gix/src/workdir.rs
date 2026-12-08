@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use freekraken_git::{FileChange, FileDiff, FileStatus, GitError, Oid, Result};
 
 use crate::worktree::worktree_side;
-use crate::{Side, be, build_hunks, find_commit, load_side, path_of, to_oid};
+use crate::{Side, TextHunks, be, find_commit, load_side, path_of, to_oid};
 
 /// Lado nuevo de una ruta que puede diferir.
 enum NewSide {
@@ -172,13 +172,15 @@ pub(crate) fn file_diff(
     let change = change_at(repo, &tree, path, &new_side)?.ok_or_else(not_found)?;
     let too_large = change.old.too_large() || change.new.too_large();
     let binary = !too_large && (change.old.is_binary() || change.new.is_binary());
-    let hunks = if binary || too_large {
-        Vec::new()
+    let text = if binary || too_large {
+        TextHunks::EMPTY
     } else {
-        build_hunks(&change.old.text(), &change.new.text(), context)
+        TextHunks::new(&change.old, &change.new, context)
     };
     Ok(FileDiff {
         submodule: false,
+        encoding: text.encoding,
+        crlf: text.crlf,
         path: change.path,
         old_path: None,
         status: change.status,
@@ -188,6 +190,6 @@ pub(crate) fn file_diff(
         new_size: change.new.size(),
         old_blob: change.old_id.map(to_oid),
         new_blob: change.new_id.map(to_oid),
-        hunks,
+        hunks: text.hunks,
     })
 }

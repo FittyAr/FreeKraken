@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Texto de los archivos que no son UTF-8 en el diff (ANSI de Windows, Latin-1…).
+chardetng.workspace = true
+encoding_rs.workspace = true
 # Diff de líneas para volver a comparar un hunk sin espacios (DIFF-04).
 imara-diff.workspace = true
 # Fechas de `after:` y `before:` en la búsqueda (GRAPH-21).
