@@ -1267,6 +1267,42 @@ fn safe_directory_is_added_to_the_global_config() {
     assert!(config.contains(&value(repo.path())), "{config}");
 }
 
+/// De punta a punta (REPO-02): git se niega a operar en una carpeta de otro
+/// dueño (`GIT_TEST_ASSUME_DIFFERENT_OWNER` lo simula sin cambiar de
+/// usuario), el error se reconoce y, tras añadirla a `safe.directory` en la
+/// configuración global, la misma operación funciona.
+#[test]
+fn a_repo_of_another_owner_is_detected_and_trusted_end_to_end() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    let (git, dir) = cli_with_global(&repo);
+    let git = git.with_env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+
+    let err = git.create_branch("tema", "HEAD", false).unwrap_err();
+    let flagged = crate::dubious_ownership(&err.to_string())
+        .unwrap_or_else(|| panic!("no se reconoció el error: {err}"));
+    // En Windows git da la ruta con «/» y el nombre largo: se compara el final.
+    let name = repo
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        flagged
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .ends_with(&name),
+        "{flagged:?}"
+    );
+
+    git.add_safe_directory(&flagged).unwrap();
+    let config = std::fs::read_to_string(dir.path().join("gitconfig")).unwrap();
+    assert!(config.contains("safe"), "{config}");
+    git.create_branch("tema", "HEAD", false).unwrap();
+    assert!(repo.git(&["branch", "--list", "tema"]).contains("tema"));
+}
+
 // ── Fase 2: avance rápido, remotos, stash parcial y tags ──────────────────
 
 /// Repo con un remoto bare y `main` y `tema` publicadas y seguidas.

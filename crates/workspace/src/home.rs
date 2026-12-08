@@ -104,6 +104,29 @@ impl HomeState {
     }
 }
 
+/// Grupo del gestor que se arrastra por su cabecera.
+#[derive(Clone)]
+struct DraggedGroup {
+    name: String,
+    title: SharedString,
+}
+
+impl gpui::Render for DraggedGroup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(24.))
+            .px_2()
+            .gap_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .text_xs()
+            .child(Icon::new(IconName::Folder).xsmall())
+            .child(self.title.to_uppercase())
+    }
+}
+
 /// Sección de la lista.
 struct Section {
     title: SharedString,
@@ -460,12 +483,39 @@ impl Workspace {
                     })
                     .children(sections.into_iter().enumerate().map(|(s, section)| {
                         let dark = theme.is_dark();
+                        let dragged = section.group.clone().map(|name| DraggedGroup {
+                            name,
+                            title: section.title.clone(),
+                        });
                         v_flex()
                             .gap_1()
                             .child(
                                 h_flex()
+                                    .id(("home-section", s))
                                     .gap_1()
                                     .min_h_6()
+                                    // Los grupos se reordenan arrastrando su
+                                    // cabecera sobre la de otro (REPO-03).
+                                    .when_some(dragged, |this, dragged| {
+                                        let target = dragged.name.clone();
+                                        this.on_drag(dragged, |group, _, _, cx| {
+                                            cx.new(|_| group.clone())
+                                        })
+                                        .drag_over::<DraggedGroup>(|style, _, _, cx| {
+                                            style.border_b_2().border_color(cx.theme().primary)
+                                        })
+                                        .on_drop(
+                                            cx.listener(
+                                                move |this, dragged: &DraggedGroup, _, cx| {
+                                                    this.drop_repo_group(
+                                                        &dragged.name,
+                                                        &target,
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                    })
                                     .when_some(section.color, |this, color| {
                                         this.child(
                                             div()
@@ -897,7 +947,6 @@ impl Workspace {
         let id = repo.id;
         let missing = repo.missing;
         let path = PathBuf::from(&repo.path);
-        let can_reclone = missing && self.saved_remote_url(id).is_some();
         let view = cx.entity();
         Button::new(("home-remove", ix))
             .ghost()
@@ -924,7 +973,6 @@ impl Workspace {
                     menu = menu.item(
                         PopupMenuItem::new(t("home.reclone"))
                             .icon(IconName::Download)
-                            .disabled(!can_reclone)
                             .on_click(move |_, window, cx| {
                                 let p = p.clone();
                                 v.update(cx, |this, cx| this.reclone_repo(id, &p, window, cx));

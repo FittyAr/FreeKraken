@@ -114,6 +114,21 @@ pub fn minimap(
     colors: MinimapColors,
     on_jump: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    minimap_live(id, total, marks, move || visible.clone(), colors, on_jump)
+}
+
+/// Como [`minimap`], pero la parte visible se pregunta al pintar la franja,
+/// no al construirla: sirve cuando la lista que representa sabe qué filas
+/// pinta solo durante el mismo cuadro (el diff, cuyo desplazamiento no se
+/// ve desde fuera).
+pub fn minimap_live(
+    id: impl Into<gpui_kit::ElementId>,
+    total: usize,
+    marks: Arc<Vec<MinimapMark>>,
+    visible: impl Fn() -> Option<Range<f32>> + 'static,
+    colors: MinimapColors,
+    on_jump: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
     let paint_bounds = bounds.clone();
     let on_jump = Rc::new(on_jump);
@@ -151,10 +166,7 @@ pub fn minimap(
                     paint_bounds.set(Some(b));
                     let height = f32::from(b.size.height);
                     let width = b.size.width;
-                    if let Some((y, h)) = visible
-                        .as_ref()
-                        .and_then(|v| viewport_span(v, total, height))
-                    {
+                    if let Some((y, h)) = visible().and_then(|v| viewport_span(&v, total, height)) {
                         window.paint_quad(fill(
                             Bounds::new(point(b.left(), b.top() + px(y)), size(width, px(h))),
                             colors.viewport,

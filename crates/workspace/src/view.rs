@@ -1367,6 +1367,7 @@ fn tab_menu(
         let sparse = view.read(cx).sparse_dirs(ix, cx);
         let shallow = view.read(cx).is_shallow(ix);
         let scheduled = view.read(cx).maintenance_scheduled(ix, cx);
+        let submodule = view.read(cx).superproject_of(ix, cx).is_some();
         let item =
             |key: &str, action: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
                 let view = view.clone();
@@ -1381,6 +1382,12 @@ fn tab_menu(
             .item(item("tabs.menu.close", Workspace::close_tab))
             .when(group_size > 1, |menu| {
                 menu.item(item("tabs.menu.close_group", Workspace::close_tab_group))
+            })
+            .when(submodule, |menu| {
+                menu.item(item(
+                    "tabs.menu.close_submodule",
+                    Workspace::close_submodule,
+                ))
             })
             .item(item("tabs.menu.close_others", Workspace::close_other_tabs))
             .item(item(

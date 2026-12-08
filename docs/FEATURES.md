@@ -10,11 +10,11 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | REPO-01 | Abrir un repo local con el diálogo del SO (Ctrl+O) o arrastrando una carpeta a la ventana | 1 |
 | REPO-02 | Si la carpeta no es un repo, ofrecer «Inicializar aquí». Validar `safe.directory` y ofrecer agregarla | 1 |
-| REPO-03 | Gestor de repos: recientes, favoritos, grupos (orden, color, ocultar) y búsqueda fuzzy; pendiente: reordenar los grupos arrastrando (hoy desde su menú) | 1 |
+| REPO-03 | Gestor de repos: recientes, favoritos, grupos (orden arrastrando su cabecera o desde su menú, color, ocultar) y búsqueda fuzzy | 1 |
 | REPO-04 | Indicadores por repo en el gestor: rama, cambios sin commitear y ahead/behind (refresco en segundo plano al abrirlo) | 2 |
 | REPO-05 | Alias (nombre visible) por repo y por pestaña | 1 |
 | REPO-06 | Quitar repo de la lista, con opción de mover la carpeta a la papelera (con confirmación configurable) | 1 |
-| REPO-07 | Repo faltante: localizar, volver a clonar o quitar (y recuperar worktrees movidos) | 1 |
+| REPO-07 | Repo faltante: localizar, volver a clonar (con la URL guardada del remoto o, si no se conoce, escribiéndola en el diálogo) o quitar (y recuperar worktrees movidos) | 1 |
 | REPO-08 | Crear repo nuevo: nombre, descripción, ruta, README, plantilla .gitignore, licencia, .gitattributes, rama por defecto, LFS opcional; pendiente: descripción, licencia, .gitattributes y LFS | 2 |
 | REPO-09 | Clonar por URL u `owner/name`: ruta destino (recuerda la última), `--recursive`, protocolos inseguros bloqueados | 2 |
 | REPO-10 | Opciones de clonado: shallow (rama, profundidad, desde fecha), blobless, sparse checkout, flags personalizados | 3 |
@@ -66,7 +66,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | GRAPH-19 | Insignia de firma (verificada, no verificada, desconocida) con detalle al hover | 3 |
 | GRAPH-20 | Atribución de co-autores y bots en el nodo y el detalle; pendiente: bots y co-autores en el nodo del grafo | 2 |
 | GRAPH-21 | Minimapa del grafo y operadores de búsqueda (`author:`, `message:`, `file:`, `after:`, `before:`, `is:merge`, `@me`), combinables con texto libre (adelantado a la Fase 1) | 1 |
-| GRAPH-22 | Ocultar notes, prefetch refs y refs ambiguas del grafo | 1 |
+| GRAPH-22 | Notes, prefetch refs y refs ambiguas en el grafo: las de prefetch como etiqueta de su commit, las de notes como marca del commit anotado (la nota se lee en el detalle), las ambiguas con un aviso; cada tipo se puede ocultar | 1 |
 
 ## 4. Panel izquierdo
 
@@ -125,12 +125,12 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | DIFF-08 | Diff de imágenes: lado a lado, deslizar, piel de cebolla y diferencia (png, jpg, gif, webp, bmp, ico, avif, svg rasterizado) | 1 |
 | DIFF-09 | Archivos binarios: «abrir con el programa predeterminado»; info del puntero LFS (OID, tamaño) | 1 |
 | DIFF-10 | Diffs enormes: límite suave con «mostrar de todos modos» y límite duro | 1 |
-| DIFF-11 | Diff de submódulo: SHA anterior → nuevo, estado sucio, «abrir repo»; pendiente: el submódulo en los cambios del WIP | 1 |
+| DIFF-11 | Diff de submódulo (en commits y en los cambios del WIP): SHA anterior → nuevo, estado sucio, «abrir repo» | 1 |
 | DIFF-12 | Revertir un hunk de un commit ya hecho | 3 |
 | DIFF-13 | Menú contextual del diff: copiar, seleccionar todo, stagear, quitar del stage o descartar líneas, expandir; pendiente: el menú en el diff de commits ya hechos | 2 |
 | DIFF-14 | Abrir en la herramienta de diff externa (Ctrl+D) | 3 |
 | HIST-01 | Historial de un archivo (sigue renombres): lista de commits con diff o archivo completo | 1 |
-| HIST-02 | Blame: anotación por línea o bloque, color por autor, clic para ir al commit | 1 |
+| HIST-02 | Blame: anotación por línea o bloque, color por autor (las dos opciones se recuerdan entre sesiones), clic para ir al commit | 1 |
 | HIST-03 | Buscador fuzzy de archivos para historial o blame (Ctrl+Shift+H) | 1 |
 | HIST-04 | Comparar con una rama: listas «detrás» y «adelante», con predicción de conflictos y llamada a mergear | 3 |
 
@@ -170,7 +170,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | OP-13 | **Deshacer / rehacer** de varios niveles para commit, amend, checkout, reset, merge, rebase, cherry-pick, revert, squash, borrar rama o remoto, y descartar (Ctrl+Z / Ctrl+Y); pendiente: descartar, borrar una rama remota, quitar un remoto y borrar un stash | 2 |
 | OP-14 | Detección de conflictos con una rama objetivo: indicador en la barra con acción de merge o rebase | 3 |
 | OP-15 | Gitflow sin la extensión, con comandos `git`: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borra la rama o la conserva en features, rebase sobre develop en features, mensaje del tag; si se detiene por conflictos, termina al continuar el merge) | 3 |
-| OP-16 | Parches: crear desde un commit, varios commits (uno tras otro en un solo archivo) o archivos (un archivo de un commit, o sus cambios del árbol de trabajo); aplicar un `.patch` como commits o solo en el árbol de trabajo; pendiente: parche de varios archivos elegidos a la vez | 3 |
+| OP-16 | Parches: crear desde un commit, varios commits (uno tras otro en un solo archivo) o archivos (un archivo de un commit, o los cambios del árbol de trabajo de uno o de varios elegidos a la vez); aplicar un `.patch` como commits o solo en el árbol de trabajo | 3 |
 | OP-17 | Más acciones al soltar: rebase interactivo, fast-forward, reset, crear PR; rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | 3 |
 
 ## 9. Conflictos
@@ -238,9 +238,9 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| SUB-01 | Lista de submódulos con su estado (sin inicializar, desincronizado, en conflicto): añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar; pendiente: «cerrar submódulo» | 3 |
+| SUB-01 | Lista de submódulos con su estado (sin inicializar, desincronizado, en conflicto): añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar | 3 |
 | SUB-02 | Submódulos desincronizados: commitear (registrar el commit actual) o descartar (volver al registrado); opción de mantenerlos siempre actualizados (`submodule.recurse`) | 3 |
-| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar la rama local o remota); pendiente: crear desde un commit y borrar la rama al quitarlo | 3 |
+| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar su rama local si ya está fusionada); pendiente: borrar también la rama remota al quitarlo | 3 |
 | WT-02 | Selector de worktrees en la barra; estado WIP y ahead/behind por worktree | 3 |
 | LFS-01 | Detectar LFS, inicializarlo (instalar hooks) y actualizar filtros globales desactualizados | 3 |
 | LFS-02 | Seguir un patrón (menú contextual → .gitattributes, o el diálogo Git LFS de la pestaña, que también deja de seguirlos); bloquear y desbloquear archivos (también forzando); pull y prune; etiqueta LFS en archivos; progreso de LFS | 3 |

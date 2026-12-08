@@ -164,6 +164,15 @@ impl Workspace {
         self.update_repo(move |db| repo_groups::move_group(db, &group, delta), cx);
     }
 
+    /// Pone el grupo `group` en el sitio de `target` (arrastrar y soltar).
+    pub fn drop_repo_group(&mut self, group: &str, target: &str, cx: &mut Context<Self>) {
+        let (group, target) = (group.to_owned(), target.to_owned());
+        self.update_repo(
+            move |db| repo_groups::move_group_to(db, &group, &target),
+            cx,
+        );
+    }
+
     /// Color del grupo (índice de la paleta de carriles) o ninguno.
     pub fn set_repo_group_color(
         &mut self,
@@ -408,7 +417,8 @@ impl Workspace {
     }
 
     /// Abre el diálogo de clonado con la URL guardada del repo que falta y
-    /// su carpeta de antes como destino.
+    /// su carpeta de antes como destino. Si no se conoce la URL (el repo no
+    /// se abrió desde que se guarda), el diálogo la pide (REPO-07).
     pub(crate) fn reclone_repo(
         &mut self,
         id: i32,
@@ -420,17 +430,16 @@ impl Workspace {
         let url = repo_settings::get(&db, id, repo_settings::REMOTE_URL)
             .ok()
             .flatten();
-        let Some(url) = url else {
+        if url.is_none() {
             crate::view::notify_warning(window, t("home.reclone_no_url"), cx);
-            return;
-        };
+        }
         if let Some(parent) = path.parent()
             && let Err(err) =
                 freekraken_db::app_state::put(&db, crate::repo_tools::CLONE_PARENT_KEY, &parent)
         {
             tracing::warn!(%err, "no se pudo recordar la carpeta de clonado");
         }
-        self.open_clone_dialog_with(Some(url), None, window, cx);
+        self.open_clone_dialog_with(url, None, window, cx);
     }
 
     /// URL guardada para volver a clonar el repo `id` (para tests).

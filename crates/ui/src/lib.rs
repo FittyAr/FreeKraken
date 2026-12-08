@@ -15,7 +15,8 @@ pub use assets::{AppIcons, FreeKrakenAssets};
 pub use gpui_kit;
 pub use gpui_kit::assets::IconName;
 pub use minimap::{
-    MINIMAP_WIDTH, MinimapColors, MinimapMark, mark_spans, minimap, row_at, viewport_span,
+    MINIMAP_WIDTH, MinimapColors, MinimapMark, mark_spans, minimap, minimap_live, row_at,
+    viewport_span,
 };
 pub use palette::{LANE_COUNT, lane_color};
 pub use theme::{

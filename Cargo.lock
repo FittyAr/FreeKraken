@@ -2762,6 +2762,7 @@ dependencies = [
 name = "freekraken-git-gix"
 version = "0.3.0"
 dependencies = [
+ "dunce",
  "freekraken-git",
  "freekraken-test-support",
  "gix",

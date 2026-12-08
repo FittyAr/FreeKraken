@@ -44,6 +44,9 @@ pub enum HistoryEvent {
     ShowCommit(Oid),
     /// Evento del diff embebido que el workspace debe atender.
     Diff(freekraken_diff_view::DiffViewEvent),
+    /// El blame cambió el color por autor o la anotación por línea: se
+    /// guarda para la próxima vez (HIST-02).
+    BlameSettingsChanged(freekraken_settings::BlameSettings),
 }
 
 #[cfg(test)]

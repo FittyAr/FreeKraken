@@ -12,7 +12,7 @@ use freekraken_git::{FileStatus, LfsPointer, LineSide, Oid, RepoReader, WipSide}
 use freekraken_git_gix::GixRepo;
 use freekraken_settings::{DiffLayout, DiffSettings, ImageDiffMode};
 use freekraken_test_support::TestRepo;
-use gpui::component::diff::{DiffFileStatus, DiffMode};
+use gpui::component::diff::{DiffFileStatus, DiffLineRange, DiffMode};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use pretty_assertions::assert_eq;
 
@@ -657,4 +657,106 @@ fn commit_blocks_are_reverted_in_the_working_tree(cx: &mut TestAppContext) {
             base: None,
         })
     );
+}
+
+/// Archivo de 300 líneas con un cambio al principio y otro al final.
+fn long_repo() -> (TestRepo, String) {
+    let repo = TestRepo::new();
+    let lines: String = (1..=300).map(|n| format!("línea {n}\n")).collect();
+    repo.commit("largo.txt", &lines, "Base");
+    let changed = lines
+        .replace("línea 1\n", "LÍNEA 1\n")
+        .replace("línea 300\n", "LÍNEA 300\n");
+    let head = repo.commit("largo.txt", &changed, "Cambios");
+    (repo, head)
+}
+
+#[gpui::test]
+fn the_minimap_shows_the_visible_rows(cx: &mut TestAppContext) {
+    let (repo, head) = long_repo();
+    let (view, cx) = view(cx, &repo);
+    view.update(cx, |v, cx| {
+        v.change_settings(
+            |s| {
+                s.full_file = true;
+                s.show_minimap = true;
+            },
+            cx,
+        );
+    });
+    view.update_in(cx, |v, window, cx| {
+        v.open(target(&head, "largo.txt", &[]), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let top = view
+        .read_with(cx, |v, _| v.visible.take())
+        .expect("la lista pintó filas");
+    assert!(top.start < 3.0, "{top:?}");
+    assert!(top.end < 250.0, "{top:?}");
+
+    // Al saltar al final, la zona visible baja con la lista.
+    view.update(cx, |v, cx| {
+        let path = v.state.read(cx).files()[0].path().clone();
+        let position = DiffLinePosition::new(path, DiffSide::Modified, 300);
+        v.state
+            .update(cx, |state, cx| state.scroll_to_line(position, cx));
+    });
+    cx.run_until_parked();
+    let bottom = view
+        .read_with(cx, |v, _| v.visible.take())
+        .expect("la lista pintó filas");
+    assert!(bottom.start > top.end, "{top:?} {bottom:?}");
+    assert!(bottom.end > 290.0, "{bottom:?}");
+
+    // La rueda también la mueve.
+    let bounds = cx.debug_bounds("diff-with-minimap").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let wheeled = view
+        .read_with(cx, |v, _| v.visible.take())
+        .expect("la lista pintó filas");
+    assert!(wheeled.start < bottom.start, "{bottom:?} {wheeled:?}");
+}
+
+#[gpui::test]
+fn copying_with_another_tab_size_keeps_the_tabs(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("t.rs", "fn a() {\n\tuno();\n}\n", "Base");
+    let head = repo.commit("t.rs", "fn a() {\n\tuno();\n\tdos();\n}\n", "Dos");
+    let (view, cx) = view(cx, &repo);
+    view.update(cx, |v, cx| {
+        v.change_settings(
+            |s| {
+                s.full_file = true;
+                s.tab_size = 2;
+            },
+            cx,
+        );
+    });
+    view.update_in(cx, |v, window, cx| {
+        v.open(target(&head, "t.rs", &[]), window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| {
+        let path = v.state.read(cx).files()[0].path().clone();
+        let state = v.state.clone();
+        state.update(cx, |state, cx| {
+            state.set_selected_lines(Some(DiffLineRange::new(path, DiffSide::Modified, 2, 3)), cx);
+            window.focus(&state.focus_handle(cx), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(gpui::component::input::Copy);
+    cx.run_until_parked();
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert_eq!(copied, "\tuno();\n\tdos();\n");
 }

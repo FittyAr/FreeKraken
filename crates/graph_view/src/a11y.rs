@@ -48,6 +48,8 @@ fn ref_text(label: &RefLabel) -> String {
         RefKind::LocalBranch => "graph.a11y.ref_local",
         RefKind::RemoteBranch => "graph.a11y.ref_remote",
         RefKind::Tag => "graph.a11y.ref_tag",
+        RefKind::Prefetch => "graph.a11y.ref_prefetch",
+        RefKind::Notes => "graph.a11y.ref_notes",
     };
     t_with(key, &[("name", &label.name)])
 }

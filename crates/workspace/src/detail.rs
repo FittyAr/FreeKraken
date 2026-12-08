@@ -267,6 +267,16 @@ impl Workspace {
                         .children(co_author_rows),
                 )
             })
+            // Notas del commit (`git notes`, GRAPH-22).
+            .children(detail.notes.iter().map(|note| {
+                v_flex()
+                    .gap_1()
+                    .child(label(
+                        &t_with("right.notes", &[("name", &note.notes_ref)]),
+                        cx,
+                    ))
+                    .child(div().text_sm().whitespace_normal().child(note.text.clone()))
+            }))
             .child(div().text_xs().text_color(theme.muted_foreground).child(t(
                 if cfg!(target_os = "macos") {
                     "right.compare_hint_mac"

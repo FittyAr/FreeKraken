@@ -1144,6 +1144,14 @@ impl GraphView {
                                 settings.hide_ambiguous_refs,
                                 |s| s.hide_ambiguous_refs = !s.hide_ambiguous_refs,
                             ))
+                            .item(toggle(
+                                "graph.hide_prefetch",
+                                settings.hide_prefetch_refs,
+                                |s| s.hide_prefetch_refs = !s.hide_prefetch_refs,
+                            ))
+                            .item(toggle("graph.hide_notes", settings.hide_notes, |s| {
+                                s.hide_notes = !s.hide_notes;
+                            }))
                             .separator()
                             .item(avatar_toggle("graph.avatars", avatars, (!avatars, network)))
                             .item(avatar_toggle(
@@ -1557,6 +1565,8 @@ impl Render for GraphView {
         let hovered = self.hovered_row;
         let ambiguous = snapshot.refs.ambiguous_names();
         let hide_ambiguous = self.settings.hide_ambiguous_refs;
+        // Prefetch y notes (GRAPH-22), detrás de las demás etiquetas.
+        let extra_labels = std::rc::Rc::new(extra_labels(&snapshot.refs, &self.settings));
         let ctx = std::rc::Rc::new(RowContext {
             view: cx.entity(),
             row_menu: self.row_menu.clone(),
@@ -1607,6 +1617,9 @@ impl Render for GraphView {
                             .unwrap_or_default();
                         if hide_ambiguous {
                             labels.retain(|l| !ambiguous.contains(&l.name));
+                        }
+                        if let Some(extra) = item.oid().and_then(|oid| extra_labels.get(&oid)) {
+                            labels.extend(extra.iter().cloned());
                         }
                         let owner = list_snapshot.owner_of(ix);
                         let is_selected = selected == Some(item.node_id());
@@ -1907,12 +1920,34 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         })
 }
 
+/// Etiquetas de prefetch y de notes por commit, sin las que se ocultan.
+fn extra_labels(
+    refs: &freekraken_git::RefsSnapshot,
+    settings: &GraphSettings,
+) -> std::collections::HashMap<freekraken_git::Oid, Vec<RefLabel>> {
+    if settings.hide_prefetch_refs && settings.hide_notes {
+        return std::collections::HashMap::new();
+    }
+    let mut labels = refs.extra_labels();
+    labels.retain(|_, list| {
+        list.retain(|l| match l.kind {
+            RefKind::Prefetch => !settings.hide_prefetch_refs,
+            RefKind::Notes => !settings.hide_notes,
+            _ => true,
+        });
+        !list.is_empty()
+    });
+    labels
+}
+
 fn label_icon(label: &RefLabel) -> IconName {
     match label.kind {
         RefKind::Head => IconName::GitCommitHorizontal,
         RefKind::LocalBranch => IconName::Laptop,
         RefKind::RemoteBranch => IconName::Cloud,
         RefKind::Tag => IconName::Tag,
+        RefKind::Prefetch => IconName::Download,
+        RefKind::Notes => IconName::MessageSquare,
     }
 }
 
@@ -2042,6 +2077,10 @@ fn render_labels(
         let merged_icon = label.merged_remote.as_deref().map(remote_of);
         let tip: Option<SharedString> = if ambiguous {
             Some(t_with("graph.ambiguous_ref", &[("name", &label.name)]).into())
+        } else if label.kind == RefKind::Prefetch {
+            Some(t_with("graph.prefetch_ref", &[("name", &label.name)]).into())
+        } else if label.kind == RefKind::Notes {
+            Some(t_with("graph.notes_ref", &[("name", &label.name)]).into())
         } else {
             let remote = match label.kind {
                 RefKind::RemoteBranch => label.name.split_once('/').map(|(r, _)| r),

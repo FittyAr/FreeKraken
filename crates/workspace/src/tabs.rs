@@ -248,7 +248,12 @@ impl Workspace {
         let diff_buttons = self.plugin_diff_buttons();
         diff.update(cx, |view, cx| view.set_extra_actions(diff_buttons, cx));
         let history = cx.new(|cx| FileHistoryView::new(reader.clone(), diff_settings, cx));
-        let blame = cx.new(|cx| BlameView::new(reader, cx));
+        let blame_settings = self.settings.blame.clone();
+        let blame = cx.new(|cx| {
+            let mut view = BlameView::new(reader, cx);
+            view.set_settings(&blame_settings, cx);
+            view
+        });
         let conflict = cx.new(|cx| ConflictView::new(window, cx));
         let editor = cx.new(freekraken_editor_view::FileEditor::new);
         let mut subscriptions = vec![
@@ -641,6 +646,17 @@ impl Workspace {
                 self.focus_center(window, cx);
             }
             HistoryEvent::Diff(event) => self.on_diff_event(event, window, cx),
+            HistoryEvent::BlameSettingsChanged(blame) => {
+                // Las demás pestañas lo aplican; la que lo cambió ya lo tiene.
+                for tab in &self.tabs {
+                    if tab.blame.read(cx).settings() != *blame {
+                        tab.blame
+                            .update(cx, |view, cx| view.set_settings(blame, cx));
+                    }
+                }
+                let blame = blame.clone();
+                self.update_settings(cx, |settings| settings.blame = blame);
+            }
         }
         cx.notify();
     }

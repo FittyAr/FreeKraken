@@ -416,6 +416,15 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.stash_selection(cx))),
                 )
                 .child(
+                    button("wip-sel-patch", IconName::FileDiff, t("patch.save_files")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            if let Some((_, paths)) = this.wip_selection(cx) {
+                                this.save_files_patch(None, paths, window, cx);
+                            }
+                        }),
+                    ),
+                )
+                .child(
                     button("wip-sel-clear", IconName::X, t("wip.clear_selection")).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.daily.selection = WipSelection::default();

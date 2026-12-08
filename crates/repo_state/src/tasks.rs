@@ -175,6 +175,7 @@ mod tests {
                 locked: false,
             }],
             submodules: vec![],
+            extra: freekraken_git::ExtraRefs::default(),
         }
     }
 

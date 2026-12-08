@@ -15,6 +15,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub graph: GraphSettings,
     pub diff: DiffSettings,
+    pub blame: BlameSettings,
     pub git: GitSettings,
     pub hosting: HostingSettings,
     pub tools: Tools,
@@ -199,6 +200,12 @@ pub struct GraphSettings {
     /// No pintar las etiquetas de refs ambiguas: ramas con el nombre de un
     /// tag o de una rama remota (GRAPH-22). Si se muestran, llevan un aviso.
     pub hide_ambiguous_refs: bool,
+    /// No pintar las ramas que trae `git maintenance` en segundo plano
+    /// (`refs/prefetch/…`, GRAPH-22): repiten las remotas.
+    pub hide_prefetch_refs: bool,
+    /// No marcar en el grafo los commits que tienen una nota
+    /// (`refs/notes/…`, GRAPH-22). La nota se ve igualmente en el detalle.
+    pub hide_notes: bool,
 }
 
 impl Default for GraphSettings {
@@ -211,8 +218,20 @@ impl Default for GraphSettings {
             highlight_on_hover: true,
             show_minimap: true,
             hide_ambiguous_refs: false,
+            hide_prefetch_refs: true,
+            hide_notes: false,
         }
     }
+}
+
+/// Vista de blame (HIST-02): se recuerda entre sesiones cómo se dejó.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BlameSettings {
+    /// Color de la barra de cada línea por autor (si no, por antigüedad).
+    pub color_by_author: bool,
+    /// Escribir el commit en cada línea, no solo en la primera de su tramo.
+    pub every_line: bool,
 }
 
 /// Vista de diff.

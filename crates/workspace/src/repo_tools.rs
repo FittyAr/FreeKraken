@@ -990,6 +990,48 @@ impl Workspace {
 
     // ── Worktrees y submódulos ─────────────────────────────────────────────
 
+    /// Pide la carpeta y, si se quiere, una rama nueva, y crea un worktree
+    /// en el commit `commit`.
+    pub(crate) fn prompt_worktree_at(
+        &mut self,
+        commit: Oid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else { return };
+        let root = tab.repo.read(cx).path().to_path_buf();
+        let short = commit.short(7);
+        let suggested = root.with_file_name(format!(
+            "{}-{short}",
+            root.file_name()
+                .map_or_default(|n| n.to_string_lossy().into_owned()),
+        ));
+        self.prompt_fields(
+            t_with("menu.worktree_here_title", &[("name", &short)]),
+            vec![
+                (t("menu.worktree_path"), suggested.display().to_string()),
+                (t("menu.worktree_branch"), String::new()),
+            ],
+            Rc::new(move |this, values, _, cx| {
+                let mut values = values.into_iter().map(|v| v.trim().to_owned());
+                let path = values.next().unwrap_or_default();
+                let branch = values.next().filter(|b| !b.is_empty());
+                if !path.is_empty() {
+                    this.run_operation(
+                        Operation::AddWorktreeAt {
+                            path: PathBuf::from(path),
+                            branch,
+                            start: commit,
+                        },
+                        cx,
+                    );
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
     /// Pide la carpeta y crea un worktree para `branch`.
     pub(crate) fn prompt_worktree(
         &mut self,

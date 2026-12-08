@@ -21,6 +21,7 @@ pub use freekraken_git_cli::{
     RebaseAction, RebaseStep, ResetMode, Sequence, SignatureStatus, SubmoduleConfig,
     SubmoduleState, SubmoduleStatus, TaskMerge, renamed_worktree_path, reorder_steps, squash_steps,
 };
+pub use freekraken_git_gix::superproject;
 pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp, TaskWorktree, sequence_of};
 pub use repository::{
     CompareState, Comparison, DetailState, LoadState, MIN_COMMIT_LIMIT, RepoEvent, Repository,
