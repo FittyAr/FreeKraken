@@ -770,9 +770,32 @@ fn invalid_name(name: &str) -> GitError {
 pub(crate) fn safe_directory_value(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
-        text.replace('\\', "/")
+        windows_safe_directory(&text)
     } else {
         text.into_owned()
+    }
+}
+
+/// Forma de Windows de [`safe_directory_value`]: sin el prefijo de ruta
+/// extendida (`\\?\`), con barras normales y, en una carpeta de red,
+/// precedida de `%(prefix)/` (`%(prefix)///servidor/recurso/repo`). Git
+/// para Windows toma un valor que empieza por `/` como relativo a su carpeta
+/// de instalación; tras `%(prefix)/` una ruta absoluta queda tal cual, y gix
+/// la entiende igual.
+fn windows_safe_directory(text: &str) -> String {
+    if text.starts_with("%(prefix)/") {
+        return text.replace('\\', "/");
+    }
+    let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_owned()
+    };
+    let text = text.replace('\\', "/");
+    if text.starts_with("//") {
+        format!("%(prefix)/{text}")
+    } else {
+        text
     }
 }
 
@@ -786,6 +809,27 @@ fn gone_branches(text: &str) -> Vec<String> {
             (track == "[gone]" && head != "*").then(|| name.to_owned())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod safe_directory_tests {
+    use super::windows_safe_directory as value;
+
+    #[test]
+    fn windows_values_use_the_form_git_expects() {
+        assert_eq!(value(r"C:\code\repo"), "C:/code/repo");
+        assert_eq!(value(r"\\?\C:\code\repo"), "C:/code/repo");
+        assert_eq!(
+            value(r"\\?\UNC\wsl.localhost\Ubuntu\root\repo"),
+            "%(prefix)///wsl.localhost/Ubuntu/root/repo"
+        );
+        assert_eq!(value(r"\\srv\share\repo"), "%(prefix)///srv/share/repo");
+        // La sugerencia del propio git ya viene con el prefijo.
+        assert_eq!(
+            value("%(prefix)///srv/share/repo"),
+            "%(prefix)///srv/share/repo"
+        );
+    }
 }
 
 #[cfg(test)]

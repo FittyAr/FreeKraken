@@ -378,7 +378,7 @@ impl GitCli {
 
     /// Añade `path` a `safe.directory` de la configuración global.
     pub fn trust_directory(&self, path: &Path) -> Result<CmdOutput> {
-        let path = path.to_string_lossy().replace('\\', "/");
+        let path = crate::ops::safe_directory_value(path);
         self.run(
             &["config", "--global", "--add", "safe.directory", &path],
             None,

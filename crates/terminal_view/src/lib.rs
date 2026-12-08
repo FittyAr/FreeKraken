@@ -21,7 +21,7 @@ pub use keys::{paste_bytes, to_bytes};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -236,14 +236,38 @@ fn program_for(
     words.next().map(|program| (program, words.collect()))
 }
 
+/// Título que la consola de Windows pone al arrancar un programa: la ruta
+/// absoluta de su ejecutable (`C:\WINDOWS\System32\cmd.exe`).
+fn is_console_default_title(title: &str) -> bool {
+    let title = title.trim();
+    let bytes = title.as_bytes();
+    let absolute = title.starts_with(r"\\")
+        || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == br":\");
+    absolute
+        && std::path::Path::new(title)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+/// Argumentos que se añaden a un shell `cmd` sin `/K` ni `/C` para que
+/// entre en `dir` si es una carpeta de red (ver
+/// [`freekraken_git::cmd_network_dir`]).
+fn cmd_in_network_dir(program: &str, args: &[String], dir: &Path) -> Option<[String; 3]> {
+    let has_command = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("/k") || a.eq_ignore_ascii_case("/c"));
+    let [pushd, dir] = freekraken_git::cmd_network_dir(Path::new(program), dir)?;
+    (!has_command).then(|| ["/K".to_owned(), pushd, dir])
+}
+
 /// Shell por defecto del sistema.
-fn default_shell() -> Option<tty::Shell> {
+fn default_shell() -> Option<(String, Vec<String>)> {
     if cfg!(windows) {
         let program = ["pwsh.exe", "powershell.exe"]
             .into_iter()
             .find(|p| which_exists(p))
             .unwrap_or("cmd.exe");
-        return Some(tty::Shell::new(program.to_owned(), Vec::new()));
+        return Some((program.to_owned(), Vec::new()));
     }
     // En Unix, `None` usa `$SHELL` o el del usuario.
     None
@@ -350,13 +374,22 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> std::io::Result<Session> {
         let wsl = freekraken_git::wsl::on_host(&options.cwd);
-        let shell = match program_for(options, wsl.as_ref()) {
-            Some((program, args)) => Some(tty::Shell::new(program, args)),
-            None => default_shell(),
-        };
+        let mut working_directory = Some(options.cwd.clone());
+        let shell = program_for(options, wsl.as_ref())
+            .or_else(default_shell)
+            .map(|(program, mut args)| {
+                // `cmd` no arranca en una carpeta de red: entra con `pushd`.
+                if options.command.is_none()
+                    && let Some(pushd) = cmd_in_network_dir(&program, &args, &options.cwd)
+                {
+                    args.extend(pushd);
+                    working_directory = None;
+                }
+                tty::Shell::new(program, args)
+            });
         let pty_options = tty::Options {
             shell,
-            working_directory: Some(options.cwd.clone()),
+            working_directory,
             drain_on_exit: false,
             env: HashMap::from([
                 ("TERM".to_owned(), "xterm-256color".to_owned()),
@@ -558,6 +591,14 @@ impl TerminalView {
                 cx.notify();
             }
             TermEvent::Title(title) => {
+                // La consola de Windows titula la ventana con la ruta del
+                // programa (`C:\WINDOWS\System32\wsl.exe`) hasta que el
+                // shell pone el suyo: no dice nada y se deja el de la app.
+                let title = if cfg!(windows) && is_console_default_title(&title) {
+                    String::new()
+                } else {
+                    title
+                };
                 self.title.clone_from(&title);
                 cx.emit(TerminalEvent::TitleChanged(title));
             }
@@ -1253,6 +1294,36 @@ mod tests {
             cursor: CursorShape::Block,
             shell_after_command: false,
         }
+    }
+
+    #[test]
+    fn cmd_enters_network_folders_with_pushd() {
+        let unc = Path::new(r"\\srv\share\repo");
+        assert_eq!(
+            cmd_in_network_dir("cmd.exe", &[], unc),
+            Some([
+                "/K".to_owned(),
+                "pushd".to_owned(),
+                r"\\srv\share\repo".to_owned()
+            ])
+        );
+        assert_eq!(cmd_in_network_dir("cmd.exe", &["/C".to_owned()], unc), None);
+        assert_eq!(cmd_in_network_dir("pwsh.exe", &[], unc), None);
+        assert_eq!(
+            cmd_in_network_dir("cmd.exe", &[], Path::new(r"C:\repo")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_console_default_title_is_not_a_title() {
+        assert!(is_console_default_title(r"C:\WINDOWS\System32\wsl.exe"));
+        assert!(is_console_default_title(
+            r"c:\Program Files\PowerShell\7\pwsh.EXE"
+        ));
+        assert!(!is_console_default_title("ana@pc: ~/repo"));
+        assert!(!is_console_default_title(r"C:\repo"));
+        assert!(!is_console_default_title("vim notas.exe"));
     }
 
     #[test]

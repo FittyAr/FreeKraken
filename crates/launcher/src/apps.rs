@@ -328,7 +328,19 @@ impl ExternalApp {
             path.parent()
         };
         if let Some(dir) = dir.filter(|d| d.is_dir()) {
-            command.current_dir(dir);
+            match freekraken_git::cmd_network_dir(&self.program, dir).filter(|_| {
+                self.args
+                    .last()
+                    .is_some_and(|a| a.eq_ignore_ascii_case("/K"))
+            }) {
+                // `cmd` no arranca en una carpeta de red: entra con `pushd`.
+                Some(pushd) => {
+                    command.args(pushd);
+                }
+                None => {
+                    command.current_dir(dir);
+                }
+            }
         }
         if self.kind == AppKind::Terminal && cfg!(windows) {
             // En Windows las terminales son programas de consola (PowerShell,
@@ -403,6 +415,22 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, [format!("--dir={}", dir.path().display())]);
+        assert_eq!(command.get_current_dir(), Some(dir.path()));
+    }
+
+    #[test]
+    fn cmd_enters_network_folders_with_pushd() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = ExternalApp {
+            id: "cmd".into(),
+            name: "cmd".into(),
+            kind: AppKind::Terminal,
+            program: "cmd".into(),
+            args: vec!["/K".into()],
+        };
+        // Una carpeta local: se arranca en ella.
+        let command = app.command(dir.path());
+        assert_eq!(command.get_args().count(), 1);
         assert_eq!(command.get_current_dir(), Some(dir.path()));
     }
 
