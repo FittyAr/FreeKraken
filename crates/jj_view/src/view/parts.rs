@@ -520,6 +520,62 @@ impl JjView {
         );
     }
 
+    /// Resuelve el conflicto de `path` con un archivo del disco, que se elige
+    /// en el diálogo del sistema (para binarios, sobre todo).
+    pub fn choose_resolution_file(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(change) = self.selected_change() else {
+            return;
+        };
+        let revision = change.revset().to_owned();
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t("conflict.choose_file_title").into()),
+        });
+        let path = path.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(files))) = chosen.await else {
+                return;
+            };
+            let Some(file) = files.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.resolve_with_file(revision, path, file, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Deja el contenido de `file` como resolución de `path` en `revision`.
+    pub fn resolve_with_file(
+        &mut self,
+        revision: String,
+        path: String,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.text = None;
+        self.close_conflict(cx);
+        self.run_job(
+            t("jj.op.resolve"),
+            JobKind::Other,
+            Box::new(move |backend| {
+                let content = std::fs::read(&file)?;
+                backend.write_resolution(&revision, &path, &content)
+            }),
+            window,
+            cx,
+        );
+    }
+
     /// Abre `path` del change elegido en la herramienta de conflictos: los
     /// bloques con la base y cada lado, y el resultado editable.
     pub fn open_conflict(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -686,10 +742,11 @@ impl JjView {
         path: &str,
         mutable: bool,
         cx: &Context<Self>,
-    ) -> [AnyElement; 2] {
+    ) -> [AnyElement; 3] {
         let busy = self.running.is_some();
         let ours = path.to_owned();
         let theirs = path.to_owned();
+        let file = path.to_owned();
         [
             Button::new(("jj-resolve-ours", id))
                 .xsmall()
@@ -709,6 +766,16 @@ impl JjView {
                 .disabled(busy || !mutable)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.resolve_conflict(&theirs, ResolveSide::Theirs, window, cx);
+                }))
+                .into_any_element(),
+            Button::new(("jj-resolve-file", id))
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(IconName::FolderOpen))
+                .hint(t("conflict.choose_file"))
+                .disabled(busy || !mutable)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_resolution_file(&file, window, cx);
                 }))
                 .into_any_element(),
         ]

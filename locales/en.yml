@@ -998,6 +998,10 @@ conflict:
   list_title: "Conflicted files"
   pending: "pending"
   resolved: "resolved"
+  side: "Side %{n}"
+  pick_all: "All"
+  choose_file: "Choose file…"
+  choose_file_title: "Choose the file with the resolution"
 rebase:
   title_one: "Interactive rebase of %{count} commit from %{base}"
   title_other: "Interactive rebase of %{count} commits from %{base}"
@@ -1795,6 +1799,8 @@ agents:
   discard_body: "The worktree %{path} and the branch %{branch} will be removed. Uncommitted changes are saved so Undo can bring them back."
   detected: "Agent running (started by hand)"
   loading: "Loading…"
+  discard_keep_ignored: "Discard and keep ignored files"
+  discard_ignored_hint: "Ignored files (build outputs) are lost when discarding unless they are kept: then Undo brings them back too, although they may take a lot of space."
 bulk:
   open: "Open all"
   fetch: "Fetch"
@@ -2132,7 +2138,7 @@ jj:
   compare_combined_hint: "Like jj: against the automatic merge of all parents"
   compare_parent: "Parent %{n} · %{id}"
   conflicts: "Conflicts"
-  conflicts_hint: "jj keeps conflicts inside the change. Open a file to resolve it three ways (base and each side in view, editable result), or keep one whole side."
+  conflicts_hint: "jj keeps conflicts inside the change. Open a file to resolve it three ways (base and each side in view, editable result), or keep one whole side or a file from disk."
   resolve_ours: "Side 1"
   resolve_ours_hint: "Resolve by keeping the first side (:ours)"
   resolve_theirs: "Side 2"

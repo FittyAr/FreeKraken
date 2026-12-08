@@ -635,6 +635,7 @@ fn bootstrap(
         watch_files: true,
         spawn_shells: true,
         load_plugins: true,
+        synchronous_plugins: false,
         git_env: askpass_env,
         git_trash: true,
         askpass,

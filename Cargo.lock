@@ -2878,6 +2878,7 @@ dependencies = [
 name = "freekraken-launcher"
 version = "0.3.0"
 dependencies = [
+ "freekraken-git",
  "interprocess",
  "opener",
  "pretty_assertions",

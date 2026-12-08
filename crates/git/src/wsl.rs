@@ -137,7 +137,14 @@ pub fn translate_arg(arg: &OsStr, distro: &str) -> OsString {
 /// Valor de `WSLENV` para que `wsl.exe` pase `keys` a Linux. Las variables
 /// que son rutas se marcan con `/p` para que se traduzcan.
 pub fn wslenv(existing: Option<&OsStr>, keys: &[&OsStr]) -> OsString {
-    const PATHS: &[&str] = &["GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_GLOBAL", "GIT_SSH"];
+    const PATHS: &[&str] = &[
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_SSH",
+        // Los índices temporales (stash parcial, compose, ignorados).
+        "GIT_INDEX_FILE",
+    ];
     let mut parts: Vec<String> = existing.and_then(OsStr::to_str).map_or_default(|e| {
         e.split(':')
             .filter(|p| !p.is_empty())
@@ -156,6 +163,101 @@ pub fn wslenv(existing: Option<&OsStr>, keys: &[&OsStr]) -> OsString {
         }
     }
     parts.join(":").into()
+}
+
+/// Guion con el que se lanza un programa dentro de la distribución: un
+/// shell de inicio de sesión (e interactivo con `bash`) carga el `PATH` del
+/// usuario (`~/.profile`, `~/.bashrc`), donde suelen estar los agentes
+/// instalados con un gestor de versiones; después se sustituye por el
+/// programa, que recibe sus argumentos sin pasar por ningún shell.
+const LOGIN_EXEC: &str = r#"if command -v bash >/dev/null 2>&1; then exec bash -lic 'exec "$@"' bash "$@"; fi; exec sh -lc 'exec "$@"' sh "$@""#;
+
+/// Argumentos de `wsl.exe` para abrir el shell de la distribución en su
+/// carpeta.
+pub fn shell_args(wsl: &WslPath) -> Vec<String> {
+    vec![
+        "-d".into(),
+        wsl.distro.clone(),
+        "--cd".into(),
+        wsl.linux.clone(),
+    ]
+}
+
+/// Argumentos de `wsl.exe` para lanzar `command` (programa y argumentos)
+/// dentro de la distribución, en su carpeta: el programa es el de Linux,
+/// no el de Windows. Los argumentos que son rutas de la distribución o de
+/// una unidad de Windows pasan a su forma de Linux.
+pub fn command_args(wsl: &WslPath, command: &[String]) -> Vec<String> {
+    let mut args = shell_args(wsl);
+    args.extend(["-e", "sh", "-c", LOGIN_EXEC, "sh"].map(str::to_owned));
+    args.extend(command.iter().map(|arg| {
+        translate_arg(OsStr::new(arg), &wsl.distro)
+            .to_string_lossy()
+            .into_owned()
+    }));
+    args
+}
+
+/// Guion que lista los procesos de la distribución: primero las carpetas
+/// de trabajo (`ls -l` de los enlaces `/proc/<pid>/cwd`; los de otros
+/// usuarios no se pueden leer y quedan sin destino), una línea con `#` y
+/// después `ps` con el pid, el del padre y la línea de comando. Son dos
+/// programas en total, por muchos procesos que haya.
+pub const PROCESS_SCRIPT: &str = "LC_ALL=C; export LC_ALL; ls -l /proc/[0-9]*/cwd 2>/dev/null; echo '#'; ps -eo pid=,ppid=,args=";
+
+/// Argumentos de `wsl.exe` para listar los procesos de `distro` con
+/// [`PROCESS_SCRIPT`].
+pub fn process_list_args(distro: &str) -> Vec<String> {
+    ["-d", distro, "-e", "sh", "-c", PROCESS_SCRIPT]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// Un proceso de la distribución, leído de la salida de [`PROCESS_SCRIPT`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxProcess {
+    pub pid: u32,
+    pub parent: u32,
+    /// Carpeta de trabajo, en Linux.
+    pub cwd: String,
+    /// Programa y, si lo hay, su primer argumento.
+    pub args: Vec<String>,
+}
+
+/// Lee la salida de [`PROCESS_SCRIPT`]: los procesos con carpeta de
+/// trabajo legible. Las líneas que no encajan se saltan.
+pub fn parse_processes(output: &str) -> Vec<LinuxProcess> {
+    let (links, table) = output.split_once("\n#\n").unwrap_or(("", output));
+    let cwds: std::collections::HashMap<u32, &str> = links
+        .lines()
+        .filter_map(|line| {
+            let (link, target) = line.trim_end_matches('\r').split_once(" -> ")?;
+            let pid = link
+                .rsplit(' ')
+                .next()?
+                .strip_prefix("/proc/")?
+                .strip_suffix("/cwd")?
+                .parse()
+                .ok()?;
+            target.starts_with('/').then_some((pid, target))
+        })
+        .collect();
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let parent = fields.next()?.parse().ok()?;
+            let args: Vec<String> = fields.take(2).map(str::to_owned).collect();
+            let cwd = (*cwds.get(&pid)?).to_owned();
+            (!args.is_empty()).then_some(LinuxProcess {
+                pid,
+                parent,
+                cwd,
+                args,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -277,5 +379,100 @@ mod tests {
     fn nothing_is_translated_outside_windows() {
         let path = Path::new(r"\\wsl.localhost\Ubuntu\home\ana\repo");
         assert_eq!(on_host(path).is_some(), cfg!(windows));
+    }
+    #[test]
+    fn programs_run_inside_the_distribution() {
+        let wsl = wsl_path(Path::new(r"\\wsl.localhost\Ubuntu\home\ana\repo")).unwrap();
+        assert_eq!(shell_args(&wsl), ["-d", "Ubuntu", "--cd", "/home/ana/repo"]);
+        let command = [
+            "agente".to_owned(),
+            r"\\wsl.localhost\Ubuntu\home\ana\repo".to_owned(),
+            "arregla \"el\" login".to_owned(),
+        ];
+        let args = command_args(&wsl, &command);
+        assert_eq!(
+            args[..8],
+            [
+                "-d",
+                "Ubuntu",
+                "--cd",
+                "/home/ana/repo",
+                "-e",
+                "sh",
+                "-c",
+                LOGIN_EXEC
+            ]
+        );
+        assert_eq!(
+            args[8..],
+            ["sh", "agente", "/home/ana/repo", "arregla \"el\" login"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_script_passes_the_arguments_untouched() {
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c", LOGIN_EXEC, "sh", "printf", "%s|", "a b", "\"c\"", "$HOME",
+            ])
+            .env("HOME", std::env::temp_dir())
+            .output()
+            .expect("sh");
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.ends_with("a b|\"c\"|$HOME|"), "{text}");
+    }
+
+    #[test]
+    fn process_lists_are_parsed() {
+        let text = "lrwxrwxrwx 1 ana ana 0 Dec  8 10:36 /proc/12/cwd -> /home/ana/mi repo\n\
+                    lrwxrwxrwx 1 ana ana 0 Dec  8 10:36 /proc/13/cwd -> /\n\
+                    lrwxrwxrwx 1 root root 0 Dec  8 10:36 /proc/1/cwd\n\
+                    #\n    1     0 /sbin/init\n   12     1 node /usr/bin/agente --x\n\
+                    13    12 sh\n   99     1 sin-carpeta\n  mal\n";
+        assert_eq!(
+            parse_processes(text),
+            [
+                LinuxProcess {
+                    pid: 12,
+                    parent: 1,
+                    cwd: "/home/ana/mi repo".into(),
+                    args: vec!["node".into(), "/usr/bin/agente".into()],
+                },
+                LinuxProcess {
+                    pid: 13,
+                    parent: 12,
+                    cwd: "/".into(),
+                    args: vec!["sh".into()],
+                },
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_process_script_sees_real_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(dir.path())
+            .spawn()
+            .expect("sleep");
+        let out = std::process::Command::new("sh")
+            .args(["-c", PROCESS_SCRIPT])
+            .output()
+            .expect("sh");
+        let _ = child.kill();
+        let _ = child.wait();
+        let processes = parse_processes(&String::from_utf8_lossy(&out.stdout));
+        let found = processes
+            .iter()
+            .find(|p| p.pid == child.id())
+            .expect("sleep en la lista");
+        assert_eq!(found.parent, std::process::id());
+        assert_eq!(found.args, ["sleep", "30"]);
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(Path::new(&found.cwd), cwd);
     }
 }

@@ -56,7 +56,7 @@ pub use rejection::{
 };
 pub use remote_tags::parse_ls_remote_tags;
 pub use runner::{CmdOutput, GitCli};
-pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};
+pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ignored_ref, parked_ref};
 pub use worktrees::{parse_worktree_locks, renamed_worktree_path};
 
 #[cfg(test)]

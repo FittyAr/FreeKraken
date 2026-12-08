@@ -68,6 +68,9 @@ const fn terminal(
     }
 }
 
+/// Identificador de la terminal de WSL.
+const WSL_ID: &str = "wsl";
+
 const CANDIDATES: &[Candidate] = &[
     editor(
         "code",
@@ -139,7 +142,7 @@ const CANDIDATES: &[Candidate] = &[
         &["--cd={path}"],
         None,
     ),
-    terminal("wsl", "WSL", &["wsl.exe"], &["--cd", "{path}"], None),
+    terminal(WSL_ID, "WSL", &["wsl.exe"], &["--cd", "{path}"], None),
     terminal(
         "kgx",
         "Consola de GNOME",
@@ -297,7 +300,16 @@ impl ExternalApp {
     pub fn command(&self, path: &Path) -> Command {
         let text = path.display().to_string();
         let mut command = Command::new(&self.program);
-        command.args(self.args.iter().map(|a| a.replace("{path}", &text)));
+        match freekraken_git::wsl::wsl_path(path).filter(|_| self.id == WSL_ID) {
+            // La terminal de WSL abre la distribución del repo, no la
+            // predeterminada, ya en su carpeta de Linux.
+            Some(wsl) => {
+                command.args(freekraken_git::wsl::shell_args(&wsl));
+            }
+            None => {
+                command.args(self.args.iter().map(|a| a.replace("{path}", &text)));
+            }
+        }
         // Las terminales sin opción de carpeta arrancan donde se lanzan.
         let dir = if path.is_dir() {
             Some(path)
@@ -374,6 +386,29 @@ mod tests {
             .collect();
         assert_eq!(args, [format!("--dir={}", dir.path().display())]);
         assert_eq!(command.get_current_dir(), Some(dir.path()));
+    }
+
+    #[test]
+    fn the_wsl_terminal_opens_the_distribution_of_the_repo() {
+        let app = ExternalApp {
+            id: WSL_ID.into(),
+            name: "WSL".into(),
+            kind: AppKind::Terminal,
+            program: "wsl.exe".into(),
+            args: vec!["--cd".into(), "{path}".into()],
+        };
+        let args = |path: &str| -> Vec<String> {
+            app.command(Path::new(path))
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            args(r"\\wsl.localhost\Debian\srv\repo"),
+            ["-d", "Debian", "--cd", "/srv/repo"]
+        );
+        // Fuera de WSL, la distribución predeterminada en esa carpeta.
+        assert_eq!(args(r"C:\code\repo"), ["--cd", r"C:\code\repo"]);
     }
 
     #[test]

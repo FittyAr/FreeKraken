@@ -224,9 +224,17 @@ fn discarding_a_task_closes_its_tab_and_can_be_undone(cx: &mut TestAppContext) {
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 2);
 
     std::fs::write(path.join("nuevo.txt"), "a medias\n").unwrap();
+    // Una salida de compilación ignorada: se pide guardarla también.
+    std::fs::create_dir_all(path.join("salida")).unwrap();
+    std::fs::write(path.join("salida/app.bin"), "binario\n").unwrap();
+    let exclude = repo.path().join(".git/info/exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    std::fs::write(&exclude, "salida/\n").unwrap();
     h.cx.dispatch_action(ToggleAgents);
     h.cx.run_until_parked();
-    ws.update_in(h.cx, |w, window, cx| w.ask_discard_task(&path, window, cx));
+    ws.update_in(h.cx, |w, window, cx| {
+        w.discard_task(&path, true, window, cx);
+    });
     h.cx.run_until_parked();
     assert!(!path.exists());
     assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), 1);
@@ -238,6 +246,10 @@ fn discarding_a_task_closes_its_tab_and_can_be_undone(cx: &mut TestAppContext) {
     assert_eq!(
         std::fs::read_to_string(path.join("nuevo.txt")).unwrap(),
         "a medias\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("salida/app.bin")).unwrap(),
+        "binario\n"
     );
     assert_eq!(
         repo.git(&["config", "branch.probar-ideas.freekrakenTask"]),

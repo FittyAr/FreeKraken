@@ -309,6 +309,9 @@ pub enum Operation {
         branch: String,
         base: Option<String>,
         task: Option<String>,
+        /// Guardar también los archivos ignorados (salidas de compilación),
+        /// que deshacer devuelve a la carpeta.
+        keep_ignored: bool,
     },
     /// Guarda en un stash solo las líneas de `patch` y las quita del
     /// árbol de trabajo (STASH-02).
@@ -380,6 +383,8 @@ pub struct TaskWorktree {
     /// La operación lo creó (deshacer lo quita); si no, lo quitó (deshacer
     /// lo vuelve a crear).
     pub created: bool,
+    /// Al quitarlo se guardan también sus archivos ignorados.
+    pub keep_ignored: bool,
 }
 
 impl Operation {
@@ -734,18 +739,21 @@ impl Operation {
                 base: Some(base.clone()),
                 task: Some(task.clone()),
                 created: true,
+                keep_ignored: false,
             }),
             Operation::DiscardTask {
                 path,
                 branch,
                 base,
                 task,
+                keep_ignored,
             } => Some(TaskWorktree {
                 path: path.clone(),
                 branch: branch.clone(),
                 base: base.clone(),
                 task: task.clone(),
                 created: false,
+                keep_ignored: *keep_ignored,
             }),
             _ => None,
         }
@@ -995,7 +1003,12 @@ impl Operation {
                 mode,
                 message,
             } => git.task_merge(branch, base, *mode, message),
-            Operation::DiscardTask { path, branch, .. } => git.task_discard(path, branch),
+            Operation::DiscardTask {
+                path,
+                branch,
+                keep_ignored,
+                ..
+            } => git.task_discard(path, branch, *keep_ignored),
             Operation::StashPatch { patch, message } => {
                 done(git.stash_patch(patch, message.as_deref()))
             }
@@ -1192,7 +1205,7 @@ fn restore(
             git.task_restore(&wt.path, &wt.branch, wt.base.as_deref(), wt.task.as_deref())
         }
         Some((wt, false)) => {
-            git.task_park(&wt.path, &wt.branch)?;
+            git.task_park(&wt.path, &wt.branch, wt.keep_ignored)?;
             git.restore_refs(from, to).map(|()| CmdOutput::default())
         }
     }

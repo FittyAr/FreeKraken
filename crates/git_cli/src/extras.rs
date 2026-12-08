@@ -171,7 +171,7 @@ impl GitCli {
         Ok(temp.run(&["write-tree"], None)?.stdout.trim().to_owned())
     }
 
-    fn commit_tree(&self, tree: &str, parents: &[Oid], message: &str) -> Result<Oid> {
+    pub(crate) fn commit_tree(&self, tree: &str, parents: &[Oid], message: &str) -> Result<Oid> {
         let mut args = vec!["commit-tree".to_owned(), tree.to_owned()];
         for parent in parents {
             args.push("-p".into());

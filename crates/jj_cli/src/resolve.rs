@@ -14,9 +14,9 @@
 //!
 //! El texto que se edita sale de `jj file show` con
 //! `ui.conflict-marker-style=git`: en un conflicto de dos lados, marcas como
-//! las de `git` en estilo diff3 (lado 1, base y lado 2), las que entiende la
-//! herramienta de conflictos de la app. Con más lados jj usa su estilo
-//! propio y el resultado se edita a mano.
+//! las de `git` en estilo diff3 (lado 1, base y lado 2). Con más lados jj
+//! usa sus propias marcas; la herramienta de conflictos de la app entiende
+//! las dos (`freekraken_git::ConflictDoc`) y muestra cada lado en su columna.
 
 use crate::command::root_file;
 use crate::runner::JjCli;
