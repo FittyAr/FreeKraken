@@ -1686,8 +1686,9 @@ fn moved_worktrees_are_repaired_and_folders_go_to_the_trash() {
     std::fs::rename(&tree, &moved).unwrap();
     git.worktree_repair(&[moved.as_path()]).unwrap();
     let list = repo.git(&["worktree", "list", "--porcelain"]);
+    // En Windows git lista las rutas con «/».
     assert!(
-        list.contains(&moved.display().to_string()),
+        list.contains(&moved.display().to_string().replace('\\', "/")),
         "worktree list sin la carpeta nueva: {list}"
     );
     // Desde el worktree movido también funciona (sin rutas).
