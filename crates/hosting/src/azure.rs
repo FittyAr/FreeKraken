@@ -10,12 +10,25 @@ use crate::{
     NewIssue, NewPullRequest, PrState, ProviderKind, PullRequest, PullRequestDetail, PullUpdate,
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
-use crate::{IssueState, IssueUpdate, NewRepo, ServerInfo};
+use crate::{BranchRules, CheckStep, IssueState, IssueUpdate, NewRepo, ServerInfo, wildcard_rule};
 
 const API: (&str, &str) = ("api-version", "7.1");
 /// Los comentarios de work items siguen en vista previa en la 7.1.
 const COMMENTS_API: (&str, &str) = ("api-version", "7.1-preview.4");
 const JSON_PATCH: &str = "application/json-patch+json";
+/// Tipos de directiva que se comprueban al hacer push en todo el repo, no
+/// por rama: validación del email del autor, tamaño de archivo, largo de
+/// ruta, nombres reservados y nombres de archivo. No hacen que la rama
+/// exija PRs.
+const PUSH_POLICIES: [&str; 5] = [
+    "77ed4bd3-b063-4689-934a-175e4d0a78d7",
+    "2e26e725-8201-4edd-8bf5-978563c34a80",
+    "001a79cf-fda1-4c4e-9e7c-bac40ee5ead8",
+    "db2b9b4c-180d-4529-9701-01541d19f36b",
+    "51c78909-e838-41a2-9496-c647091e3c61",
+];
+/// Directiva de validación del email del autor.
+const EMAIL_POLICY: &str = "77ed4bd3-b063-4689-934a-175e4d0a78d7";
 /// Tope de work items por consulta WIQL.
 const WIQL_TOP: usize = 200;
 /// La API de work items devuelve como mucho 200 por petición.
@@ -58,6 +71,35 @@ fn state_clause(state: ListState) -> String {
 }
 
 /// Login de un campo de identidad (`System.AssignedTo`): su `uniqueName`.
+/// Build de la dirección de un estado (`…/_build/results?buildId=123`).
+fn build_id(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("buildId=")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+/// Estado de un registro de la línea de tiempo de un build.
+fn record_status(v: &Value) -> CheckStatus {
+    match (v.str_at("/state"), v.str_at("/result")) {
+        (Some("completed"), Some("succeeded" | "succeededWithIssues")) => CheckStatus::Success,
+        (Some("completed"), Some("failed")) => CheckStatus::Failure,
+        (Some("completed"), _) => CheckStatus::Neutral,
+        _ => CheckStatus::Pending,
+    }
+}
+
+/// Si una directiva se aplica a `refname` según su ámbito (sin ámbito de
+/// rama: a todas).
+fn policy_applies(policy: &Value, refname: &str) -> bool {
+    let scopes = policy.list("/settings/scope");
+    scopes.is_empty()
+        || scopes.iter().any(|scope| match scope.str_at("/refName") {
+            None => true,
+            Some(name) if scope.str_at("/matchKind") == Some("Prefix") => refname.starts_with(name),
+            Some(name) => name.eq_ignore_ascii_case(refname),
+        })
+}
+
 /// Las versiones viejas de la API lo dan como texto `Nombre <correo>`.
 fn identity_login(v: Option<&Value>) -> Option<String> {
     match v? {
@@ -466,6 +508,8 @@ impl Host for Azure {
                 items
                     .iter()
                     .map(|s| CheckRun {
+                        // Los de builds llevan su número.
+                        id: s.str_at("/targetUrl").and_then(build_id),
                         name: s.string("/context/name"),
                         status: match s.str_at("/state") {
                             Some("succeeded") => CheckStatus::Success,
@@ -474,7 +518,6 @@ impl Host for Azure {
                             _ => CheckStatus::Neutral,
                         },
                         url: s.opt_string("/targetUrl"),
-                        id: None,
                     })
                     .collect()
             });
@@ -741,5 +784,95 @@ impl Host for Azure {
 
     fn fork(&self, _: &RepoRef) -> Result<RemoteRepo> {
         Err(HostError::Unsupported)
+    }
+
+    /// Pasos de un build: sus jobs o, si tiene uno solo, las tareas de ese
+    /// job (de la línea de tiempo del build).
+    fn check_steps(&self, repo: &RepoRef, check: &CheckRun) -> Result<Vec<CheckStep>> {
+        let id = check.id.as_deref().ok_or(HostError::Unsupported)?;
+        let timeline = self.http.get(
+            &format!(
+                "{}/_apis/build/builds/{id}/timeline",
+                encode_segment(Self::project(repo))
+            ),
+            &[API],
+        )?;
+        let mut records: Vec<&Value> = timeline.list("/records");
+        records.sort_by_key(|r| r.u64_at("/order").unwrap_or(u64::MAX));
+        let of_type = |kind: &str| -> Vec<&Value> {
+            records
+                .iter()
+                .copied()
+                .filter(|r| r.str_at("/type") == Some(kind))
+                .collect()
+        };
+        let jobs = of_type("Job");
+        let (list, param) = match jobs.as_slice() {
+            [job] => {
+                let parent = job.str_at("/id");
+                let tasks: Vec<&Value> = of_type("Task")
+                    .into_iter()
+                    .filter(|t| t.str_at("/parentId") == parent)
+                    .collect();
+                (tasks, "t")
+            }
+            _ => (jobs, "j"),
+        };
+        Ok(list
+            .into_iter()
+            .map(|r| CheckStep {
+                name: r.string("/name"),
+                status: record_status(r),
+                url: check
+                    .url
+                    .as_ref()
+                    .zip(r.str_at("/id"))
+                    .map(|(url, rid)| format!("{url}&view=logs&{param}={rid}")),
+            })
+            .collect())
+    }
+
+    /// Directivas de la rama: protegida si alguna directiva activa y
+    /// obligatoria se le aplica (la rama exige PRs); la de validación de
+    /// emails da el patrón de emails.
+    fn branch_rules(&self, repo: &RepoRef, branch: &str) -> Result<BranchRules> {
+        let refname = format!("refs/heads/{branch}");
+        let repo_id = self
+            .http
+            .get(&Self::repo_path(repo, "").trim_end_matches('/'), &[API])?
+            .string("/id");
+        let policies = self.http.get_all(
+            &format!(
+                "{}/_apis/git/policy/configurations",
+                encode_segment(Self::project(repo))
+            ),
+            &[API, ("repositoryId", &repo_id), ("refName", &refname)],
+            Paging::Value,
+        )?;
+        let mut rules = BranchRules::default();
+        for policy in policies {
+            if !policy.bool_at("/isEnabled")
+                || policy.bool_at("/isDeleted")
+                || !policy_applies(&policy, &refname)
+            {
+                continue;
+            }
+            let kind = policy.str_at("/type/id").unwrap_or_default();
+            if kind == EMAIL_POLICY {
+                let patterns: Vec<String> = match policy.pointer("/settings/authorEmailPatterns") {
+                    Some(Value::Array(list)) => list
+                        .iter()
+                        .filter_map(|p| p.as_str().map(str::to_owned))
+                        .collect(),
+                    // A veces llega como texto separado por `;`.
+                    Some(Value::String(text)) => text.split(';').map(str::to_owned).collect(),
+                    _ => Vec::new(),
+                };
+                rules.email_pattern = wildcard_rule(&patterns);
+            } else if policy.bool_at("/isBlocking") && !PUSH_POLICIES.contains(&kind) {
+                rules.protected = true;
+            }
+        }
+        Ok(rules)
     }
 }

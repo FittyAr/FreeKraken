@@ -91,6 +91,20 @@ pub fn apply_suggestion(content: &str, suggestion: &Suggestion) -> Option<String
     Some(out)
 }
 
+/// `content` con varias sugerencias del mismo archivo aplicadas a la vez.
+/// Los rangos son los de la versión que se revisó: se aplican de abajo
+/// arriba para que no se muevan. `None` si dos se pisan o alguna no cabe.
+pub fn apply_suggestions(content: &str, suggestions: &[&Suggestion]) -> Option<String> {
+    let mut ordered: Vec<&Suggestion> = suggestions.to_vec();
+    ordered.sort_by_key(|s| std::cmp::Reverse((s.start, s.end)));
+    if ordered.windows(2).any(|pair| pair[1].end >= pair[0].start) {
+        return None;
+    }
+    ordered
+        .into_iter()
+        .try_fold(content.to_owned(), |text, s| apply_suggestion(&text, s))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
@@ -149,5 +163,33 @@ mod tests {
         assert_eq!(apply_suggestion("a\nb", &s(2, 2, "z")).unwrap(), "a\nz");
         assert_eq!(apply_suggestion(file, &s(4, 9, "x")), None);
         assert_eq!(apply_suggestion(file, &s(0, 1, "x")), None);
+    }
+
+    #[test]
+    fn several_suggestions_apply_from_the_bottom_up() {
+        let s = |start, end, text: &str| Suggestion {
+            path: String::new(),
+            start,
+            end,
+            replacement: text.into(),
+            author: String::new(),
+        };
+        let file = "a\nb\nc\nd\ne\n";
+        let (first, last) = (s(1, 1, "A\nA2"), s(4, 5, "DE"));
+        assert_eq!(
+            apply_suggestions(file, &[&first, &last]).unwrap(),
+            "A\nA2\nb\nc\nDE\n"
+        );
+        // El orden en que llegan no importa.
+        assert_eq!(
+            apply_suggestions(file, &[&last, &first]),
+            apply_suggestions(file, &[&first, &last])
+        );
+        // Dos que tocan la misma línea no se pueden juntar.
+        assert_eq!(
+            apply_suggestions(file, &[&s(2, 3, "x"), &s(3, 3, "y")]),
+            None
+        );
+        assert_eq!(apply_suggestions(file, &[&s(9, 9, "x")]), None);
     }
 }

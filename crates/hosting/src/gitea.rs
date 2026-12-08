@@ -13,11 +13,30 @@ use crate::{
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
 use crate::{AccountItems, Comment, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
-use crate::{BranchRules, HostError, ReviewComment, timestamp};
+use crate::{BranchRules, CheckStep, HostError, ReviewComment, timestamp};
 
 pub(crate) struct Gitea {
     http: Http,
     host: String,
+}
+
+/// Ejecución (y job, si lo trae) de Gitea Actions en la dirección de un
+/// estado: `…/actions/runs/12/jobs/0` → `12/0`.
+fn action_id(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("/actions/runs/")?;
+    let mut parts = rest.split('/');
+    let run = parts
+        .next()
+        .filter(|r| r.bytes().all(|b| b.is_ascii_digit()))?;
+    if run.is_empty() {
+        return None;
+    }
+    match (parts.next(), parts.next()) {
+        (Some("jobs"), Some(job)) if job.bytes().all(|b| b.is_ascii_digit()) && !job.is_empty() => {
+            Some(format!("{run}/{job}"))
+        }
+        _ => Some(run.to_owned()),
+    }
 }
 
 fn state_param(state: ListState) -> &'static str {
@@ -150,7 +169,8 @@ impl Host for Gitea {
                                 _ => CheckStatus::Neutral,
                             },
                             url: s.opt_string("/target_url"),
-                            id: None,
+                            // Los de Gitea Actions llevan su ejecución.
+                            id: s.str_at("/target_url").and_then(action_id),
                         })
                         .collect()
                 }),
@@ -224,6 +244,64 @@ impl Host for Gitea {
             }));
         }
         Ok(out)
+    }
+
+    /// Pasos de un job de Gitea Actions. La web numera las ejecuciones por
+    /// repo y la API por id: se busca la ejecución por su número entre las
+    /// recientes. Sin API de Actions (servidores viejos, Forgejo sin ella),
+    /// `Unsupported`.
+    fn check_steps(&self, repo: &RepoRef, check: &CheckRun) -> Result<Vec<CheckStep>> {
+        let id = check.id.as_deref().ok_or(HostError::Unsupported)?;
+        let (number, job) = match id.split_once('/') {
+            Some((run, job)) => (run, job.parse::<usize>().ok()),
+            None => (id, None),
+        };
+        let unsupported = |err: HostError| match err {
+            HostError::NotFound => HostError::Unsupported,
+            err => err,
+        };
+        let runs = self
+            .http
+            .get(&Self::repo_path(repo, "actions/runs"), &[("limit", "50")])
+            .map_err(unsupported)?;
+        let run_id = runs
+            .list("/workflow_runs")
+            .iter()
+            .find(|r| r.u64_at("/run_number").map(|n| n.to_string()).as_deref() == Some(number))
+            .and_then(|r| r.u64_at("/id"))
+            .map_or_else(|| number.to_owned(), |id| id.to_string());
+        let jobs = self
+            .http
+            .get(
+                &Self::repo_path(repo, &format!("actions/runs/{run_id}/jobs")),
+                &[],
+            )
+            .map_err(unsupported)?;
+        let jobs = jobs.list("/jobs");
+        let step_of = |v: &Value, url: Option<String>| CheckStep {
+            name: v.string("/name"),
+            status: crate::github::run_status(v),
+            url,
+        };
+        // El job de la dirección (o el único): sus pasos; si no, los jobs.
+        let chosen = match (job, jobs.as_slice()) {
+            (Some(ix), list) => list.get(ix).copied(),
+            (None, [only]) => Some(*only),
+            _ => None,
+        };
+        Ok(match chosen {
+            Some(job) => {
+                let url = job.opt_string("/html_url").or_else(|| check.url.clone());
+                job.list("/steps")
+                    .into_iter()
+                    .map(|step| step_of(step, url.clone()))
+                    .collect()
+            }
+            None => jobs
+                .into_iter()
+                .map(|j| step_of(j, j.opt_string("/html_url")))
+                .collect(),
+        })
     }
 
     fn branch_rules(&self, repo: &RepoRef, branch: &str) -> Result<BranchRules> {

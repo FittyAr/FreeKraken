@@ -533,6 +533,249 @@ fn bitbucket_full_flow() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "rutas simuladas y llamadas esperadas"
+)]
+fn bitbucket_server_full_flow() {
+    let s = MockServer::start();
+    let base = "/rest/api/1.0/projects/PROY/repos/app";
+    let repo_json = r#"{"slug":"app","project":{"key":"PROY"},"public":false,
+        "links":{"clone":[{"name":"http","href":"https://git.dc.test/scm/proy/app.git"},
+        {"name":"ssh","href":"ssh://git@git.dc.test:7999/proy/app.git"}],
+        "self":[{"href":"https://git.dc.test/projects/PROY/repos/app/browse"}]}}"#;
+    let pull = format!(
+        r#"{{"id":7,"version":3,"title":"Tema","description":"Cuerpo","state":"OPEN",
+        "author":{{"user":{{"name":"ana","displayName":"Ana"}}}},
+        "fromRef":{{"id":"refs/heads/tema","displayId":"tema","latestCommit":"abc",
+            "repository":{repo_json}}},
+        "toRef":{{"id":"refs/heads/main","displayId":"main","repository":{repo_json}}},
+        "reviewers":[{{"user":{{"name":"luis"}},"status":"NEEDS_WORK"}},
+            {{"user":{{"name":"eva"}},"status":"APPROVED"}}],
+        "participants":[],"updatedDate":1767225600000,
+        "links":{{"self":[{{"href":"https://git.dc.test/projects/PROY/repos/app/pull-requests/7"}}]}}}}"#
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pull-requests"),
+        200,
+        &format!(r#"{{"values":[{pull}],"isLastPage":true}}"#),
+    );
+    s.route("GET", &format!("{base}/pull-requests/7"), 200, &pull);
+    s.route(
+        "GET",
+        &format!("{base}/pull-requests/7/activities"),
+        200,
+        r#"{"values":[
+            {"action":"COMMENTED","comment":{"text":"Mejor así:\n```suggestion\nlet x = 2;\n```",
+                "author":{"name":"luis"},"createdDate":1767225700000},
+             "commentAnchor":{"path":"src/a.rs","line":4,"lineType":"ADDED","fileType":"TO"}},
+            {"action":"COMMENTED","comment":{"text":"ok","author":{"name":"bruno"},
+                "createdDate":1767225600000}},
+            {"action":"APPROVED","user":{"name":"eva"}}],"isLastPage":true}"#,
+    );
+    s.route(
+        "GET",
+        "/rest/build-status/1.0/commits/abc",
+        200,
+        r#"{"values":[{"key":"ci","name":"CI","state":"FAILED","url":"https://ci/1"}],
+            "isLastPage":true}"#,
+    );
+    s.route(
+        "POST",
+        &format!("{base}/pull-requests/7/comments"),
+        201,
+        "{}",
+    );
+    s.route(
+        "PUT",
+        &format!("{base}/pull-requests/7/participants/yo"),
+        200,
+        "{}",
+    );
+    s.route("POST", &format!("{base}/pull-requests/7/merge"), 200, &pull);
+    s.route(
+        "GET",
+        "/rest/api/1.0/users",
+        200,
+        r#"{"values":[{"name":"ana","displayName":"Ana"},{"name":"luis"}],"isLastPage":true}"#,
+    );
+    s.route(
+        "GET",
+        "/rest/api/1.0/dashboard/pull-requests",
+        200,
+        &format!(r#"{{"values":[{pull}],"isLastPage":true}}"#),
+    );
+
+    let kind = ProviderKind::BitbucketServer;
+    let host = connect(&account(kind, &s), "token-http");
+    let target = repo(kind, "PROY", "app");
+    let flow = run(host.as_ref(), &target, 7, 5);
+    assert_eq!(flow.pulls, 1);
+    let pr = &flow.detail.pr;
+    assert_eq!(
+        (pr.author.as_str(), pr.source_branch.as_str()),
+        ("ana", "tema")
+    );
+    assert_eq!(pr.reviewers, ["luis", "eva"]);
+    assert!(!pr.from_fork);
+    assert_eq!(pr.updated, 1_767_225_600);
+    // Solo el comentario general; el de la línea es de revisión.
+    assert_eq!(flow.detail.comments.len(), 1);
+    assert_eq!(flow.detail.comments[0].author, "bruno");
+    assert_eq!(flow.detail.head_sha.as_deref(), Some("abc"));
+    assert_eq!(
+        CheckStatus::combine(&flow.detail.checks),
+        Some(CheckStatus::Failure)
+    );
+    assert_eq!(
+        flow.verdicts,
+        [
+            ("luis".into(), ReviewVerdict::RequestChanges),
+            ("eva".into(), ReviewVerdict::Approve)
+        ]
+    );
+    // Sin issues propias (se enlaza con Jira) ni relanzar checks.
+    assert_eq!(flow.issues, Err(HostError::Unsupported));
+    assert_eq!(flow.issue_edits, Err(HostError::Unsupported));
+    assert_eq!(flow.rerun, Err(HostError::Unsupported));
+    assert_eq!(flow.people.unwrap(), ["ana", "luis"]);
+    let mine = flow.mine.unwrap();
+    // Propio y con revisión pedida: el mismo PR, una vez.
+    assert_eq!(mine.pulls.len(), 1);
+    assert_eq!(mine.pulls[0].0, target);
+    // Las sugerencias salen de los comentarios anclados.
+    let review = host.review_comments(&target, 7).unwrap();
+    assert_eq!(review.len(), 1);
+    assert_eq!(
+        (review[0].path.as_str(), review[0].line),
+        ("src/a.rs", Some(4))
+    );
+    assert_eq!(crate::suggestions(&review[0]).len(), 1);
+
+    let sent = s.requests();
+    assert!(
+        sent.iter()
+            .all(|r| r.header("authorization") == Some("Bearer token-http"))
+    );
+    // El merge lleva la versión del PR y la estrategia.
+    let merge = sent
+        .iter()
+        .find(|r| r.method == "POST" && r.target.contains("/merge"))
+        .unwrap();
+    assert!(merge.target.ends_with("?version=3"), "{}", merge.target);
+    assert!(merge.body.contains(r#""strategyId":"squash""#));
+    let approve = sent.iter().find(|r| r.method == "PUT").unwrap();
+    assert!(approve.body.contains(r#""status":"APPROVED""#));
+    let people = sent
+        .iter()
+        .find(|r| r.target.starts_with("/rest/api/1.0/users?"))
+        .unwrap();
+    assert!(people.target.contains("permission.1.projectKey=PROY"));
+    assert_called(
+        &s,
+        &[
+            ("GET", "/rest/api/1.0/dashboard/pull-requests"),
+            (
+                "POST",
+                "/rest/api/1.0/projects/PROY/repos/app/pull-requests/7/comments",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn bitbucket_server_accounts_pages_and_rules() {
+    let s = MockServer::start();
+    // La cuenta sin usuario lo toma de la cabecera `X-AUSERNAME`.
+    s.route_with(
+        "GET",
+        "/rest/api/1.0/application-properties",
+        200,
+        r#"{"version":"9.4.1"}"#,
+        &[("X-AUSERNAME", "yo")],
+    );
+    s.route(
+        "GET",
+        "/rest/api/1.0/users/yo",
+        200,
+        r#"{"name":"yo","displayName":"Yo Mismo","emailAddress":"yo@empresa.test"}"#,
+    );
+    s.route(
+        "GET",
+        "/rest/api/1.0/repos",
+        200,
+        r#"{"values":[{"slug":"app","project":{"key":"PROY"},"public":true,
+            "origin":{"slug":"app","project":{"key":"BASE"},
+                "links":{"clone":[{"name":"http","href":"https://git.dc.test/scm/base/app.git"}]}},
+            "links":{"clone":[{"name":"http","href":"https://git.dc.test/scm/proy/app.git"}],
+                "self":[{"href":"https://git.dc.test/projects/PROY/repos/app/browse"}]}}],
+            "isLastPage":false,"nextPageStart":1}"#,
+    );
+    s.route(
+        "GET",
+        "/rest/branch-permissions/2.0/projects/PROY/repos/app/restrictions",
+        200,
+        r#"{"values":[
+            {"type":"no-deletes","matcher":{"id":"refs/heads/tema","displayId":"tema","type":{"id":"BRANCH"}}},
+            {"type":"pull-request-only","matcher":{"id":"release/*","type":{"id":"PATTERN"}}},
+            {"type":"read-only","matcher":{"id":"refs/heads/main","displayId":"main","type":{"id":"BRANCH"}}}],
+            "isLastPage":true}"#,
+    );
+    s.route(
+        "POST",
+        "/rest/api/1.0/projects/~yo/repos",
+        201,
+        r#"{"slug":"nuevo","project":{"key":"~yo"},"links":{"clone":[],"self":[]}}"#,
+    );
+    let mut acc = account(ProviderKind::BitbucketServer, &s);
+    acc.username.clear();
+    // También vale la URL de la API.
+    acc.api_base = Some(format!("{}/rest/api/1.0/", s.base));
+    let host = connect(&acc, "usuario:clave");
+    let user = host.current_user().unwrap();
+    assert_eq!(
+        (user.login.as_str(), user.name.as_deref()),
+        ("yo", Some("Yo Mismo"))
+    );
+    assert_eq!(host.emails().unwrap(), ["yo@empresa.test"]);
+    assert_eq!(
+        host.server_info().unwrap().version.as_deref(),
+        Some("9.4.1")
+    );
+    let repos = host.repos().unwrap();
+    // Dos páginas de la misma respuesta simulada (hasta el tope de
+    // páginas, porque nunca llega la última).
+    assert!(repos.len() >= 2);
+    assert_eq!(repos[0].full_name, "PROY/app");
+    assert!(repos[0].fork && !repos[0].private);
+    assert_eq!(
+        repos[0].parent_clone_url.as_deref(),
+        Some("https://git.dc.test/scm/base/app.git")
+    );
+    let pages: Vec<String> = s
+        .requests()
+        .into_iter()
+        .filter(|r| r.target.starts_with("/rest/api/1.0/repos"))
+        .map(|r| r.target)
+        .collect();
+    assert!(!pages[0].contains("start="));
+    assert!(pages[1].contains("start=1") && pages[1].contains("permission=REPO_READ"));
+    let target = repo(ProviderKind::BitbucketServer, "PROY", "app");
+    assert!(host.branch_rules(&target, "main").unwrap().protected);
+    assert!(host.branch_rules(&target, "release/2.0").unwrap().protected);
+    // `no-deletes` no impide el push.
+    assert!(!host.branch_rules(&target, "tema").unwrap().protected);
+    let created = host
+        .create_repo(&crate::NewRepo {
+            name: "nuevo".into(),
+            ..crate::NewRepo::default()
+        })
+        .unwrap();
+    assert_eq!(created.full_name, "~yo/nuevo");
+}
+
+#[test]
 fn azure_full_flow() {
     let s = MockServer::start();
     let base = "/Proyecto/_apis/git/repositories/app";

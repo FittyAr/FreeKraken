@@ -39,6 +39,9 @@ pub(crate) enum Paging {
     BodyNext,
     /// Elementos en `value`, sin más páginas (Azure DevOps).
     Value,
+    /// Elementos en `values`, con `isLastPage` y `nextPageStart` para pedir
+    /// la siguiente con `start` (Bitbucket Data Center).
+    Start,
 }
 
 pub(crate) struct Http {
@@ -155,6 +158,15 @@ impl Http {
     fn finish(
         result: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<(Value, Option<String>)> {
+        Self::finish_with(result, "link")
+    }
+
+    /// Como [`Http::finish`], devolviendo la cabecera `extra` en vez de
+    /// `Link`.
+    fn finish_with(
+        result: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        extra: &str,
+    ) -> Result<(Value, Option<String>)> {
         let mut response = result.map_err(|err| HostError::Network(err.to_string()))?;
         let status = response.status().as_u16();
         let header = |name: &str| {
@@ -164,7 +176,7 @@ impl Http {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         };
-        let link = header("link");
+        let link = header(extra);
         let sso = header("x-github-sso");
         let scopes = (header("x-accepted-oauth-scopes"), header("x-oauth-scopes"));
         let body = response
@@ -213,6 +225,20 @@ impl Http {
         Self::finish(req.call()).map(|(value, _)| value)
     }
 
+    /// GET que devuelve también la cabecera `name` de la respuesta.
+    pub(crate) fn get_with_header(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        name: &str,
+    ) -> Result<(Value, Option<String>)> {
+        let mut req = self.authorize(self.agent.get(self.url(path)));
+        for (key, value) in query {
+            req = req.query(*key, *value);
+        }
+        Self::finish_with(req.call(), name)
+    }
+
     /// GET de todas las páginas de un listado.
     pub(crate) fn get_all(
         &self,
@@ -223,14 +249,19 @@ impl Http {
         let mut items = Vec::new();
         let mut next = Some(self.url(path));
         let mut first = true;
+        // Siguiente `start` en la paginación de Bitbucket Data Center.
+        let mut start: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let Some(url) = next.take() else { break };
             let mut req = self.authorize(self.agent.get(url));
-            if first {
+            if first || matches!(paging, Paging::Start) {
                 for (key, value) in query {
                     req = req.query(*key, *value);
                 }
                 first = false;
+            }
+            if let Some(start) = start.take() {
+                req = req.query("start", start);
             }
             let (value, link) = Self::finish(req.call())?;
             match paging {
@@ -255,6 +286,23 @@ impl Http {
                 Paging::Value => {
                     if let Some(Value::Array(page)) = value.get("value") {
                         items.extend(page.iter().cloned());
+                    }
+                }
+                Paging::Start => {
+                    if let Some(Value::Array(page)) = value.get("values") {
+                        items.extend(page.iter().cloned());
+                    }
+                    let last = value
+                        .get("isLastPage")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    start = value
+                        .get("nextPageStart")
+                        .and_then(Value::as_u64)
+                        .filter(|_| !last)
+                        .map(|n| n.to_string());
+                    if start.is_some() {
+                        next = Some(self.url(path));
                     }
                 }
             }

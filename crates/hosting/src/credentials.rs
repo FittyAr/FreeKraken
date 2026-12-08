@@ -52,7 +52,10 @@ impl Account {
             ProviderKind::GitLab => "oauth2",
             // Azure DevOps acepta cualquier usuario no vacío con un PAT.
             ProviderKind::AzureDevOps => "pat",
-            ProviderKind::GitHub | ProviderKind::Bitbucket | ProviderKind::Gitea => &self.username,
+            ProviderKind::GitHub
+            | ProviderKind::Bitbucket
+            | ProviderKind::BitbucketServer
+            | ProviderKind::Gitea => &self.username,
         }
     }
 

@@ -1,12 +1,12 @@
 //! Gestores de issues fuera del proveedor del repo (ISS-01): Jira (Cloud y
-//! Data Center, con JQL) y Trello (las tarjetas de un tablero). Solo se
-//! leen: crear, editar y comentar se hace en su web.
+//! Data Center, con JQL) y Trello (las tarjetas de un tablero). Se leen y
+//! se crean issues o tarjetas; editar y comentar se hace en su web.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::http::{Auth, Http, Json as _, Paging};
-use crate::{HostError, Issue, IssueState, Result, timestamp};
+use crate::{HostError, Issue, IssueState, NewIssue, Result, timestamp};
 
 /// Gestor externo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,17 +77,161 @@ pub fn tracker_issues(config: &TrackerConfig, token: &str) -> Result<Vec<Issue>>
     }
 }
 
+/// Crea una issue en Jira (en `project`, la clave del proyecto) o una
+/// tarjeta en la primera lista abierta del tablero de Trello. Bloquea.
+pub fn create_tracker_issue(
+    config: &TrackerConfig,
+    token: &str,
+    project: &str,
+    new: &NewIssue,
+) -> Result<Issue> {
+    match config.kind {
+        TrackerKind::Jira => create_jira_issue(config, token, project, new),
+        TrackerKind::Trello => create_trello_card(config, token, new),
+    }
+}
+
+/// Proyecto de Jira donde crear issues: el de la consulta JQL
+/// (`project = APP`, `project in (APP)`) o el de la clave de alguna issue
+/// ya cargada (`APP-7`).
+pub fn jira_project_hint(query: &str, issues: &[Issue]) -> Option<String> {
+    let lower = query.to_ascii_lowercase();
+    let from_query = lower.find("project").and_then(|at| {
+        let rest = query[at + "project".len()..].trim_start();
+        let rest = rest
+            .strip_prefix('=')
+            .or_else(|| {
+                rest.get(..2)
+                    .filter(|p| p.eq_ignore_ascii_case("in"))
+                    .map(|_| &rest[2..])
+            })?
+            .trim_start()
+            .trim_start_matches('(')
+            .trim_start_matches(['"', '\'']);
+        let key: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        (!key.is_empty()).then(|| key.to_ascii_uppercase())
+    });
+    from_query.or_else(|| {
+        issues.iter().find_map(|i| {
+            i.key
+                .as_deref()?
+                .rsplit_once('-')
+                .map(|(p, _)| p.to_owned())
+        })
+    })
+}
+
 /// Campos de una issue de Jira que se piden.
 const JIRA_FIELDS: &str = "summary,description,status,reporter,labels,updated,assignee";
 
-fn jira_issues(config: &TrackerConfig, token: &str) -> Result<Vec<Issue>> {
-    let base = config.base_url();
+/// Cliente de la API 2 de Jira (Cloud con email y token; Data Center con
+/// token personal).
+fn jira_http(config: &TrackerConfig, token: &str) -> Http {
     let auth = if config.user.trim().is_empty() {
         Auth::Bearer(token.to_owned())
     } else {
         Auth::Basic(config.user.trim().to_owned(), token.to_owned())
     };
-    let http = Http::new(format!("{base}/rest/api/2"), auth);
+    Http::new(format!("{}/rest/api/2", config.base_url()), auth)
+}
+
+/// Crea la issue con el tipo «Tarea» del proyecto (o el primero que no sea
+/// subtarea) y la devuelve como la da Jira.
+fn create_jira_issue(
+    config: &TrackerConfig,
+    token: &str,
+    project: &str,
+    new: &NewIssue,
+) -> Result<Issue> {
+    let project = project.trim();
+    if project.is_empty() {
+        return Err(HostError::NotFound);
+    }
+    let http = jira_http(config, token);
+    let meta = http.get(
+        &format!("project/{}", crate::http::encode_segment(project)),
+        &[],
+    )?;
+    let types: Vec<&Value> = meta
+        .list("/issueTypes")
+        .into_iter()
+        .filter(|t| !t.bool_at("/subtask"))
+        .collect();
+    let task = types
+        .iter()
+        .find(|t| {
+            t.str_at("/name")
+                .is_some_and(|n| ["task", "tarea"].contains(&n.to_lowercase().as_str()))
+        })
+        .or_else(|| types.first())
+        .ok_or(HostError::Unsupported)?;
+    let mut fields = serde_json::json!({
+        "project": { "key": project },
+        "summary": new.title,
+        "description": new.body,
+        "issuetype": { "id": task.string("/id") },
+    });
+    if !new.labels.is_empty() {
+        // Jira no admite espacios en las etiquetas.
+        fields["labels"] = new
+            .labels
+            .iter()
+            .map(|l| l.replace(' ', "_"))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    let created = http.send("POST", "issue", &serde_json::json!({ "fields": fields }))?;
+    let key = created.string("/key");
+    let issue = http.get(
+        &format!("issue/{}", crate::http::encode_segment(&key)),
+        &[("fields", JIRA_FIELDS)],
+    )?;
+    Ok(jira_issue(&config.base_url(), &issue))
+}
+
+/// Crea la tarjeta en la primera lista abierta del tablero.
+fn create_trello_card(config: &TrackerConfig, token: &str, new: &NewIssue) -> Result<Issue> {
+    let board = config.query.trim();
+    if board.is_empty() {
+        return Err(HostError::NotFound);
+    }
+    let http = Http::new(config.base_url(), Auth::None);
+    let key = config.user.trim();
+    let auth = [("key", key), ("token", token)];
+    let lists = http.get(
+        &format!("1/boards/{}/lists", crate::http::encode_segment(board)),
+        &[auth[0], auth[1], ("filter", "open")],
+    )?;
+    let list = lists
+        .list("")
+        .first()
+        .and_then(|l| l.opt_string("/id"))
+        .ok_or(HostError::NotFound)?;
+    // La autenticación de Trello va en la consulta también al crear.
+    let query: String = [
+        ("key", key),
+        ("token", token),
+        ("idList", list.as_str()),
+        ("pos", "top"),
+    ]
+    .iter()
+    .map(|(k, v)| format!("{k}={}", crate::http::encode_segment(v)))
+    .collect::<Vec<_>>()
+    .join("&");
+    let card = http.send(
+        "POST",
+        &format!("1/cards?{query}"),
+        &serde_json::json!({ "name": new.title, "desc": new.body }),
+    )?;
+    Ok(trello_card(&card))
+}
+
+fn jira_issues(config: &TrackerConfig, token: &str) -> Result<Vec<Issue>> {
+    let base = config.base_url();
+    let http = jira_http(config, token);
     let jql = if config.query.trim().is_empty() {
         "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
     } else {
@@ -176,32 +320,33 @@ fn trello_cards(config: &TrackerConfig, token: &str) -> Result<Vec<Issue>> {
         ],
         Paging::Link,
     )?;
-    let mut issues: Vec<Issue> = cards
-        .iter()
-        .map(|v| Issue {
-            number: v.u64_at("/idShort").unwrap_or_default(),
-            title: v.string("/name"),
-            body: v.string("/desc"),
-            state: if v.bool_at("/closed") {
-                IssueState::Closed
-            } else {
-                IssueState::Open
-            },
-            author: String::new(),
-            labels: v
-                .list("/labels")
-                .iter()
-                .filter_map(|l| l.opt_string("/name"))
-                .collect(),
-            web_url: v.string("/url"),
-            updated: timestamp(v.str_at("/dateLastActivity")),
-            author_avatar: None,
-            assignees: Vec::new(),
-            key: None,
-        })
-        .collect();
+    let mut issues: Vec<Issue> = cards.iter().map(trello_card).collect();
     issues.sort_by_key(|i| std::cmp::Reverse(i.updated));
     Ok(issues)
+}
+
+fn trello_card(v: &Value) -> Issue {
+    Issue {
+        number: v.u64_at("/idShort").unwrap_or_default(),
+        title: v.string("/name"),
+        body: v.string("/desc"),
+        state: if v.bool_at("/closed") {
+            IssueState::Closed
+        } else {
+            IssueState::Open
+        },
+        author: String::new(),
+        labels: v
+            .list("/labels")
+            .iter()
+            .filter_map(|l| l.opt_string("/name"))
+            .collect(),
+        web_url: v.string("/url"),
+        updated: timestamp(v.str_at("/dateLastActivity")),
+        author_avatar: None,
+        assignees: Vec::new(),
+        key: None,
+    }
 }
 
 #[cfg(test)]
@@ -243,6 +388,124 @@ mod tests {
         );
         assert_eq!(sent[1].header("authorization"), Some("Bearer pat"));
         assert!(config.secret_key().starts_with("tracker:jira:http://"));
+    }
+
+    #[test]
+    fn jira_creates_issues_with_the_task_type() {
+        let server = MockServer::start();
+        server.route(
+            "GET",
+            "/rest/api/2/project/APP",
+            200,
+            r#"{"key":"APP","issueTypes":[{"id":"5","name":"Sub-task","subtask":true},
+                {"id":"1","name":"Error","subtask":false},{"id":"3","name":"Tarea","subtask":false}]}"#,
+        );
+        server.route(
+            "POST",
+            "/rest/api/2/issue",
+            201,
+            r#"{"id":"10002","key":"APP-8"}"#,
+        );
+        server.route(
+            "GET",
+            "/rest/api/2/issue/APP-8",
+            200,
+            r#"{"id":"10002","key":"APP-8","fields":{"summary":"Nueva","status":{"name":"Por hacer","statusCategory":{"key":"new"}}}}"#,
+        );
+        let config = TrackerConfig {
+            kind: TrackerKind::Jira,
+            url: server.base.clone(),
+            user: "ana@empresa.test".into(),
+            query: String::new(),
+        };
+        let new = NewIssue {
+            title: "Nueva".into(),
+            body: "Pasos".into(),
+            labels: vec!["mi etiqueta".into()],
+            assignees: Vec::new(),
+        };
+        let issue = create_tracker_issue(&config, "tok", "APP", &new).unwrap();
+        assert_eq!(issue.reference(), "APP-8");
+        let sent = server.requests();
+        let post = sent.iter().find(|r| r.method == "POST").unwrap();
+        let body: Value = serde_json::from_str(&post.body).unwrap();
+        assert_eq!(body.string("/fields/issuetype/id"), "3");
+        assert_eq!(body.string("/fields/project/key"), "APP");
+        assert_eq!(body.string("/fields/labels/0"), "mi_etiqueta");
+        assert!(post.header("authorization").unwrap().starts_with("Basic "));
+        assert_eq!(
+            create_tracker_issue(&config, "tok", " ", &new),
+            Err(HostError::NotFound)
+        );
+    }
+
+    #[test]
+    fn jira_projects_come_from_the_query_or_the_keys() {
+        assert_eq!(
+            jira_project_hint("project = app AND status = Open", &[]).as_deref(),
+            Some("APP")
+        );
+        assert_eq!(
+            jira_project_hint("Project IN (\"WEB\", APP)", &[]).as_deref(),
+            Some("WEB")
+        );
+        let mut issue = Issue {
+            number: 1,
+            title: String::new(),
+            body: String::new(),
+            state: IssueState::Open,
+            author: String::new(),
+            labels: Vec::new(),
+            web_url: String::new(),
+            updated: 0,
+            author_avatar: None,
+            assignees: Vec::new(),
+            key: Some("OPS-12".into()),
+        };
+        assert_eq!(
+            jira_project_hint("assignee = currentUser()", std::slice::from_ref(&issue)).as_deref(),
+            Some("OPS")
+        );
+        issue.key = None;
+        assert_eq!(jira_project_hint("", &[issue]), None);
+    }
+
+    #[test]
+    fn trello_creates_cards_in_the_first_list() {
+        let server = MockServer::start();
+        server.route(
+            "GET",
+            "/1/boards/abc123/lists",
+            200,
+            r#"[{"id":"l1","name":"Por hacer"},{"id":"l2","name":"Hecho"}]"#,
+        );
+        server.route(
+            "POST",
+            "/1/cards",
+            200,
+            r#"{"idShort":9,"name":"Nueva","desc":"Hacer","url":"https://trello.com/c/z"}"#,
+        );
+        let config = TrackerConfig {
+            kind: TrackerKind::Trello,
+            url: server.base.clone(),
+            user: "clave".into(),
+            query: "abc123".into(),
+        };
+        let new = NewIssue {
+            title: "Nueva".into(),
+            body: "Hacer".into(),
+            ..NewIssue::default()
+        };
+        let card = create_tracker_issue(&config, "tok", "", &new).unwrap();
+        assert_eq!((card.number, card.title.as_str()), (9, "Nueva"));
+        let post = server
+            .requests()
+            .into_iter()
+            .find(|r| r.method == "POST")
+            .unwrap();
+        assert!(post.target.contains("idList=l1"));
+        assert!(post.target.contains("key=clave") && post.target.contains("token=tok"));
+        assert!(post.body.contains(r#""name":"Nueva""#));
     }
 
     #[test]
