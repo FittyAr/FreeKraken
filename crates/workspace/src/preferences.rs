@@ -750,6 +750,10 @@ impl Workspace {
                         ),
                     ))
                     .item(described(
+                        "prefs.git.dictionaries",
+                        crate::dictionaries::dictionaries_field(&f.0),
+                    ))
+                    .item(described(
                         "prefs.git.login_shell_env",
                         f.switch(|s| s.git.login_shell_env, |s, v| s.git.login_shell_env = v),
                     )),

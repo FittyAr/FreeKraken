@@ -23,6 +23,7 @@ mod connection;
 mod daily;
 mod daily_menu;
 mod detail;
+mod dictionaries;
 mod drafts;
 mod drop;
 mod error_dialogs;

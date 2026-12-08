@@ -436,6 +436,10 @@ impl Workspace {
         } else if git_changed {
             self.apply_git_env(cx);
         }
+        if git_changed {
+            // Idiomas del corrector o el propio corrector: se recarga ya.
+            self.ensure_speller(cx);
+        }
         cx.notify();
     }
 
@@ -1598,6 +1602,7 @@ impl Render for Workspace {
             cx,
         );
         window.set_rem_size(px(BASE_REM * self.settings.appearance.clamped_zoom()));
+        self.warn_pac_engine_missing(window, cx);
 
         // Los tres paneles están siempre; ocultar uno conserva su sitio y su
         // ancho, así vuelve igual que estaba.

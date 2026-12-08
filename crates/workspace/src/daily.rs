@@ -832,9 +832,11 @@ impl Workspace {
         .detach();
     }
 
-    /// Lee en segundo plano los tags del remoto por defecto (`origin` o el
-    /// primero) con `git ls-remote`, sin preguntar credenciales (TAG-02).
-    /// Sin `force`, solo la primera vez para cada repo.
+    /// Lee en segundo plano los tags de todos los remotos con `git
+    /// ls-remote`, sin preguntar credenciales (TAG-02). Un tag está
+    /// publicado si lo tiene alguno de los remotos que respondieron; si no
+    /// respondió ninguno, no se marca nada. Sin `force`, solo la primera
+    /// vez para cada repo.
     pub(crate) fn refresh_remote_tags(
         &mut self,
         repo: &Entity<Repository>,
@@ -855,32 +857,28 @@ impl Workspace {
         if snapshot.refs.tags.is_empty() {
             return;
         }
-        let Some(remote) = snapshot
+        let remotes: Vec<String> = snapshot
             .refs
             .remotes
             .iter()
-            .find(|r| r.name == "origin")
-            .or_else(|| snapshot.refs.remotes.first())
             .map(|r| r.name.clone())
-        else {
+            .collect();
+        if remotes.is_empty() {
             return;
-        };
+        }
         self.daily.remote_tags.entry(id).or_insert(None);
         let git = repo.read(cx).git().clone();
         let task = cx.background_spawn(async move {
-            git.remote_tags(&remote, std::time::Duration::from_secs(20))
+            let results: Vec<_> = remotes
+                .iter()
+                .map(|remote| git.remote_tags(remote, std::time::Duration::from_secs(20)))
+                .collect();
+            union_of_remote_tags(results)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let tags = task.await;
             let _ = this.update(cx, |this, cx| {
-                let tags = match result {
-                    Ok(tags) => Some(Arc::new(tags)),
-                    Err(err) => {
-                        tracing::debug!(%err, "no se pudieron leer los tags del remoto");
-                        None
-                    }
-                };
-                this.daily.remote_tags.insert(id, tags);
+                this.daily.remote_tags.insert(id, tags.map(Arc::new));
                 cx.notify();
             });
         })
@@ -958,10 +956,46 @@ impl Workspace {
     }
 }
 
+/// Tags que tiene alguno de los remotos que respondieron; `None` si no
+/// respondió ninguno (sin datos no se marca nada).
+fn union_of_remote_tags<E: std::fmt::Display>(
+    results: Vec<Result<BTreeSet<String>, E>>,
+) -> Option<BTreeSet<String>> {
+    let mut union: Option<BTreeSet<String>> = None;
+    for result in results {
+        match result {
+            Ok(tags) => union.get_or_insert_with(BTreeSet::new).extend(tags),
+            Err(err) => tracing::debug!(%err, "no se pudieron leer los tags de un remoto"),
+        }
+    }
+    union
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn remote_tags_merge_every_remote_that_answers() {
+        let set = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        let union = union_of_remote_tags(vec![
+            Ok(set(&["v1", "v2"])),
+            Err("sin acceso"),
+            Ok(set(&["v3"])),
+        ]);
+        assert_eq!(union, Some(set(&["v1", "v2", "v3"])));
+        assert_eq!(union_of_remote_tags::<&str>(vec![Err("a"), Err("b")]), None);
+        assert_eq!(
+            union_of_remote_tags::<&str>(vec![Ok(set(&[]))]),
+            Some(set(&[]))
+        );
+    }
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()

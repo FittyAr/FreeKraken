@@ -47,6 +47,10 @@ pub(crate) struct SpellState {
     added: HashSet<String>,
     /// Último texto revisado y su resultado.
     cache: RefCell<Option<Checked>>,
+    /// Idiomas pedidos para los que no se encontró diccionario.
+    pub(crate) missing: Vec<String>,
+    /// El aviso de diccionario que falta se cerró en esta sesión.
+    pub(crate) notice_dismissed: bool,
 }
 
 /// Resumen y descripción revisados, con sus palabras mal escritas.
@@ -61,7 +65,7 @@ impl SpellState {
 
 /// Idiomas del corrector: los de las preferencias o el de la interfaz y el
 /// inglés.
-fn languages(settings: &freekraken_settings::GitSettings) -> Vec<String> {
+pub(crate) fn languages(settings: &freekraken_settings::GitSettings) -> Vec<String> {
     if !settings.spell_languages.is_empty() {
         return settings.spell_languages.clone();
     }
@@ -90,25 +94,38 @@ impl Workspace {
         }
         self.daily.spell.loaded_for = Some(wanted.clone());
         self.daily.spell.speller = None;
+        self.daily.spell.missing.clear();
         let mut dirs = vec![self.services.paths.dictionaries_dir()];
         dirs.extend(freekraken_spell::system_dirs());
         let personal = self.personal_words_file();
         let task = cx.background_spawn(async move {
             let found = freekraken_spell::find_dictionaries(&dirs);
-            let mut speller = Speller::load(freekraken_spell::pick(&found, &wanted))?;
-            if let Ok(text) = std::fs::read_to_string(&personal) {
-                speller.set_personal(
-                    text.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(str::to_owned),
-                );
-            }
-            Some(speller)
+            let missing: Vec<String> = wanted
+                .iter()
+                .filter(|l| freekraken_spell::pick(&found, std::slice::from_ref(l)).is_empty())
+                .cloned()
+                .collect();
+            let speller =
+                Speller::load(freekraken_spell::pick(&found, &wanted)).map(|mut speller| {
+                    if let Ok(text) = std::fs::read_to_string(&personal) {
+                        speller.set_personal(
+                            text.lines()
+                                .map(str::trim)
+                                .filter(|l| !l.is_empty())
+                                .map(str::to_owned),
+                        );
+                    }
+                    speller
+                });
+            (speller, missing)
         });
         cx.spawn(async move |this, cx| {
-            let speller = task.await;
+            let (speller, missing) = task.await;
             let _ = this.update(cx, |this, cx| {
+                if !missing.is_empty() {
+                    tracing::info!(?missing, "idiomas del corrector sin diccionario");
+                }
+                this.daily.spell.missing = missing;
                 if let Some(s) = &speller {
                     tracing::info!(languages = ?s.languages(), "corrector cargado");
                 } else {
@@ -120,6 +137,21 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Vuelve a cargar los diccionarios (tras descargar uno).
+    pub(crate) fn reload_speller(&mut self, cx: &mut Context<Self>) {
+        self.daily.spell.loaded_for = None;
+        self.ensure_speller(cx);
+    }
+
+    /// Idiomas de los diccionarios cargados.
+    pub(crate) fn loaded_dictionaries(&self) -> Vec<String> {
+        self.daily
+            .spell
+            .speller
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.languages())
     }
 
     /// Palabras dudosas del mensaje de la pestaña activa.

@@ -24,6 +24,63 @@ pub(crate) struct GitEnvState {
     pac_proxies: std::collections::BTreeMap<String, String>,
     /// Servidores ya resueltos o en curso.
     pac_asked: std::collections::HashSet<String>,
+    /// El sistema usa un PAC pero no hay motor JavaScript para evaluarlo
+    /// (en Linux, falta `JavaScriptCoreGTK`): git va sin proxy.
+    pub(crate) pac_engine_missing: bool,
+    /// El aviso de que falta el motor del PAC ya se mostró.
+    pac_warning_shown: bool,
+}
+
+/// Proxy para una conexión que no hace git (descargar diccionarios).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProxyPlan {
+    /// El de las variables de entorno.
+    Default,
+    /// Ese proxy (vacío: conexión directa).
+    Fixed(String),
+    /// Hay que resolverlo con el PAC del sistema para ese servidor.
+    Pac(String),
+}
+
+impl ProxyPlan {
+    /// Resuelve el PAC si hace falta. Bloquea: llamarla en segundo plano.
+    pub(crate) fn resolve(self) -> Option<String> {
+        match self {
+            Self::Default => None,
+            Self::Fixed(proxy) => Some(proxy),
+            Self::Pac(origin) => {
+                environment::pac_proxies(&[origin], std::time::Duration::from_secs(10))
+                    .into_iter()
+                    .next()
+                    .map(|(_, proxy)| proxy)
+            }
+        }
+    }
+}
+
+/// `git` con el proxy del PAC para el servidor de `url` (`origin`, si hay
+/// que resolverlo; ver [`Workspace::pac_origin_for`]). Bloquea: llamarla
+/// en segundo plano. Devuelve también lo resuelto, para recordarlo.
+pub(crate) fn with_pac_proxy(
+    git: freekraken_git_cli::GitCli,
+    origin: Option<String>,
+) -> (freekraken_git_cli::GitCli, Option<(String, String)>) {
+    let Some(origin) = origin else {
+        return (git, None);
+    };
+    match environment::pac_proxies(
+        std::slice::from_ref(&origin),
+        std::time::Duration::from_secs(10),
+    )
+    .into_iter()
+    .next()
+    {
+        Some((origin, proxy)) => (
+            git.with_config(format!("http.{origin}.proxy"), proxy.clone()),
+            Some((origin, proxy)),
+        ),
+        None => (git, None),
+    }
 }
 
 /// Configuración de git según las preferencias.
@@ -125,19 +182,26 @@ impl Workspace {
         let task = cx.background_spawn(async move {
             let proxy = environment::system_proxy();
             let pac = proxy.is_none() && environment::system_uses_pac();
+            let engine_missing = pac && !environment::pac_engine_available();
             let shell = want_shell
                 .then(|| environment::login_shell_env(std::time::Duration::from_secs(5)))
                 .flatten();
-            (proxy, pac, shell)
+            (proxy, pac, engine_missing, shell)
         });
         cx.spawn(async move |this, cx| {
-            let (proxy, pac, shell) = task.await;
+            let (proxy, pac, engine_missing, shell) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if shell.is_none() && want_shell && !cfg!(windows) {
                     tracing::warn!("no se pudo leer el entorno del shell de login");
                 }
                 this.git_env.system_proxy = proxy;
                 this.git_env.pac = pac;
+                this.git_env.pac_engine_missing = engine_missing;
+                if engine_missing {
+                    tracing::warn!(
+                        "el sistema usa un PAC, pero no hay motor JavaScript para evaluarlo"
+                    );
+                }
                 this.git_env.shell = shell;
                 this.apply_git_env(cx);
             });
@@ -149,7 +213,10 @@ impl Workspace {
     /// de cada servidor HTTP(S) de los remotos abiertos que aún no se
     /// conozca y lo pasa a git (AUTH-06).
     pub(crate) fn refresh_pac(&mut self, cx: &mut Context<Self>) {
-        if !self.git_env.pac || self.settings.git.proxy != ProxyMode::System {
+        if !self.git_env.pac
+            || self.git_env.pac_engine_missing
+            || self.settings.git.proxy != ProxyMode::System
+        {
             return;
         }
         let mut origins: Vec<String> = self
@@ -186,6 +253,89 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Avisa una vez si el sistema usa un PAC y no hay con qué evaluarlo,
+    /// en vez de ir sin proxy en silencio.
+    pub(crate) fn warn_pac_engine_missing(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_env.pac_engine_missing
+            || self.git_env.pac_warning_shown
+            || self.settings.git.proxy != ProxyMode::System
+        {
+            return;
+        }
+        self.git_env.pac_warning_shown = true;
+        let key = if cfg!(target_os = "linux") {
+            "prefs.network.pac_engine_missing_linux"
+        } else {
+            "prefs.network.pac_engine_missing"
+        };
+        let message = freekraken_i18n::t(key);
+        tracing::warn!(target: freekraken_telemetry::ACTIVITY_TARGET, "{message}");
+        window.defer(cx, move |window, cx| {
+            crate::view::notify_warning(window, message, cx);
+        });
+    }
+
+    /// Servidor de `url` cuyo proxy hay que resolver con el PAC antes de
+    /// usarlo (un clonado nuevo), si el PAC está activo y no se conoce aún.
+    pub(crate) fn pac_origin_for(&self, url: &str) -> Option<String> {
+        if !self.git_env.pac
+            || self.git_env.pac_engine_missing
+            || self.settings.git.proxy != ProxyMode::System
+        {
+            return None;
+        }
+        let origin = environment::http_origin(url)?;
+        (!self.git_env.pac_proxies.contains_key(&origin)).then_some(origin)
+    }
+
+    /// Recuerda el proxy resuelto con el PAC para un servidor (al clonar) y
+    /// lo aplica a git.
+    pub(crate) fn remember_pac_proxy(
+        &mut self,
+        resolved: (String, String),
+        cx: &mut Context<Self>,
+    ) {
+        self.git_env.pac_asked.insert(resolved.0.clone());
+        self.git_env.pac_proxies.insert(resolved.0, resolved.1);
+        self.apply_git_env(cx);
+    }
+
+    /// Proxy para una conexión de la app que no hace git (descargas), según
+    /// las preferencias de red.
+    pub(crate) fn proxy_plan(&self, url: &str) -> ProxyPlan {
+        match self.settings.git.proxy {
+            ProxyMode::Git => ProxyPlan::Default,
+            ProxyMode::None => ProxyPlan::Fixed(String::new()),
+            ProxyMode::Manual => self
+                .settings
+                .git
+                .proxy_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map_or(ProxyPlan::Default, |u| ProxyPlan::Fixed(u.to_owned())),
+            ProxyMode::System => {
+                if let Some(proxy) = &self.git_env.system_proxy {
+                    return ProxyPlan::Fixed(proxy.clone());
+                }
+                let Some(origin) = environment::http_origin(url) else {
+                    return ProxyPlan::Default;
+                };
+                match self.git_env.pac_proxies.get(&origin) {
+                    Some(proxy) => ProxyPlan::Fixed(proxy.clone()),
+                    None if self.git_env.pac && !self.git_env.pac_engine_missing => {
+                        ProxyPlan::Pac(origin)
+                    }
+                    None => ProxyPlan::Default,
+                }
+            }
+        }
     }
 
     /// Aplica el entorno de git de las preferencias actuales.

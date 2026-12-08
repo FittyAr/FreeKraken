@@ -100,7 +100,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | COMMIT-01 | Mensaje con resumen y descripción, contador de longitud y aviso configurable | 2 |
 | COMMIT-02 | Autocompletado: `@` usuarios, `#` issues/PRs, `:` emoji (también en los comentarios de PRs e issues) | 4 |
 | COMMIT-03 | Co-autores como campo propio (trailers `Co-authored-by`): selector del historial y del `.mailmap`, entrada manual de autores desconocidos y recuperación al enmendar, con avatares | 2 |
-| COMMIT-04 | Opciones: amend, push tras el commit (recordado por repo), saltar hooks (`--no-verify`), signoff, commit vacío, corrector ortográfico (diccionarios Hunspell del sistema o de la carpeta `dictionaries`; no se incluye ninguno) | 2 |
+| COMMIT-04 | Opciones: amend, push tras el commit (recordado por repo), saltar hooks (`--no-verify`), signoff, commit vacío, corrector ortográfico (diccionarios Hunspell del sistema o de la carpeta `dictionaries`; no se incluye ninguno, pero se descargan desde la app: Preferencias › Git o el aviso de la caja de commit cuando falta el de un idioma; repositorio de diccionarios de LibreOffice fijado en un commit, licencia visible antes de descargar y SHA-256 comprobado) | 2 |
 | COMMIT-05 | Plantilla de mensaje de commit por repo | 2 |
 | COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge» con un merge a medias sin conflictos) | 2 |
 | COMMIT-07 | Editar el mensaje de HEAD en el panel de detalle (amend de solo mensaje) | 2 |
@@ -201,7 +201,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ID | Función | F |
 |---|---|---|
 | TAG-01 | Crear tag ligero o anotado en un commit; anotar uno existente | 2 |
-| TAG-02 | Push de tags (individual o `--follow-tags`); indicador de tags sin publicar: los que apuntan a commits sin publicar y los que faltan en el remoto por defecto (`git ls-remote --tags` en segundo plano, sin preguntar credenciales) | 2 |
+| TAG-02 | Push de tags (individual o `--follow-tags`); indicador de tags sin publicar: los que apuntan a commits sin publicar y los que no tiene ninguno de los remotos (`git ls-remote --tags` de cada remoto en segundo plano, sin preguntar credenciales; los remotos que no responden no cuentan) | 2 |
 | TAG-03 | Borrar tag local, remoto o ambos | 2 |
 | TAG-04 | Crear rama desde un tag; merge o rebase desde un tag; anotación al hover | 2/3 |
 | TAG-05 | Sugerencia del siguiente tag a partir del anterior (semver) | 5 |
@@ -230,7 +230,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | AUTH-03 | SSH: passphrases de claves (opcionalmente guardadas), hosts desconocidos con huella, uso del ssh-agent del sistema | 2 |
 | AUTH-04 | Gestión de claves SSH: generar ed25519, copiar la clave pública, subirla al proveedor conectado | 4 |
 | AUTH-05 | Certificados autofirmados: confiar por sesión o de forma persistente (por servidor, con aviso), CA propia global o por repo (`http.sslCAInfo`); lo que se acepta es el certificado concreto (clave pública fijada) y el aviso sale también al clonar | 2 |
-| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git: variables de entorno, GNOME, KDE, Windows y macOS, o proxy manual o ninguno (preferencias › Red); con PAC o WPAD, el proxy de cada servidor de los remotos abiertos (`http.<servidor>.proxy`, con `proxyres`; en Linux necesita JavaScriptCoreGTK) | 2 |
+| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git: variables de entorno, GNOME, KDE, Windows y macOS, o proxy manual o ninguno (preferencias › Red); con PAC o WPAD, el proxy de cada servidor de los remotos abiertos y de la URL de un clonado nuevo (`http.<servidor>.proxy`, con `proxyres`; en Linux necesita JavaScriptCoreGTK y, si falta, se avisa en vez de ir sin proxy en silencio); la descarga de diccionarios usa el mismo proxy | 2 |
 | AUTH-07 | Opción de usar Git Credential Manager | 2 |
 | AUTH-08 | Firma GPG, SSH y X.509: selector de clave, firmar commits y tags por defecto, ruta del programa GPG, allowed-signers, generar clave GPG | 3 |
 

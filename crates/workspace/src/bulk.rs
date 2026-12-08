@@ -370,6 +370,10 @@ impl Workspace {
                     crate::repo_tools::repo_name_from_url(&input).unwrap_or_else(|| input.clone());
                 let dest = parent.join(&name);
                 let (base, db, group) = (base.clone(), db.clone(), group.clone());
+                let pac_origin = crate::repo_tools::clone_url(&input)
+                    .ok()
+                    .and_then(|url| this.read_with(cx, |this, _| this.pac_origin_for(&url)).ok())
+                    .flatten();
                 let result = cx
                     .background_spawn(async move {
                         // Las mismas reglas que el diálogo de clonado:
@@ -381,6 +385,8 @@ impl Workspace {
                             ..Default::default()
                         };
                         let cancel = AtomicBool::new(false);
+                        // El proxy del PAC para este servidor, como al clonar uno.
+                        let (base, _) = crate::git_env::with_pac_proxy(base, pac_origin);
                         freekraken_git_cli::clone(&options, &base, &cancel, &mut |_| {})
                             .map_err(|e| e.to_string())?;
                         let repo = repositories::touch(&db, &dest).map_err(|e| e.to_string())?;
