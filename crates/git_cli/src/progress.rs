@@ -55,6 +55,111 @@ impl ProgressParser {
     }
 }
 
+/// Tipo de operación, para repartir el peso de sus etapas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressKind {
+    /// Fetch y pull: el servidor enumera y comprime, aquí se reciben y se
+    /// resuelven los objetos.
+    Fetch,
+    /// Push: se comprimen y se escriben los objetos.
+    Push,
+    /// Clonado: lo del fetch y además el checkout de los archivos.
+    Clone,
+    /// Checkout: solo se actualizan los archivos.
+    Checkout,
+    /// Cualquier otra: el reparto sale de las etapas vistas.
+    Other,
+}
+
+impl ProgressKind {
+    /// Peso total esperado de las etapas de la operación.
+    fn expected(self) -> u32 {
+        match self {
+            ProgressKind::Fetch => 95,
+            ProgressKind::Push => 85,
+            ProgressKind::Clone => 120,
+            ProgressKind::Checkout => 25,
+            ProgressKind::Other => 0,
+        }
+    }
+}
+
+/// Peso de una etapa según su nombre (en inglés o en español; las demás
+/// pesan poco).
+fn stage_weight(stage: &str) -> u32 {
+    let stage = stage.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| stage.contains(w));
+    if has(&["receiving", "recibiendo"]) {
+        60
+    } else if has(&["writing", "escribiendo"]) {
+        70
+    } else if has(&["updating files", "actualizando archivos", "checking out"]) {
+        25
+    } else if has(&["resolv", "resolviendo"]) {
+        20
+    } else if has(&["compress", "comprimiendo"]) {
+        10
+    } else if has(&["count", "contando"]) {
+        3
+    } else if has(&["enumerat", "enumerando"]) {
+        2
+    } else {
+        5
+    }
+}
+
+/// Avance total de una operación con varias etapas, ponderado por lo que
+/// suele tardar cada una (SYNC-05). Nunca retrocede.
+#[derive(Debug, Clone)]
+pub struct OverallProgress {
+    expected: u32,
+    done: u32,
+    current: Option<(String, u32, u8)>,
+    last: u8,
+}
+
+impl OverallProgress {
+    pub fn new(kind: ProgressKind) -> Self {
+        Self {
+            expected: kind.expected(),
+            done: 0,
+            current: None,
+            last: 0,
+        }
+    }
+
+    /// Suma el avance de una etapa y devuelve el total en porcentaje.
+    pub fn update(&mut self, progress: &Progress) -> u8 {
+        let percent = progress.percent.unwrap_or(0).min(100);
+        let same = self
+            .current
+            .as_ref()
+            .is_some_and(|(stage, _, _)| *stage == progress.stage);
+        if same {
+            if let Some((_, _, current)) = &mut self.current {
+                *current = (*current).max(percent);
+            }
+        } else {
+            if let Some((_, weight, _)) = self.current.take() {
+                self.done += weight;
+            }
+            self.current = Some((
+                progress.stage.clone(),
+                stage_weight(&progress.stage),
+                percent,
+            ));
+        }
+        let (weight, percent) = self
+            .current
+            .as_ref()
+            .map_or((0, 0), |(_, w, p)| (*w, u32::from(*p)));
+        let total = self.expected.max(self.done + weight).max(1);
+        let value = (self.done * 100 + weight * percent) / total;
+        self.last = self.last.max(u8::try_from(value.min(100)).unwrap_or(100));
+        self.last
+    }
+}
+
 /// `Etapa: NN% (a/b)…` o `Etapa: N` (recuentos sin total).
 fn parse(line: &str) -> Option<Progress> {
     let line = line
@@ -116,6 +221,26 @@ mod tests {
             parser.finish(),
             "From /tmp/remoto\n * [new branch]      main -> origin/main\n"
         );
+    }
+
+    #[test]
+    fn overall_progress_weights_the_stages() {
+        let stage = |stage: &str, percent| Progress {
+            stage: stage.into(),
+            percent,
+        };
+        let mut overall = OverallProgress::new(ProgressKind::Fetch);
+        assert_eq!(overall.update(&stage("Enumerating objects", None)), 0);
+        assert_eq!(overall.update(&stage("Counting objects", Some(100))), 5);
+        let receiving = overall.update(&stage("Receiving objects", Some(50)));
+        assert_eq!(receiving, 36);
+        // Nunca retrocede, aunque una etapa nueva empiece en 0.
+        assert!(overall.update(&stage("Resolving deltas", Some(0))) >= receiving);
+        // Sin la etapa de comprimir (no siempre aparece) no llega al 100.
+        assert_eq!(overall.update(&stage("Resolving deltas", Some(100))), 89);
+
+        let mut checkout = OverallProgress::new(ProgressKind::Checkout);
+        assert_eq!(checkout.update(&stage("Updating files", Some(40))), 40);
     }
 
     #[test]

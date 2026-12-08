@@ -56,6 +56,7 @@ actions!(
         ApplyPatchFile,
         ApplyPatchToWorkingTree,
         UpdateSubmodules,
+        RepoSettings,
         LfsPull,
         ManageAccounts,
         ToggleLaunchpad,
@@ -175,6 +176,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("alt-a"), ToggleAgents, ctx),
         KeyBinding::new(primary!("alt-n"), NewAgentTask, ctx),
     ]);
+    crate::daily::init(cx);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);
     freekraken_editor_view::init(cx);

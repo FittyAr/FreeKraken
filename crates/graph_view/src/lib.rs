@@ -273,6 +273,8 @@ pub struct GraphView {
     row_menu: Option<RowMenu>,
     /// Columnas de los plugins, tras las de serie.
     extra_columns: Vec<ExtraColumn>,
+    /// Commits de ramas locales que no están en ningún remoto (GRAPH-18).
+    unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -336,6 +338,7 @@ impl GraphView {
             commit_graph_dismissed: false,
             row_menu: None,
             extra_columns: Vec::new(),
+            unpublished: Arc::default(),
             avatars,
             _subscriptions: subscriptions,
         }
@@ -520,6 +523,18 @@ impl GraphView {
 
     /// Ctrl+clic (⌘+clic): compara la fila `ix` con el commit seleccionado.
     /// Fija el constructor del menú contextual de las filas.
+    /// Marca los commits que aún no se publicaron en ningún remoto.
+    pub fn set_unpublished(
+        &mut self,
+        unpublished: std::collections::HashSet<freekraken_git::Oid>,
+        cx: &mut Context<Self>,
+    ) {
+        if *self.unpublished != unpublished {
+            self.unpublished = Arc::new(unpublished);
+            cx.notify();
+        }
+    }
+
     pub fn set_row_menu(&mut self, menu: RowMenu) {
         self.row_menu = Some(menu);
     }
@@ -1102,6 +1117,7 @@ struct RowContext {
     view: Entity<GraphView>,
     row_menu: Option<RowMenu>,
     extra_columns: Vec<ExtraColumn>,
+    unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
@@ -1173,6 +1189,7 @@ impl Render for GraphView {
             view: cx.entity(),
             row_menu: self.row_menu.clone(),
             extra_columns: self.extra_columns.clone(),
+            unpublished: self.unpublished.clone(),
             avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
@@ -1304,6 +1321,10 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         _ => None,
     };
     let s = &ctx.settings;
+    let unpublished = data
+        .item
+        .oid()
+        .is_some_and(|oid| ctx.unpublished.contains(&oid));
 
     h_flex()
         .id(("graph-row", ix))
@@ -1385,6 +1406,26 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
             ctx.dark,
             theme.background,
         ))
+        .when(unpublished, |this| {
+            this.child(
+                div()
+                    .id(("graph-unpublished", ix))
+                    .flex_shrink_0()
+                    .pl_2()
+                    .debug_selector(|| "graph-unpublished".into())
+                    .tooltip(|window, cx| {
+                        gpui::component::tooltip::Tooltip::new(freekraken_i18n::t(
+                            "graph.unpublished",
+                        ))
+                        .build(window, cx)
+                    })
+                    .child(
+                        gpui::component::Icon::new(IconName::ArrowUp)
+                            .xsmall()
+                            .text_color(theme.warning),
+                    ),
+            )
+        })
         .child(GraphView::render_message(&message, cx).when(muted, |this| {
             this.text_color(theme.muted_foreground).italic()
         }))

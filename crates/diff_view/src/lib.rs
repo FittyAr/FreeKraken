@@ -165,6 +165,9 @@ pub enum DiffViewEvent {
         cached: bool,
         reverse: bool,
     },
+    /// Guardar en un stash las líneas elegidas del WIP sin preparar y
+    /// quitarlas del árbol de trabajo (STASH-02). `patch` va hacia delante.
+    StashPatch { patch: String },
     /// Abrir el archivo en la herramienta de diff externa (Ctrl+D):
     /// `commit` nuevo (`None`, el árbol de trabajo) contra `base`.
     External {
@@ -905,6 +908,22 @@ impl DiffView {
         });
     }
 
+    /// Pide guardar en un stash las líneas elegidas (solo sin preparar).
+    pub fn stash_picks(&mut self, picks: &[(usize, Vec<usize>)], cx: &mut Context<Self>) {
+        if self.wip_side() != Some(WipSide::Unstaged) {
+            return;
+        }
+        let Some(patch) = self
+            .file_diff()
+            .and_then(|diff| partial_patch_picks(diff, picks, false))
+        else {
+            return;
+        };
+        self.state
+            .update(cx, |state, cx| state.set_selected_lines(None, cx));
+        cx.emit(DiffViewEvent::StashPatch { patch });
+    }
+
     /// Diff de un commit con su padre, de texto: sus bloques se pueden
     /// revertir en el árbol de trabajo (DIFF-12).
     pub fn can_revert_lines(&self) -> bool {
@@ -1021,6 +1040,7 @@ impl DiffView {
                 .is_some_and(|d| d.status == FileStatus::Modified)
     }
 
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
     fn render_wip_actions(&self, side: WipSide, cx: &mut Context<Self>) -> impl IntoElement {
         let has_selection = !self.selection_picks(cx).is_empty();
         let partial = self.can_pick_lines();
@@ -1066,6 +1086,17 @@ impl DiffView {
                                 .label(t("diff.discard_lines"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.apply_selection(true, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("wip-stash-lines")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::Archive))
+                                .hint(t("diff.stash_lines"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let picks = this.selection_picks(cx);
+                                    this.stash_picks(&picks, cx);
                                 })),
                         )
                     })
@@ -1763,6 +1794,14 @@ fn wip_menu(view: &Entity<DiffView>, side: WipSide, popup: PopupMenu, cx: &App) 
                 view.update(cx, |this, cx| this.apply_picks(&picks, discard, cx));
             })
     };
+    let stash = {
+        let (view, picks) = (view.clone(), picks.clone());
+        PopupMenuItem::new(t("diff.stash_lines"))
+            .disabled(!has_selection)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| this.stash_picks(&picks, cx));
+            })
+    };
     let file = |label: String, action: WipAction| {
         let view = view.clone();
         PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -1773,6 +1812,7 @@ fn wip_menu(view: &Entity<DiffView>, side: WipSide, popup: PopupMenu, cx: &App) 
         WipSide::Unstaged => popup
             .item(lines(t("diff.stage_lines"), false))
             .item(lines(t("diff.discard_lines"), true))
+            .item(stash)
             .separator()
             .item(file(t("diff.stage_file"), WipAction::Stage))
             .item(file(t("diff.discard_file"), WipAction::Discard)),

@@ -658,6 +658,8 @@ impl Workspace {
                 }
                 if outcome.kind == "commit" {
                     self.clear_commit_draft(repo, cx);
+                    // Push tras el commit, si el repo lo tiene activado.
+                    self.after_commit(repo, window, cx);
                 }
                 if let Some(op) = &outcome.op {
                     warn_large_files(repo, op, window, cx);
@@ -699,7 +701,13 @@ impl Workspace {
                 tracing::error!(target: ACTIVITY_TARGET,
                     repo_id, "{title}: {err}");
                 let certificate = freekraken_git_cli::certificate_failure(err);
+                let remedy = outcome
+                    .op
+                    .as_ref()
+                    .and_then(|op| crate::op_errors::remedy(repo, outcome.kind, op, err, cx));
+                let handled = remedy.is_some_and(|r| self.offer_remedy(r, repo, window, cx));
                 match &outcome.op {
+                    _ if handled => {}
                     Some(op) if certificate.is_some() => {
                         let server = certificate.unwrap_or_default();
                         crate::view::notify_error(window, format!("{title}\n{err}"), cx);
@@ -1002,6 +1010,7 @@ impl Workspace {
             });
 
         let commit = &tab.commit;
+        let push_after = self.push_after_commit(&tab.repo);
         let commit_highlight =
             self.tutorial_highlights(crate::tutorial::TutorialTarget::CommitBox, cx);
         let commit_box = v_flex()
@@ -1064,6 +1073,7 @@ impl Workspace {
             .child(commit.summary_box.clone())
             .children(self.render_summary_length(cx))
             .child(commit.body_box.clone())
+            .children(self.render_spelling(cx))
             .child(self.render_co_authors(cx))
             .child(
                 Checkbox::new("wip-amend")
@@ -1099,7 +1109,15 @@ impl Workspace {
                         commit.allow_empty,
                         |c, v| c.allow_empty = v,
                         cx,
-                    )),
+                    ))
+                    .child(
+                        Checkbox::new("wip-push-after")
+                            .label(t("wip.push_after_commit"))
+                            .checked(push_after)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_push_after_commit(*checked, cx);
+                            })),
+                    ),
             )
             .child(
                 Button::new("wip-commit")
@@ -1107,33 +1125,50 @@ impl Workspace {
                     .small()
                     .w_full()
                     .icon(Icon::new(IconName::GitCommitHorizontal))
-                    .label(if commit.amend {
-                        t("wip.amend_button")
-                    } else {
-                        freekraken_i18n::t_count("wip.commit_button", staged_count, &[])
+                    .label(match (commit.amend, push_after) {
+                        (true, false) => t("wip.amend_button"),
+                        (true, true) => t("wip.amend_push_button"),
+                        (false, false) => {
+                            freekraken_i18n::t_count("wip.commit_button", staged_count, &[])
+                        }
+                        (false, true) => {
+                            freekraken_i18n::t_count("wip.commit_push_button", staged_count, &[])
+                        }
                     })
                     .disabled(!can_commit)
                     .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
             );
 
-        v_flex()
-            .p_3()
-            .gap_3()
-            .text_sm()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(t("right.wip_title")),
-            )
-            .when(working.unstaged.len() + staged_count > 1, |this| {
-                this.child(
-                    Input::new(&tab.commit.filter)
-                        .small()
-                        .prefix(Icon::new(IconName::Search).xsmall())
-                        .cleanable(true),
-                )
+        let no_changes = working.unstaged.is_empty() && staged_count == 0;
+        let tree = self.daily.tree_view;
+        let files = v_flex()
+            .key_context(crate::daily::WIP_FILES_CONTEXT)
+            .when_some(self.daily.focus.as_ref(), |this, focus| {
+                this.track_focus(focus)
             })
+            .on_action(
+                cx.listener(|this, _: &crate::daily::StageSelection, window, cx| {
+                    this.act_on_selection(WipAction::Stage, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::daily::UnstageSelection, window, cx| {
+                    this.act_on_selection(WipAction::Unstage, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::daily::DiscardSelection, window, cx| {
+                    this.act_on_selection(WipAction::Discard, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::daily::SelectAllFiles, _, cx| {
+                    this.select_all_files(cx);
+                }),
+            )
+            .gap_3()
+            .children(self.render_selection_bar(cx))
+            .children(self.render_whitespace_warning(cx))
             .child(
                 v_flex()
                     .gap_1()
@@ -1145,12 +1180,59 @@ impl Workspace {
                     .gap_1()
                     .child(staged_header)
                     .child(self.render_wip_files(staged, open, cx)),
+            );
+        v_flex()
+            .p_3()
+            .gap_3()
+            .text_sm()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(t("right.wip_title")),
+                    )
+                    .when(!no_changes, |this| {
+                        this.child(
+                            Button::new("wip-tree-toggle")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(if tree {
+                                    IconName::ListOrdered
+                                } else {
+                                    IconName::Folders
+                                }))
+                                .hint(t(if tree {
+                                    "wip.path_view"
+                                } else {
+                                    "wip.tree_view"
+                                }))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_wip_tree(cx))),
+                        )
+                    }),
             )
+            .when(working.unstaged.len() + staged_count > 1, |this| {
+                this.child(
+                    Input::new(&tab.commit.filter)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).xsmall())
+                        .cleanable(true),
+                )
+            })
+            .map(|this| {
+                if no_changes {
+                    this.child(self.render_no_changes(cx))
+                } else {
+                    this.child(files)
+                }
+            })
             .child(commit_box)
             .into_any_element()
     }
 
-    #[allow(clippy::unused_self, reason = "render que puede necesitar el estado")]
     fn render_wip_files(
         &self,
         files: FileRows,
@@ -1174,24 +1256,87 @@ impl Workspace {
                 )
                 .into_any_element();
         }
+        // Rutas en el orden de la lista (para elegir un rango con Mayús).
+        let list: Rc<[PathBuf]> = (0..count)
+            .filter_map(|ix| files.get(ix).map(|f| f.path.clone()))
+            .collect();
+        let rows: Rc<[ListRow]> = if self.daily.tree_view {
+            let names: Vec<String> = list
+                .iter()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            crate::tree::flatten(&refs, &self.daily.collapsed, prefix, "")
+                .into_iter()
+                .map(|row| match row {
+                    crate::tree::TreeRow::Folder {
+                        depth,
+                        key,
+                        name,
+                        expanded,
+                        count,
+                    } => ListRow::Folder {
+                        depth,
+                        key,
+                        name,
+                        expanded,
+                        count,
+                    },
+                    crate::tree::TreeRow::Leaf { depth, index, name } => ListRow::File {
+                        ix: index,
+                        depth,
+                        name: Some(name),
+                    },
+                })
+                .collect()
+        } else {
+            (0..count)
+                .map(|ix| ListRow::File {
+                    ix,
+                    depth: 0,
+                    name: None,
+                })
+                .collect()
+        };
+        let repo_id = self.active_repo().map(|r| r.entity_id());
+        let selection = self.daily.selection.clone();
         // Lista virtual: solo se construyen las filas visibles, así que miles
         // de archivos sin seguir no bloquean la ventana.
         #[allow(clippy::cast_precision_loss, reason = "pocas filas visibles")]
-        let height = count.min(MAX_VISIBLE_FILES) as f32 * FILE_ROW_HEIGHT;
+        let height = rows.len().min(MAX_VISIBLE_FILES) as f32 * FILE_ROW_HEIGHT;
         let view = cx.entity();
-        uniform_list(prefix, count, move |range, _, cx| {
+        uniform_list(prefix, rows.len(), move |range, _, cx| {
             range
-                .filter_map(|ix| {
-                    let file = files.get(ix)?;
-                    Some(wip_file_row(
-                        &view,
-                        prefix,
-                        ix,
-                        file,
-                        side,
-                        open.as_ref(),
-                        cx,
-                    ))
+                .filter_map(|row_ix| match rows.get(row_ix)? {
+                    ListRow::Folder {
+                        depth,
+                        key,
+                        name,
+                        expanded,
+                        count,
+                    } => Some(wip_folder_row(
+                        &view, prefix, row_ix, *depth, key, name, *expanded, *count, cx,
+                    )),
+                    ListRow::File { ix, depth, name } => {
+                        let file = files.get(*ix)?;
+                        let selected =
+                            repo_id.is_some_and(|repo| selection.contains(repo, side, &file.path));
+                        Some(wip_file_row(
+                            &view,
+                            prefix,
+                            *ix,
+                            file,
+                            side,
+                            open.as_ref(),
+                            &RowLook {
+                                selected,
+                                depth: *depth,
+                                name: name.clone(),
+                                list: list.clone(),
+                            },
+                            cx,
+                        ))
+                    }
                 })
                 .collect()
         })
@@ -1199,6 +1344,91 @@ impl Workspace {
         .h(px(height))
         .into_any_element()
     }
+}
+
+/// Fila de las listas del WIP: un archivo o, en la vista en árbol, una
+/// carpeta.
+enum ListRow {
+    Folder {
+        depth: usize,
+        key: String,
+        name: String,
+        expanded: bool,
+        count: usize,
+    },
+    File {
+        /// Índice en la lista de archivos (filtrada).
+        ix: usize,
+        depth: usize,
+        /// Nombre a mostrar en la vista en árbol (sin la carpeta).
+        name: Option<String>,
+    },
+}
+
+/// Cómo se pinta la fila de un archivo.
+struct RowLook {
+    selected: bool,
+    depth: usize,
+    name: Option<String>,
+    /// Rutas de la lista, para la selección con Mayús.
+    list: Rc<[PathBuf]>,
+}
+
+/// Sangría de cada nivel de la vista en árbol.
+const TREE_INDENT: f32 = 12.0;
+
+/// Carpeta de la vista en árbol: un clic la pliega o la despliega.
+#[allow(clippy::too_many_arguments, reason = "datos de la fila")]
+fn wip_folder_row(
+    view: &Entity<Workspace>,
+    prefix: &'static str,
+    row_ix: usize,
+    depth: usize,
+    key: &str,
+    name: &str,
+    expanded: bool,
+    count: usize,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let key = key.to_owned();
+    let view = view.clone();
+    #[allow(clippy::cast_precision_loss, reason = "profundidad pequeña")]
+    let indent = depth as f32 * TREE_INDENT;
+    h_flex()
+        .id((SharedString::from(format!("{prefix}-folder")), row_ix))
+        .h(px(FILE_ROW_HEIGHT))
+        .w_full()
+        .gap_1()
+        .pl(px(indent))
+        .rounded(theme.radius)
+        .text_xs()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.list_hover))
+        .on_click(move |_, _, cx| {
+            let key = key.clone();
+            view.update(cx, |this, cx| this.toggle_wip_folder(key, cx));
+        })
+        .child(
+            Icon::new(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .xsmall(),
+        )
+        .child(
+            Icon::new(IconName::Folder)
+                .xsmall()
+                .text_color(theme.muted_foreground),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+        .child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(count.to_string()),
+        )
+        .into_any_element()
 }
 
 /// Filas visibles de cada lista de archivos antes de desplazarse.
@@ -1210,6 +1440,7 @@ fn path_matches(path: &std::path::Path, filter: &str) -> bool {
 }
 
 /// Una fila de las listas de archivos del WIP.
+#[allow(clippy::too_many_arguments, reason = "datos de la fila")]
 fn wip_file_row(
     view: &Entity<Workspace>,
     prefix: &'static str,
@@ -1217,15 +1448,20 @@ fn wip_file_row(
     file: &WipFile,
     side: WipSide,
     open: Option<&(WipSide, PathBuf)>,
+    look: &RowLook,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let color = status_color(file.status, cx);
-    let path = file.path.display().to_string();
+    let path = look
+        .name
+        .clone()
+        .unwrap_or_else(|| file.path.display().to_string());
+    let full_path = file.path.display().to_string();
     let is_open = open.is_some_and(|(s, p)| *s == side && *p == file.path);
     let tooltip: SharedString = match &file.old_path {
-        Some(old) => format!("{} → {path}", old.display()).into(),
-        None => path.clone().into(),
+        Some(old) => format!("{} → {full_path}", old.display()).into(),
+        None => full_path.clone().into(),
     };
     let menu_path = file.path.clone();
     let menu_status = file.status;
@@ -1236,13 +1472,16 @@ fn wip_file_row(
     };
     let on_click = {
         let view = view.clone();
-        let path = file.path.clone();
-        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+        let list = look.list.clone();
+        move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            let modifiers = event.modifiers();
             view.update(cx, |this, cx| {
-                this.open_wip_diff(path.clone(), side, window, cx);
+                this.wip_row_clicked(side, ix, &list, modifiers, window, cx);
             });
         }
     };
+    #[allow(clippy::cast_precision_loss, reason = "profundidad pequeña")]
+    let indent = look.depth as f32 * TREE_INDENT;
     let run = |action: WipAction| {
         let view = view.clone();
         let path = file.path.clone();
@@ -1259,10 +1498,14 @@ fn wip_file_row(
         .w_full()
         .gap_2()
         .px_1()
+        .pl(px(indent + 4.))
         .rounded(theme.radius)
         .text_xs()
         .cursor_pointer()
-        .when(is_open, |this| this.bg(theme.list_active))
+        .when(is_open || look.selected, |this| this.bg(theme.list_active))
+        .when(look.selected, |this| {
+            this.border_1().border_color(theme.ring)
+        })
         .hover(|s| s.bg(theme.list_hover))
         .on_click(on_click)
         .tooltip(move |window, cx| {

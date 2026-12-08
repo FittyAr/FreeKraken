@@ -35,6 +35,7 @@ freekraken-jj-cli.workspace = true
 freekraken-jj-view.workspace = true
 freekraken-repo-state.workspace = true
 freekraken-settings.workspace = true
+freekraken-spell.workspace = true
 freekraken-telemetry.workspace = true
 freekraken-ui.workspace = true
 freekraken-updater.workspace = true

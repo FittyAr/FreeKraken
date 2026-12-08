@@ -101,6 +101,11 @@ pub struct Workspace {
     pub(crate) extras: std::collections::HashMap<EntityId, crate::flow::RepoExtras>,
     /// Plugins instalados y su registro.
     pub(crate) plugins: crate::plugins::PluginsState,
+    /// Proxy, credenciales y entorno del shell para git.
+    pub(crate) git_env: crate::git_env::GitEnvState,
+    /// Estado de la tercera tanda de la Fase 2 (selección múltiple, vista
+    /// en árbol, corrector, stashes ocultos…).
+    pub(crate) daily: crate::daily::DailyState,
     _settings_watcher: Option<SettingsWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
@@ -189,6 +194,8 @@ impl Workspace {
             preferences: None,
             extras: std::collections::HashMap::new(),
             plugins: crate::plugins::PluginsState::default(),
+            git_env: crate::git_env::GitEnvState::default(),
+            daily: crate::daily::DailyState::default(),
             bulk: None,
             last_bulk: None,
             left_open: true,
@@ -210,6 +217,8 @@ impl Workspace {
         Self::intercept_window_close(window, cx);
         this.init_launchpad(window, cx);
         this.apply_profile_identity(cx);
+        this.init_git_env(cx);
+        this.init_daily(cx);
         this.reload_repos(cx);
         this.load_accounts();
         if this.services.watch_files {
@@ -330,6 +339,7 @@ impl Workspace {
                 cx,
             );
         }
+        freekraken_ui::set_notification_position(settings.appearance.notification_position, cx);
         if settings.general.locale != self.settings.general.locale {
             freekraken_i18n::init(settings.general.locale.as_deref());
         }
@@ -377,6 +387,8 @@ impl Workspace {
             }
         }
         let profile_changed = settings.profile != self.settings.profile;
+        let git_changed = settings.git != self.settings.git;
+        let want_shell = settings.git.login_shell_env && !self.settings.git.login_shell_env;
         if settings.plugins != self.settings.plugins
             || settings.general.locale != self.settings.general.locale
         {
@@ -385,6 +397,11 @@ impl Workspace {
         self.settings = settings;
         if profile_changed {
             self.apply_profile_identity(cx);
+        }
+        if want_shell {
+            self.init_git_env(cx);
+        } else if git_changed {
+            self.apply_git_env(cx);
         }
         cx.notify();
     }
@@ -492,6 +509,12 @@ impl Workspace {
 
     fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
         self.set_zoom(1.0, cx);
+    }
+
+    /// Abre el panel izquierdo si estaba cerrado.
+    pub(crate) fn open_left_panel(&mut self, cx: &mut Context<Self>) {
+        self.left_open = true;
+        cx.notify();
     }
 
     fn on_focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
@@ -1531,6 +1554,11 @@ impl Render for Workspace {
                     this.apply_patch_prompt(false, window, cx);
                 },
             ))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::RepoSettings, window, cx| {
+                    this.open_repo_settings(window, cx);
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &crate::actions::UpdateSubmodules, _, cx| {
                     this.run_operation(freekraken_repo_state::Operation::UpdateSubmodules, cx);

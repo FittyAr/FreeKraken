@@ -49,6 +49,10 @@ struct Leaf {
     label: Option<String>,
     /// Menú contextual y acción del doble clic.
     menu: Option<RefMenu>,
+    /// Atenuada (un stash oculto que se muestra igual).
+    dimmed: bool,
+    /// Elegida con Ctrl o Mayús (ramas locales, LEFT-07).
+    selected: bool,
 }
 
 impl Leaf {
@@ -62,6 +66,8 @@ impl Leaf {
             filter_key: None,
             label: None,
             menu: None,
+            dimmed: false,
+            selected: false,
         }
     }
 }
@@ -253,6 +259,10 @@ impl Workspace {
             &mut rows,
             cx,
         );
+        let repo_id = self.active_repo().map(|r| r.entity_id());
+        let hidden =
+            |oid: Oid| repo_id.is_some_and(|id| self.is_stash_hidden(id, &oid.to_string()));
+        let show_hidden = self.daily.show_hidden_stashes;
         self.simple_section(
             "stashes",
             "left.stashes",
@@ -260,8 +270,10 @@ impl Workspace {
                 .refs
                 .stashes
                 .iter()
+                .filter(|s| show_hidden || !hidden(s.oid))
                 .map(|s| Leaf {
                     menu: Some(RefMenu::Stash(s.index)),
+                    dimmed: hidden(s.oid),
                     ..Leaf::plain(
                         IconName::Archive,
                         s.message.clone(),
@@ -403,6 +415,31 @@ impl Workspace {
                     this.prompt_add_remote(window, cx);
                 }))
         });
+        // Stashes ocultos: mostrar u ocultar (STASH-01).
+        let hidden_stashes = self
+            .active_repo()
+            .map_or(0, |repo| self.hidden_stash_count(repo.entity_id()));
+        let show_hidden = (id == "stashes" && hidden_stashes > 0).then(|| {
+            let showing = self.daily.show_hidden_stashes;
+            Button::new("stashes-show-hidden")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(if showing {
+                    IconName::Eye
+                } else {
+                    IconName::EyeOff
+                }))
+                .label(hidden_stashes.to_string())
+                .hint(t(if showing {
+                    "left.hide_hidden_stashes"
+                } else {
+                    "left.show_hidden_stashes"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_show_hidden_stashes(cx);
+                }))
+        });
         let header = h_flex()
             .group(group)
             .id(SharedString::from(key.clone()))
@@ -426,6 +463,7 @@ impl Workspace {
             .children(buttons)
             .children(add_issue)
             .children(add_remote)
+            .children(show_hidden)
             .child(count.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_collapsed(key.clone(), cx)))
             .into_any_element();
@@ -498,7 +536,8 @@ impl Workspace {
             .text_sm()
             .cursor_pointer()
             .hover(|s| s.bg(theme.list_hover))
-            .when(hidden, |this| this.opacity(0.5))
+            .when(hidden || leaf.dimmed, |this| this.opacity(0.5))
+            .when(leaf.selected, |this| this.bg(theme.list_active))
             .when_some(label, |this, label| {
                 this.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     this.highlight_ref(hovered.then(|| label.clone()), cx);
@@ -559,6 +598,16 @@ impl Workspace {
                         click_menu,
                         Some(RefMenu::Gitflow(GitflowItem::Init | GitflowItem::Start(_)))
                     );
+                    // Ctrl o Mayús sobre una rama local: selección múltiple.
+                    let modifiers = event.modifiers();
+                    if let Some(RefMenu::Local { name, current, .. }) = &click_menu
+                        && (modifiers.secondary(cx) || modifiers.shift)
+                    {
+                        if !current {
+                            this.toggle_branch_selected(name, modifiers.shift, cx);
+                        }
+                        return;
+                    }
                     if event.click_count() >= 2 || action {
                         if let Some(menu) = &click_menu {
                             this.ref_default_action(menu, window, cx);
@@ -676,6 +725,9 @@ impl Workspace {
         } else {
             header
         });
+        if let Some(bar) = self.render_branch_selection(cx) {
+            rows.push(bar);
+        }
         if !expanded {
             return;
         }
@@ -697,6 +749,7 @@ impl Workspace {
                 });
                 Leaf {
                     current: b.is_head,
+                    selected: self.daily.branches.contains(&b.name),
                     filter_key: Some(RefKey::Local(b.name.clone())),
                     label: Some(b.name.clone()),
                     menu: Some(RefMenu::Local {
@@ -820,6 +873,7 @@ impl Workspace {
         }
         let names: Vec<&str> = items.iter().map(|(n, _)| *n).collect();
         let tree = flatten(&names, &self.collapsed, id, filter);
+        let unpublished = self.unpublished_commits();
         if !filter.is_empty() && tree.is_empty() {
             return;
         }
@@ -834,7 +888,13 @@ impl Workspace {
                     filter_key: (id == "tags").then(|| RefKey::Tag(items[index].0.to_owned())),
                     label: Some(items[index].0.to_owned()),
                     menu: (id == "tags").then(|| RefMenu::Tag(items[index].0.to_owned())),
-                    ..Leaf::plain(icon, name, None, Some(items[index].1))
+                    ..Leaf::plain(
+                        icon,
+                        name,
+                        (id == "tags" && unpublished.contains(&items[index].1))
+                            .then(|| "↑".to_owned()),
+                        Some(items[index].1),
+                    )
                 },
                 rows,
                 cx,

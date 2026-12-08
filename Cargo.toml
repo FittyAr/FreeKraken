@@ -19,6 +19,7 @@ freekraken-db = { path = "crates/db" }
 freekraken-diff-view = { path = "crates/diff_view" }
 freekraken-editor-view = { path = "crates/editor_view" }
 freekraken-fuzzy = { path = "crates/fuzzy" }
+freekraken-spell = { path = "crates/spell" }
 freekraken-git = { path = "crates/git" }
 freekraken-git-cli = { path = "crates/git_cli" }
 freekraken-git-gix = { path = "crates/git_gix" }
@@ -108,6 +109,7 @@ serde_norway = "0.9"
 crossbeam-channel = "0.5"
 # Apps externas e instancia única.
 which = "8"
+spellbook = "0.4"
 opener = { version = "0.9", features = ["reveal"] }
 # Avisos del sistema operativo (checks, revisiones y comentarios de los PRs).
 notify-rust = "4.19"

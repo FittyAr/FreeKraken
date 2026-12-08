@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
     CmdOutput, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli,
-    GitflowConfig, LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseStep, RefState,
-    ResetMode, Sequence, TaskMerge,
+    GitflowConfig, LocalChanges, MergeMode, Progress, ProgressKind, PullMode, PushOptions,
+    RebaseStep, RefState, ResetMode, Sequence, TaskMerge,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -270,6 +270,25 @@ pub enum Operation {
         base: Option<String>,
         task: Option<String>,
     },
+    /// Guarda en un stash solo las líneas de `patch` y las quita del
+    /// árbol de trabajo (STASH-02).
+    StashPatch {
+        patch: String,
+        message: Option<String>,
+    },
+    /// Cambia el mensaje del último commit sin tocar su contenido
+    /// (COMMIT-07).
+    RewordHead {
+        message: String,
+    },
+    /// Cambia claves de la configuración local del repo; `None` la borra
+    /// (REPO-13, HOOK-03).
+    SetLocalConfig {
+        entries: Vec<(String, Option<String>)>,
+    },
+    /// Repite una operación guardando antes los cambios locales en un stash
+    /// que se vuelve a aplicar al terminar (BR-03).
+    Autostash(Box<Operation>),
 }
 
 /// Worktree de una tarea que deshacer y rehacer quitan o vuelven a crear.
@@ -423,6 +442,10 @@ impl Operation {
                 t_with(key, &[("name", branch), ("base", base)])
             }
             Operation::DiscardTask { branch, .. } => one("ops.discard_task", branch),
+            Operation::StashPatch { .. } => t("ops.stash_patch"),
+            Operation::RewordHead { .. } => t("ops.reword_head"),
+            Operation::SetLocalConfig { .. } => t("ops.set_local_config"),
+            Operation::Autostash(op) => op.label(),
         }
     }
 
@@ -497,11 +520,18 @@ impl Operation {
             Operation::CreateTask { .. } => "create_task",
             Operation::MergeTask { .. } => "merge_task",
             Operation::DiscardTask { .. } => "discard_task",
+            Operation::StashPatch { .. } => "stash_patch",
+            Operation::RewordHead { .. } => "reword_head",
+            Operation::SetLocalConfig { .. } => "set_local_config",
+            Operation::Autostash(op) => op.kind(),
         }
     }
 
     /// Si mueve refs locales y debe ir al diario de deshacer.
     pub fn journaled(&self) -> bool {
+        if let Operation::Autostash(op) = self {
+            return op.journaled();
+        }
         matches!(
             self,
             Operation::Commit(_)
@@ -532,6 +562,7 @@ impl Operation {
                 | Operation::CreateTask { .. }
                 | Operation::MergeTask { .. }
                 | Operation::DiscardTask { .. }
+                | Operation::RewordHead { .. }
         )
     }
 
@@ -568,6 +599,9 @@ impl Operation {
 
     /// Usa la red (muestra progreso y se puede cancelar).
     pub fn is_network(&self) -> bool {
+        if let Operation::Autostash(op) = self {
+            return op.is_network();
+        }
         matches!(
             self,
             Operation::Fetch { .. }
@@ -582,6 +616,30 @@ impl Operation {
                 | Operation::FetchRefspec { .. }
                 | Operation::Unshallow
         )
+    }
+
+    /// Cómo se reparte el avance de sus etapas (SYNC-05).
+    pub fn progress_kind(&self) -> ProgressKind {
+        match self {
+            Operation::Autostash(op) => op.progress_kind(),
+            Operation::Fetch { .. }
+            | Operation::Pull(_)
+            | Operation::FetchRefspec { .. }
+            | Operation::Unshallow => ProgressKind::Fetch,
+            Operation::Push(_) | Operation::PushTag { .. } => ProgressKind::Push,
+            Operation::Checkout { .. } => ProgressKind::Checkout,
+            _ => ProgressKind::Other,
+        }
+    }
+
+    /// Se puede cancelar mientras corre: las de red y las que ejecutan hooks
+    /// que pueden tardar (HOOK-02).
+    pub fn is_cancelable(&self) -> bool {
+        match self {
+            Operation::Autostash(op) => op.is_cancelable(),
+            Operation::Commit(options) => !options.no_verify,
+            op => op.is_network(),
+        }
     }
 
     /// Ejecuta la operación (bloqueante: llamar desde un hilo de fondo).
@@ -605,7 +663,7 @@ impl Operation {
             } => git.apply_patch(patch, *cached, *reverse),
             Operation::Discard { tracked, untracked } => done(git.discard(tracked, untracked)),
             Operation::Ignore { pattern, untrack } => git.ignore(pattern, untrack),
-            Operation::Commit(options) => git.commit(options).map(|(_, out)| out),
+            Operation::Commit(options) => git.commit_cancelable(options, cancel),
             Operation::ComposeCommits { groups, options } => git
                 .commit_staged_in_groups(groups, options)
                 .map(|_| CmdOutput::default()),
@@ -618,7 +676,7 @@ impl Operation {
                 target,
                 detach,
                 changes,
-            } => git.checkout(target, *detach, *changes),
+            } => git.checkout_with_progress(target, *detach, *changes, cancel, on_progress),
             Operation::CheckoutRemote {
                 remote_branch,
                 changes,
@@ -761,6 +819,18 @@ impl Operation {
                 message,
             } => git.task_merge(branch, base, *mode, message),
             Operation::DiscardTask { path, branch, .. } => git.task_discard(path, branch),
+            Operation::StashPatch { patch, message } => {
+                done(git.stash_patch(patch, message.as_deref()))
+            }
+            Operation::RewordHead { message } => git.reword_head(message, false),
+            Operation::SetLocalConfig { entries } => done(git.set_local_config(entries)),
+            Operation::Autostash(op) => {
+                let git = git
+                    .clone()
+                    .with_config("rebase.autoStash", "true")
+                    .with_config("merge.autoStash", "true");
+                op.execute(&git, cancel, on_progress)
+            }
         }
     }
 }
@@ -831,6 +901,10 @@ pub struct RunningOp {
     pub progress: Option<Progress>,
     /// Usa la red y se puede cancelar.
     pub network: bool,
+    /// Se puede cancelar (las de red y las que ejecutan hooks).
+    pub cancelable: bool,
+    /// Avance total ponderado por etapas, en porcentaje (SYNC-05).
+    pub overall: Option<u8>,
 }
 
 /// Lo que se ejecuta en segundo plano.
@@ -856,6 +930,17 @@ impl Job {
 
     pub fn is_network(&self) -> bool {
         matches!(self, Job::Run(op) if op.is_network())
+    }
+
+    pub fn is_cancelable(&self) -> bool {
+        matches!(self, Job::Run(op) if op.is_cancelable())
+    }
+
+    pub fn progress_kind(&self) -> ProgressKind {
+        match self {
+            Job::Run(op) => op.progress_kind(),
+            Job::Restore { .. } => ProgressKind::Other,
+        }
     }
 }
 

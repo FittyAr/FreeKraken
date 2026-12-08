@@ -15,6 +15,7 @@ density = "normal"
 absolute_dates = false
 zoom = 1.0
 group_worktree_tabs = true
+notification_position = "top_right"
 
 [graph]
 show_refs = true
@@ -43,6 +44,11 @@ summary_limit = 72
 auto_fast_forward = true
 confirm_force_push = true
 prune_gone_branches = false
+follow_tags = false
+spell_check = true
+proxy = "system"
+credential_manager = false
+login_shell_env = true
 
 [hosting]
 refresh_minutes = 5

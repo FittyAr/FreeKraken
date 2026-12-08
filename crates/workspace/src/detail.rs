@@ -121,6 +121,12 @@ impl Workspace {
             None => Vec::new(),
         };
 
+        let is_head = self.active_tab().is_some_and(|tab| {
+            tab.repo
+                .read(cx)
+                .snapshot()
+                .is_some_and(|s| s.refs.head.oid() == Some(info.oid) && s.in_progress.is_none())
+        });
         v_flex()
             .p_3()
             .gap_3()
@@ -160,6 +166,19 @@ impl Workspace {
                             }),
                     )
                     .child(div().flex_1())
+                    // Editar el mensaje del último commit (COMMIT-07).
+                    .when(is_head, |this| {
+                        this.child(
+                            Button::new("reword-head")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Pencil))
+                                .label(t("detail.reword"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.prompt_reword_head(window, cx);
+                                })),
+                        )
+                    })
                     .when(self.settings.ai.enabled, |this| {
                         this.child(
                             Button::new("ai-explain")

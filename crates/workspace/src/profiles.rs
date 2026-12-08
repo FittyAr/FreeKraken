@@ -524,6 +524,7 @@ impl ProfileHost {
             Some(window),
             cx,
         );
+        freekraken_ui::set_notification_position(settings.appearance.notification_position, cx);
         services
             .crash_reports
             .set(settings.privacy.crash_reports.enabled);
