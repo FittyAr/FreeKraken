@@ -503,6 +503,13 @@ impl ProfileHost {
         let Some(profiles) = self.workspace.read(cx).services.profiles.clone() else {
             return;
         };
+        // Lo no guardado en el editor se decide antes de cambiar.
+        if self
+            .workspace
+            .update(cx, |ws, cx| ws.warn_unsaved_edits(window, cx))
+        {
+            return;
+        }
         let (mut services, settings) = match (profiles.load)(profile.as_deref()) {
             Ok(loaded) => loaded,
             Err(err) => {

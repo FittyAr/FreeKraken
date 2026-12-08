@@ -1,6 +1,8 @@
 //! Argumentos de la línea de comandos y enlaces `freekraken://`.
 //!
-//! - `freekraken://open?path=/ruta/al/repo` abre un repo.
+//! - `freekraken://open?path=/ruta/al/repo` (o `repo=`) abre un repo; con
+//!   `branch=`, `pr=` o `file=` además selecciona la rama en el grafo, abre
+//!   el PR en el panel derecho o el archivo en el editor integrado.
 //! - `freekraken://clone?url=https://…&branch=…` abre el diálogo de clonado
 //!   con la URL y, si se da, la rama (nunca clona sin confirmar).
 //! - En la línea de comandos: `freekraken [ruta…]`, `freekraken open
@@ -15,11 +17,43 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     /// Abrir una carpeta en una pestaña.
     Open(PathBuf),
+    /// Abrir una carpeta y mostrar algo de ella (al menos uno de los
+    /// destinos tiene valor).
+    Show { path: PathBuf, target: LinkTarget },
     /// Preparar el clonado de una URL (o `owner/nombre`, que el diálogo
     /// busca en las cuentas conectadas), con la rama si se pidió.
     Clone { url: String, branch: Option<String> },
     /// Solo traer la ventana al frente.
     Focus,
+}
+
+/// Qué mostrar de un repo al abrirlo desde un enlace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkTarget {
+    /// Rama (local o remota) que se selecciona en el grafo. No se hace
+    /// checkout: eso lo decide el usuario.
+    pub branch: Option<String>,
+    /// Número del PR que se abre en el panel derecho.
+    pub pr: Option<u64>,
+    /// Archivo (relativo al repo) que se abre en el editor integrado.
+    pub file: Option<PathBuf>,
+}
+
+impl LinkTarget {
+    /// Si no pide nada.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.branch.is_none() && self.pr.is_none() && self.file.is_none()
+    }
+}
+
+/// Ruta relativa dentro del repo: sin componentes `..`, raíz ni prefijo,
+/// para que un enlace no abra archivos de fuera.
+fn relative_file(file: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let path = PathBuf::from(file.trim().trim_start_matches(['/', '\\']));
+    let inside = path.components().all(|c| matches!(c, Component::Normal(_)));
+    (inside && path.components().next().is_some()).then_some(path)
 }
 
 /// Esquema de los enlaces.
@@ -38,7 +72,21 @@ pub fn parse_link(link: &str) -> Option<Request> {
             .filter(|v| !v.is_empty())
     };
     match url.host_str()? {
-        "open" => Some(Request::Open(PathBuf::from(param("path")?))),
+        "open" => {
+            let path = PathBuf::from(param("path").or_else(|| param("repo"))?);
+            let target = LinkTarget {
+                branch: param("branch")
+                    .map(|b| b.trim().to_owned())
+                    .filter(|b| !b.starts_with('-') && !b.chars().any(char::is_whitespace)),
+                pr: param("pr").and_then(|n| n.trim().trim_start_matches('#').parse().ok()),
+                file: param("file").as_deref().and_then(relative_file),
+            };
+            Some(if target.is_empty() {
+                Request::Open(path)
+            } else {
+                Request::Show { path, target }
+            })
+        }
         "clone" => clone_request(&param("url")?, param("branch")),
         "focus" => Some(Request::Focus),
         _ => None,
@@ -125,6 +173,40 @@ mod tests {
             })
         );
         assert_eq!(parse_link("freekraken://focus"), Some(Request::Focus));
+    }
+
+    #[test]
+    fn open_links_can_point_inside_the_repo() {
+        assert_eq!(
+            parse_link(
+                "freekraken://open?repo=%2Fr&branch=feature%2Fx&pr=%2342&file=src%2Fmain.rs"
+            ),
+            Some(Request::Show {
+                path: "/r".into(),
+                target: LinkTarget {
+                    branch: Some("feature/x".into()),
+                    pr: Some(42),
+                    file: Some("src/main.rs".into()),
+                },
+            })
+        );
+        // Lo que no es válido se descarta sin perder el resto.
+        assert_eq!(
+            parse_link(
+                "freekraken://open?path=%2Fr&branch=--force&pr=x&file=..%2F..%2Fetc%2Fpasswd"
+            ),
+            Some(Request::Open("/r".into()))
+        );
+        assert_eq!(
+            parse_link("freekraken://open?path=%2Fr&file=%2Fsrc%2Flib.rs"),
+            Some(Request::Show {
+                path: "/r".into(),
+                target: LinkTarget {
+                    file: Some("src/lib.rs".into()),
+                    ..LinkTarget::default()
+                },
+            })
+        );
     }
 
     #[test]

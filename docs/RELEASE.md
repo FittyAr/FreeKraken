@@ -91,3 +91,10 @@ cargo build --release -p freekraken --features msstore
 ```
 
 Esta variante no incluye el actualizador propio e ignora `[updates] check`.
+
+El flujo de release la empaqueta como MSIX con `scripts/msix.ps1` (manifiesto en `packaging/windows/msix/AppxManifest.xml`: registra `freekraken://` y el alias de ejecución `freekraken.exe`, que pone la CLI en el PATH) y la sube como artefacto `msstore-<target>`, sin publicarla en la release: el paquete se entrega a la tienda, que lo firma. La identidad del paquete sale de las variables del repositorio `MSIX_IDENTITY`, `MSIX_PUBLISHER` (el `CN=…` que da el Partner Center) y `MSIX_PUBLISHER_NAME`; sin ellas se usan valores de prueba. Para generarlo a mano en Windows (necesita `makeappx.exe` del SDK):
+
+```powershell
+cargo build --release --locked -p freekraken --features msstore
+./scripts/msix.ps1 -Version 0.4.0 -Exe target\release\freekraken.exe -OutDir dist-msix
+```

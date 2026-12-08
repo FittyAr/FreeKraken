@@ -47,6 +47,8 @@ pub enum PaletteMode {
     Repos,
     /// Solo ramas del repo activo: cambiar a una (BR-11).
     Branches,
+    /// Archivos del commit actual: abre su blame («Blame <archivo>»).
+    Blame,
 }
 
 /// Lo que hace una entrada al confirmarla.
@@ -58,6 +60,10 @@ enum Target {
     Commit(Oid),
     /// Historial de un archivo hasta este commit.
     FileHistory(Oid, PathBuf),
+    /// Blame de un archivo en este commit.
+    Blame(Oid, PathBuf),
+    /// Abrir la paleta en otro modo (comandos con parámetro).
+    Palette(PaletteMode),
     /// Cambiar a la rama local.
     Checkout(String),
     /// Cambiar a una rama remota (con su rama local de seguimiento).
@@ -165,6 +171,14 @@ impl Workspace {
             Target::FileHistory(start, path) => {
                 self.home.open = false;
                 self.open_file_history(start, path, window, cx);
+            }
+            Target::Blame(commit, path) => {
+                self.home.open = false;
+                self.open_blame(commit, path, window, cx);
+            }
+            Target::Palette(mode) => {
+                self.toggle_palette(mode, window, cx);
+                return;
             }
             Target::Checkout(name) => self.checkout_branch(&name, cx),
             Target::CheckoutRemote { remote, name } => self.checkout_remote(&remote, &name, cx),
@@ -277,14 +291,16 @@ impl Workspace {
             | "palette.new_task"
             | "palette.close_tab"
             | "palette.repo_settings"
-            | "palette.filter_refs" => tab.is_some(),
+            | "palette.filter_refs"
+            | "palette.blame_file"
+            | "palette.new_file" => tab.is_some(),
             _ => true,
         }
     }
 
     fn palette_entries(&self, mode: PaletteMode, cx: &gpui::App) -> Vec<Entry> {
-        if mode == PaletteMode::Files {
-            return self.file_entries(cx);
+        if matches!(mode, PaletteMode::Files | PaletteMode::Blame) {
+            return self.file_entries(mode, cx);
         }
         if mode == PaletteMode::Branches {
             return self.branch_entries(cx);
@@ -521,6 +537,18 @@ impl Workspace {
                     Box::new(crate::actions::AiResolveConflict),
                 ),
                 action(
+                    "palette.new_file",
+                    IconName::FilePlus,
+                    Box::new(crate::actions::NewFile),
+                ),
+                Entry {
+                    key: Some("palette.blame_file"),
+                    label: t("palette.blame_file"),
+                    detail: None,
+                    icon: IconName::FileText,
+                    target: Target::Palette(PaletteMode::Blame),
+                },
+                action(
                     "palette.switch_profile",
                     IconName::User,
                     Box::new(crate::actions::SwitchProfile),
@@ -731,8 +759,9 @@ impl Workspace {
         entries
     }
 
-    /// Archivos del commit seleccionado (o de HEAD).
-    fn file_entries(&self, cx: &gpui::App) -> Vec<Entry> {
+    /// Archivos del commit seleccionado (o de HEAD): abren su historial o,
+    /// en el modo `Blame`, su blame.
+    fn file_entries(&self, mode: PaletteMode, cx: &gpui::App) -> Vec<Entry> {
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
@@ -754,12 +783,23 @@ impl Workspace {
                 let name = path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                Entry {
-                    key: None,
-                    label: name,
-                    detail: Some(path.to_string_lossy().into_owned()),
-                    icon: IconName::File,
-                    target: Target::FileHistory(start, path),
+                let detail = Some(path.to_string_lossy().into_owned());
+                if mode == PaletteMode::Blame {
+                    Entry {
+                        key: None,
+                        label: t_with("palette.blame_of", &[("file", &name)]),
+                        detail,
+                        icon: IconName::FileText,
+                        target: Target::Blame(start, path),
+                    }
+                } else {
+                    Entry {
+                        key: None,
+                        label: name,
+                        detail,
+                        icon: IconName::File,
+                        target: Target::FileHistory(start, path),
+                    }
                 }
             })
             .collect()
@@ -842,6 +882,7 @@ impl Workspace {
             PaletteMode::Files => t("palette.files_placeholder"),
             PaletteMode::Repos => t("palette.repos_placeholder"),
             PaletteMode::Branches => t("palette.branches_placeholder"),
+            PaletteMode::Blame => t("palette.blame_placeholder"),
         };
         let (query_view, confirm_view, cancel_view, outside_view) =
             (view.clone(), view.clone(), view.clone(), view);

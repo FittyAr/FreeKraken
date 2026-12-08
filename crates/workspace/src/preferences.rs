@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use freekraken_i18n::{t, t_with};
 use freekraken_launcher::AppKind;
-use freekraken_settings::{AiProvider, Settings, ThemeChoice};
+use freekraken_settings::{AiProvider, Settings, TerminalCursor, ThemeChoice};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
@@ -962,6 +962,29 @@ impl Workspace {
                         ),
                     ))
                     .item(described(
+                        "prefs.terminal.font_family",
+                        f.text(
+                            |s| s.terminal.font_family.clone(),
+                            |s, v| s.terminal.font_family = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.terminal.cursor",
+                        f.choice(
+                            options(&[
+                                ("block", "prefs.terminal.cursor_block"),
+                                ("bar", "prefs.terminal.cursor_bar"),
+                                ("underline", "prefs.terminal.cursor_underline"),
+                            ]),
+                            |s| variant_key(&s.terminal.cursor),
+                            |s, v| {
+                                if let Some(c) = variant_from::<TerminalCursor>(v) {
+                                    s.terminal.cursor = c;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(described(
                         "prefs.terminal.announce_output",
                         f.switch(
                             |s| s.terminal.announce_output,
@@ -992,6 +1015,9 @@ impl Workspace {
                         f.choice(
                             options(&[
                                 ("anthropic", "prefs.ai.anthropic"),
+                                ("open_ai", "prefs.ai.openai"),
+                                ("gemini", "prefs.ai.gemini"),
+                                ("azure_open_ai", "prefs.ai.azure"),
                                 ("open_ai_compatible", "prefs.ai.compatible"),
                             ]),
                             |s| variant_key(&s.ai.provider),
@@ -1015,6 +1041,72 @@ impl Workspace {
                         f.button("prefs-ai-key", "prefs.ai.key_button", |ws, window, cx| {
                             ws.open_ai_key(None, window, cx);
                         }),
+                    ))
+                    .item(described(
+                        "prefs.ai.instructions",
+                        f.text(|s| s.ai.instructions.clone(), |s, v| s.ai.instructions = v),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.ai.models_title"))
+                    .description(t("prefs.ai.models_hint"))
+                    .item(item(
+                        "prefs.ai.model_commit",
+                        f.text(
+                            |s| s.ai.models.commit_message.clone(),
+                            |s, v| s.ai.models.commit_message = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.ai.model_explain",
+                        f.text(
+                            |s| s.ai.models.explain.clone(),
+                            |s, v| s.ai.models.explain = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.ai.model_pull_request",
+                        f.text(
+                            |s| s.ai.models.pull_request.clone(),
+                            |s, v| s.ai.models.pull_request = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.ai.model_compose",
+                        f.text(
+                            |s| s.ai.models.compose.clone(),
+                            |s, v| s.ai.models.compose = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.ai.model_conflicts",
+                        f.text(
+                            |s| s.ai.models.conflicts.clone(),
+                            |s, v| s.ai.models.conflicts = v,
+                        ),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.ai.privacy_title"))
+                    .item(described(
+                        "prefs.ai.preview",
+                        f.switch(|s| s.ai.preview, |s, v| s.ai.preview = v),
+                    ))
+                    .item(described(
+                        "prefs.ai.redact",
+                        f.switch(|s| s.ai.redact_secrets, |s, v| s.ai.redact_secrets = v),
+                    ))
+                    .item(described(
+                        "prefs.ai.usage",
+                        f.button(
+                            "prefs-ai-usage",
+                            "prefs.ai.usage_button",
+                            |ws, window, cx| {
+                                ws.show_ai_usage(window, cx);
+                            },
+                        ),
                     )),
             );
 
@@ -1148,7 +1240,7 @@ fn to_u32(value: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use freekraken_settings::{
-        AiProvider, AvatarStyle, Density, DiffLayout, PullStrategy, ThemeChoice,
+        AiProvider, AvatarStyle, Density, DiffLayout, PullStrategy, TerminalCursor, ThemeChoice,
     };
 
     use super::{variant_from, variant_key};
@@ -1163,6 +1255,12 @@ mod tests {
             variant_key(&PullStrategy::Rebase),
             variant_key(&AiProvider::Anthropic),
             variant_key(&AiProvider::OpenAiCompatible),
+            variant_key(&AiProvider::OpenAi),
+            variant_key(&AiProvider::Gemini),
+            variant_key(&AiProvider::AzureOpenAi),
+            variant_key(&TerminalCursor::Block),
+            variant_key(&TerminalCursor::Bar),
+            variant_key(&TerminalCursor::Underline),
             variant_key(&Density::Compact),
             variant_key(&Density::Comfortable),
             variant_key(&AvatarStyle::Initials),
@@ -1177,6 +1275,12 @@ mod tests {
                 "rebase",
                 "anthropic",
                 "open_ai_compatible",
+                "open_ai",
+                "gemini",
+                "azure_open_ai",
+                "block",
+                "bar",
+                "underline",
                 "compact",
                 "comfortable",
                 "initials",

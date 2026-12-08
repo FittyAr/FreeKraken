@@ -21,6 +21,7 @@ mod progress;
 mod rejection;
 mod runner;
 mod tasks;
+pub mod wsl;
 
 pub use advanced::{
     CloneOptions, ConflictSide, ConflictVersions, MergeMode, RebaseAction, RebaseStep, Sequence,

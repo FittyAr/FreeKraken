@@ -75,6 +75,7 @@ actions!(
         OpenInTerminal,
         RevealRepository,
         RunMaintenance,
+        NewFile,
         ChooseTheme,
         ShowWelcome,
         OpenTutorial,

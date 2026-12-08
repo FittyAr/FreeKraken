@@ -19,8 +19,8 @@ use figment2::providers::{Env, Format as _, Serialized, Toml};
 pub use model::*;
 pub use paths::AppPaths;
 pub use profiles::{
-    global_git_configs, identity_gitconfig, list_profiles, profile_avatar, profile_paths,
-    rename_profile, validate_profile_name,
+    global_git_configs, identity_gitconfig, keyring_service, list_profiles, profile_avatar,
+    profile_paths, rename_profile, validate_profile_name,
 };
 pub use watch::SettingsWatcher;
 

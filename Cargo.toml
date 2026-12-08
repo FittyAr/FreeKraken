@@ -61,6 +61,7 @@ thiserror = "2"
 # Serialización y configuración
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+regex = "1"
 getrandom = "0.3"
 toml = "1.2"
 toml_edit = "0.25"

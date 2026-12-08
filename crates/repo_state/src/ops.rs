@@ -185,6 +185,9 @@ pub enum Operation {
     LfsPull,
     /// `git maintenance run`.
     Maintenance,
+    /// Programa (`true`) o quita (`false`) el mantenimiento en segundo
+    /// plano del repo.
+    ScheduleMaintenance(bool),
     /// `git commit-graph write --reachable` (acelera el grafo).
     WriteCommitGraph,
     /// `git gc`.
@@ -430,6 +433,8 @@ impl Operation {
             Operation::UpdateSubmodules => t("ops.update_submodules"),
             Operation::LfsPull => t("ops.lfs_pull"),
             Operation::Maintenance => t("ops.maintenance"),
+            Operation::ScheduleMaintenance(true) => t("ops.schedule_maintenance"),
+            Operation::ScheduleMaintenance(false) => t("ops.unschedule_maintenance"),
             Operation::WriteCommitGraph => t("ops.write_commit_graph"),
             Operation::Gc => t("ops.gc"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
@@ -545,6 +550,7 @@ impl Operation {
             Operation::UpdateSubmodules | Operation::UpdateSubmodule(_) => "update_submodules",
             Operation::LfsPull => "lfs_pull",
             Operation::Maintenance => "maintenance",
+            Operation::ScheduleMaintenance(_) => "schedule_maintenance",
             Operation::WriteCommitGraph => "write_commit_graph",
             Operation::Gc => "gc",
             Operation::AddRemote { .. } => "add_remote",
@@ -820,6 +826,7 @@ impl Operation {
             Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
             Operation::Maintenance => git.maintenance(cancel, on_progress),
+            Operation::ScheduleMaintenance(enable) => git.schedule_maintenance(*enable),
             Operation::WriteCommitGraph => git.write_commit_graph(cancel, on_progress),
             Operation::Gc => git.gc(cancel, on_progress),
             Operation::AddRemote { name, url } => git.remote_add(name, url),

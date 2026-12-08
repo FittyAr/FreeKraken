@@ -63,10 +63,10 @@ impl GitCli {
         self
     }
 
-    /// Quita una variable puesta con [`Self::with_env`].
+    /// Sin la variable `key` que se había añadido con [`GitCli::with_env`].
     #[must_use]
-    pub fn without_env(mut self, key: &str) -> Self {
-        self.env.retain(|(k, _)| k != key);
+    pub fn without_env(mut self, key: impl AsRef<OsStr>) -> Self {
+        self.env.retain(|(k, _)| k.as_os_str() != key.as_ref());
         self
     }
 
@@ -91,12 +91,47 @@ impl GitCli {
     }
 
     fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
-        let mut cmd = Command::new(&self.program);
+        // En Windows, un repo dentro de WSL usa el `git` de su distribución.
+        let wsl = cfg!(windows)
+            .then(|| crate::wsl::wsl_path(&self.workdir))
+            .flatten()
+            .filter(|_| self.program == Path::new("git"));
+        let mut cmd = if let Some(path) = &wsl {
+            let mut cmd = Command::new("wsl.exe");
+            cmd.args(["-d", &path.distro, "--cd", &path.linux, "--exec", "git"]);
+            cmd
+        } else {
+            let mut cmd = Command::new(&self.program);
+            cmd.current_dir(&self.workdir);
+            cmd
+        };
         for (key, value) in &self.config {
             cmd.arg("-c").arg(format!("{key}={value}"));
         }
-        cmd.current_dir(&self.workdir)
-            .args(args)
+        if let Some(path) = &wsl {
+            {
+                cmd.args(
+                    args.iter()
+                        .map(|a| crate::wsl::translate_arg(a.as_ref(), &path.distro)),
+                );
+                let mut keys: Vec<&OsStr> = [
+                    "GIT_TERMINAL_PROMPT",
+                    "GIT_EDITOR",
+                    "GIT_SEQUENCE_EDITOR",
+                    "GIT_MERGE_AUTOEDIT",
+                    "GIT_LITERAL_PATHSPECS",
+                ]
+                .into_iter()
+                .map(OsStr::new)
+                .collect();
+                keys.extend(self.env.iter().map(|(k, _)| k.as_os_str()));
+                let existing = std::env::var_os("WSLENV");
+                cmd.env("WSLENV", crate::wsl::wslenv(existing.as_deref(), &keys));
+            }
+        } else {
+            cmd.args(args);
+        }
+        cmd
             // Nunca preguntar por la terminal ni abrir un editor.
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")

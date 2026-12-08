@@ -118,7 +118,7 @@ struct Section {
 
 /// Si `path` sigue siendo un repo: tiene `.git` (carpeta o archivo de un
 /// worktree) o es un repo bare.
-fn looks_like_repo(path: &std::path::Path) -> bool {
+pub(crate) fn looks_like_repo(path: &std::path::Path) -> bool {
     path.join(".git").exists() || (path.join("HEAD").is_file() && path.join("objects").is_dir())
 }
 
@@ -684,6 +684,34 @@ impl Workspace {
                 "bulk.pull_tip",
                 BulkAction::Pull,
             ))
+            .child({
+                let view = cx.entity();
+                let group = group.to_owned();
+                Button::new(("bulk-more", section))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Settings))
+                    .hint(t("bulk.more"))
+                    .disabled(busy)
+                    .dropdown_menu(move |menu, _, _| {
+                        type GroupAction =
+                            fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>);
+                        let entries: [(&str, GroupAction); 5] = [
+                            ("bulk.clone_many", Workspace::prompt_bulk_clone),
+                            ("bulk.locate", Workspace::locate_group),
+                            ("bulk.rename_group", Workspace::prompt_rename_group),
+                            ("bulk.remove_repos", Workspace::confirm_remove_group_repos),
+                            ("bulk.delete_group", Workspace::confirm_delete_group),
+                        ];
+                        entries.into_iter().fold(menu, |menu, (key, action)| {
+                            let (view, group) = (view.clone(), group.clone());
+                            menu.item(PopupMenuItem::new(t(key)).on_click(move |_, window, cx| {
+                                let group = group.clone();
+                                view.update(cx, |this, cx| action(this, group, window, cx));
+                            }))
+                        })
+                    })
+            })
             .into_any_element()
     }
 

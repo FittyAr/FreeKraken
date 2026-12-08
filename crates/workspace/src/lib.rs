@@ -10,6 +10,7 @@ mod about;
 pub mod actions;
 mod agents;
 mod ai;
+mod ai_privacy;
 mod ai_review;
 mod autocomplete;
 mod background;
@@ -56,6 +57,7 @@ mod ref_menu;
 mod repo_manager;
 mod repo_settings;
 mod repo_tools;
+mod restart;
 mod sequence;
 mod services;
 mod sidebar;
@@ -82,8 +84,8 @@ pub use palette::PaletteMode;
 pub use profiles::{ProfileHost, ProfileLoader, Profiles, WorkspaceEvent};
 pub use sequence::SequenceStep;
 pub use services::{
-    AskpassRequests, MemoryNotifier, NoticeClicks, Notifier, Services, SystemNotice, UpdateRunner,
-    UpdateSupport,
+    AskpassRequests, MemoryNotifier, NoticeClicks, Notifier, RestartHook, Services, SystemNotice,
+    UpdateEvents, UpdateRunner, UpdateSupport,
 };
 pub use tutorial::{TutorialProbe, TutorialStep, TutorialTarget};
 pub use view::Workspace;

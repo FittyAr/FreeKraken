@@ -129,6 +129,14 @@ fn parse_profile(name: &str) -> Result<String, String> {
     freekraken_settings::validate_profile_name(name)
 }
 
+/// Lo que es de la ventana y no del perfil: se conserva al cambiar de
+/// perfil.
+struct WindowHooks {
+    instance: SingleInstance,
+    update_events: freekraken_workspace::UpdateEvents,
+    restart: freekraken_workspace::RestartHook,
+}
+
 struct Bootstrap {
     services: Services,
     settings: Settings,
@@ -164,6 +172,101 @@ impl freekraken_telemetry::ActivitySink for ActivityRouter {
     }
 }
 
+/// Socket de la instancia única, que sigue al perfil en uso (`tx` es `None`
+/// con `--new-instance`).
+#[derive(Clone)]
+struct SingleInstance {
+    tx: Option<futures::channel::mpsc::UnboundedSender<Vec<freekraken_launcher::Request>>>,
+    listening: Arc<std::sync::Mutex<Option<freekraken_launcher::Listening>>>,
+}
+
+impl SingleInstance {
+    fn keep(&self, listening: freekraken_launcher::Listening) {
+        *self
+            .listening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listening);
+    }
+
+    /// Suelta el socket del perfil anterior y escucha en el de `data_dir`.
+    /// Si otra ventana ya tiene ese perfil, esta se queda sin socket.
+    fn follow(&self, data_dir: &Path) {
+        let Some(tx) = &self.tx else { return };
+        let mut slot = self
+            .listening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(slot.take());
+        let tx = tx.clone();
+        let on_request = move |requests| {
+            let _ = tx.unbounded_send(requests);
+        };
+        match freekraken_launcher::listen(data_dir, on_request) {
+            Ok(listening) => *slot = listening,
+            Err(err) => tracing::warn!(%err, "sin instancia única para el perfil"),
+        }
+    }
+}
+
+/// Reinicio tras una actualización: suelta la instancia única (para que la
+/// nueva no le pase sus peticiones a esta) y arranca el ejecutable instalado
+/// con el mismo directorio de datos y el perfil en uso, que restaura la
+/// sesión.
+fn restart_hook(
+    data_dir: Option<&Path>,
+    instance: SingleInstance,
+) -> freekraken_workspace::RestartHook {
+    let data_dir = data_dir.and_then(|dir| resolve_data_dir(dir).ok());
+    Arc::new(move |profile: Option<&str>| {
+        let exe = std::env::current_exe()?;
+        drop(
+            instance
+                .listening
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+        std::process::Command::new(exe)
+            .args(restart_args(data_dir.as_deref(), profile))
+            .spawn()
+            .map(drop)
+    })
+}
+
+/// Argumentos del reinicio: sin rutas, para que se restaure la sesión.
+fn restart_args(data_dir: Option<&Path>, profile: Option<&str>) -> Vec<std::ffi::OsString> {
+    let mut args = Vec::new();
+    if let Some(dir) = data_dir {
+        args.push("--data-dir".into());
+        args.push(dir.as_os_str().to_owned());
+    }
+    if let Some(profile) = profile {
+        args.push("--profile".into());
+        args.push(profile.into());
+    }
+    args
+}
+
+/// Almacenes del llavero del perfil en `paths`: cada perfil guarda sus
+/// tokens, claves de IA y credenciales de git aparte.
+fn keyring_stores(
+    paths: &AppPaths,
+    profile: Option<&str>,
+) -> (
+    Arc<dyn freekraken_hosting::TokenStore>,
+    Arc<dyn freekraken_ai::KeyStore>,
+    freekraken_askpass::SavedCredentials,
+) {
+    let service = freekraken_settings::keyring_service(paths, profile);
+    (
+        Arc::new(freekraken_hosting::KeyringStore::new(service.clone())),
+        Arc::new(freekraken_ai::KeyringKeys::new(service.clone())),
+        freekraken_askpass::SavedCredentials::new(Arc::new(
+            freekraken_askpass::KeyringSecrets::new(service),
+        )),
+    )
+}
+
 /// Ventana principal: barra de título propia y, en Linux, fondo transparente
 /// para la franja de sombra y redimensionado que deja el marco.
 fn window_options(cx: &gpui::App) -> WindowOptions {
@@ -182,6 +285,52 @@ fn window_options(cx: &gpui::App) -> WindowOptions {
         },
         ..TitleBar::window_options()
     }
+}
+
+impl WindowHooks {
+    /// Ganchos de la ventana y el emisor por el que el actualizador avisa
+    /// de la versión instalada.
+    fn new(
+        cli: &Cli,
+        instance: SingleInstance,
+    ) -> (Self, futures::channel::mpsc::UnboundedSender<String>) {
+        let (installed_tx, installed_rx) = futures::channel::mpsc::unbounded();
+        let hooks = Self {
+            update_events: freekraken_workspace::UpdateEvents::new(installed_rx),
+            restart: restart_hook(cli.data_dir.as_deref(), instance.clone()),
+            instance,
+        };
+        (hooks, installed_tx)
+    }
+}
+
+/// Instancia única: si ya hay una ventana para estos datos, se le pasan las
+/// peticiones y devuelve `None` (esta ejecución termina).
+fn single_instance(
+    cli: &Cli,
+    paths: &freekraken_settings::AppPaths,
+    requests: &[freekraken_launcher::Request],
+    incoming_tx: futures::channel::mpsc::UnboundedSender<Vec<freekraken_launcher::Request>>,
+) -> Option<SingleInstance> {
+    let instance = SingleInstance {
+        tx: (!cli.new_instance).then(|| incoming_tx.clone()),
+        listening: Arc::default(),
+    };
+    if let Some(tx) = &instance.tx {
+        let tx = tx.clone();
+        let on_request = move |requests| {
+            let _ = tx.unbounded_send(requests);
+        };
+        match freekraken_launcher::acquire(&paths.data_dir, requests, on_request) {
+            Ok(freekraken_launcher::Instance::Secondary) => return None,
+            Ok(freekraken_launcher::Instance::Primary(listening)) => instance.keep(listening),
+            // Sin socket se sigue sin instancia única.
+            Err(err) => eprintln_warning(&err),
+        }
+    }
+    // Solo quedan los emisores de la instancia: sin ella, el canal se cierra.
+    drop(incoming_tx);
+    Some(instance)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -210,26 +359,21 @@ fn main() -> anyhow::Result<()> {
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let requests = requests_of(&cli, &cwd)?;
-    // Instancia única: si ya hay una ventana para estos datos, se le pasan
-    // las peticiones y esta ejecución termina.
     let (incoming_tx, mut incoming) = futures::channel::mpsc::unbounded();
     let url_tx = incoming_tx.clone();
-    if !cli.new_instance {
-        let on_request = move |requests| {
-            let _ = incoming_tx.unbounded_send(requests);
-        };
-        match freekraken_launcher::acquire(&paths.data_dir, &requests, on_request) {
-            Ok(freekraken_launcher::Instance::Secondary) => return Ok(()),
-            Ok(freekraken_launcher::Instance::Primary) => {}
-            // Sin socket se sigue sin instancia única.
-            Err(err) => eprintln_warning(&err),
-        }
-    }
+    let Some(instance) = single_instance(&cli, &paths, &requests, incoming_tx) else {
+        return Ok(());
+    };
 
-    let boot = bootstrap(paths, root, cli.profile.clone())?;
+    let (window_hooks, installed_tx) = WindowHooks::new(&cli, instance);
+    let boot = bootstrap(paths, root, cli.profile.clone(), window_hooks)?;
     let services = boot.services.clone();
     let settings = boot.settings.clone();
-    updates::check_in_background(&settings.updates, services.paths.cache_dir.clone());
+    updates::check_in_background(
+        &settings.updates,
+        services.paths.cache_dir.clone(),
+        installed_tx,
+    );
     let restore = requests
         .iter()
         .all(|r| matches!(r, freekraken_launcher::Request::Focus));
@@ -267,13 +411,13 @@ fn main() -> anyhow::Result<()> {
                 return;
             }
         };
-        // Peticiones de otras ejecuciones (rutas, enlaces).
+        // Peticiones de otras ejecuciones (rutas, enlaces), al workspace del
+        // perfil en uso.
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while let Some(requests) = incoming.next().await {
                 let host = host.clone();
                 let _ = cx.update_window(handle, move |_, window, cx| {
-                    // Van al workspace del perfil en uso.
                     let workspace = host.read(cx).workspace().clone();
                     workspace.update(cx, |ws, cx| ws.handle_requests(requests, window, cx));
                 });
@@ -399,10 +543,13 @@ fn profile_loader(
     template: Services,
     router: ActivityRouter,
     collector: Option<Collector>,
+    instance: SingleInstance,
 ) -> freekraken_workspace::ProfileLoader {
     Arc::new(move |profile: Option<&str>| {
         let paths = freekraken_settings::profile_paths(&root, profile);
         let (settings, settings_error, db) = open_profile_data(&paths)?;
+        instance.follow(&paths.data_dir);
+        let (tokens, ai_keys, git_credentials) = keyring_stores(&paths, profile);
         if let Some(err) = settings_error {
             tracing::warn!(%err, "settings.toml inválido; se usan los valores por defecto");
         }
@@ -418,6 +565,9 @@ fn profile_loader(
             paths,
             db,
             askpass: None,
+            tokens,
+            ai_keys,
+            git_credentials,
             ..template.clone()
         };
         Ok((services, settings))
@@ -428,6 +578,7 @@ fn bootstrap(
     paths: AppPaths,
     root: AppPaths,
     profile: Option<String>,
+    hooks: WindowHooks,
 ) -> anyhow::Result<Bootstrap> {
     let (settings, settings_error, db) = open_profile_data(&paths)?;
 
@@ -474,6 +625,7 @@ fn bootstrap(
     let (askpass_env, askpass) = start_askpass();
     let cache_dir = paths.cache_dir.clone();
     let (notifier, notice_clicks) = notices::SystemNotifier::new();
+    let (tokens, ai_keys, git_credentials) = keyring_stores(&paths, profile.as_deref());
     let services = Services {
         usage,
         crash_reports,
@@ -486,17 +638,23 @@ fn bootstrap(
         git_env: askpass_env,
         git_trash: true,
         askpass,
-        tokens: std::sync::Arc::new(freekraken_hosting::KeyringStore),
-        ai_keys: std::sync::Arc::new(freekraken_ai::KeyringKeys),
-        git_credentials: freekraken_askpass::SavedCredentials::new(std::sync::Arc::new(
-            freekraken_askpass::KeyringSecrets,
-        )),
+        tokens,
+        ai_keys,
+        git_credentials,
         updates: updates::support(cache_dir),
         notifier: std::sync::Arc::new(notifier),
         notice_clicks: Some(notice_clicks),
         profiles: None,
+        update_events: Some(hooks.update_events),
+        restart: Some(hooks.restart),
     };
-    let load = profile_loader(root.clone(), services.clone(), router, collector);
+    let load = profile_loader(
+        root.clone(),
+        services.clone(),
+        router,
+        collector,
+        hooks.instance,
+    );
     let services = Services {
         profiles: Some(Profiles {
             root,
@@ -573,6 +731,16 @@ mod tests {
             freekraken_launcher::socket_name(&AppPaths::under(&a).data_dir),
             freekraken_launcher::socket_name(&AppPaths::under(&b).data_dir)
         );
+    }
+
+    #[test]
+    fn restarts_keep_the_data_dir_and_the_profile() {
+        assert!(restart_args(None, None).is_empty());
+        let args = restart_args(Some(Path::new("/datos")), Some("trabajo"));
+        let cli = Cli::try_parse_from(std::iter::once("freekraken".into()).chain(args)).unwrap();
+        assert_eq!(cli.data_dir.as_deref(), Some(Path::new("/datos")));
+        assert_eq!(cli.profile.as_deref(), Some("trabajo"));
+        assert!(cli.paths.is_empty() && cli.command.is_none());
     }
 
     #[test]

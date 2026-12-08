@@ -66,6 +66,7 @@ font_size = 13.0
 scrollback = 10000
 panel_height = 280.0
 announce_output = true
+cursor = "block"
 
 [updates]
 check = true
@@ -74,6 +75,8 @@ check = true
 enabled = false
 provider = "anthropic"
 acknowledged = false
+preview = false
+redact_secrets = true
 
 [privacy]
 remote_avatars = false

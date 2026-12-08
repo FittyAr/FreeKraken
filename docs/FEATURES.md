@@ -21,10 +21,10 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | REPO-11 | Clonar desde la lista de repos de una cuenta conectada (agrupados por propietario, archivados marcados) | 4 |
 | REPO-12 | Publicar un repo local en un proveedor (cuenta, organización, nombre, descripción, privado) | 4 |
 | REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, comportamiento de fork; hecho: identidad local, `core.hooksPath`, URL de remotos y abrir el .gitignore (paleta «Ajustes del repo»); pendiente: cuenta asignada y comportamiento de fork | 2 |
-| REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa; un repo puede estar en varios a la vez (clonar, localizar y quitar en masa pendientes) | 5 |
-| REPO-15 | Mantenimiento del repo (`git maintenance run`, gc); el mantenimiento programado (`git maintenance start`) pendiente | 5 |
+| REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa; renombrar y eliminar el grupo; un repo puede estar en varios a la vez | 5 |
+| REPO-15 | Mantenimiento del repo (`git maintenance run`, gc) y mantenimiento programado (`git maintenance start`/`unregister`) desde el menú de la pestaña | 5 |
 | REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa; pendiente: la herramienta de diff externa para todo el repo | 2 |
-| REPO-17 | Soporte de repos en WSL (Windows) | 5 |
+| REPO-17 | Soporte de repos en WSL (Windows): las carpetas `\\wsl.localhost\<distro>\…` usan el `git` de la distribución vía `wsl.exe` (rutas de los argumentos traducidas; rutas que devuelve git en Linux, como las de worktrees, aún sin traducir) | 5 |
 | REPO-18 | Soporte de repos shallow y de sparse checkout en modo cono (activar, editar carpetas, reaplicar, desactivar; también al clonar); indicador de clon superficial en la pestaña y «completar la historia» desde su menú | 3 |
 
 ## 2. Pestañas y ventana
@@ -39,7 +39,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | TAB-06 | Pestaña Launchpad fija a la izquierda | 4 |
 | TAB-07 | Barra de título propia con menú de la app en Windows y Linux; menú nativo en macOS | 0 |
 | TAB-08 | Zoom de 80 % a 300 % y pantalla completa | 0 |
-| TAB-09 | Instancia única: abrir una ruta o URL reenvía a la ventana existente | 5 |
+| TAB-09 | Instancia única: abrir una ruta o URL reenvía a la ventana existente; el socket sigue al perfil activo | 5 |
 
 ## 3. Grafo de commits
 
@@ -279,16 +279,16 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| CMD-01 | **Paleta de comandos** (Ctrl+P / F1): fuzzy, contextual según el estado del repo, con comandos parametrizados («Checkout <rama>», «Blame <archivo>», «Cambiar a perfil <nombre>»; «Blame <archivo>» pendiente) | 1 (completa en 5) |
+| CMD-01 | **Paleta de comandos** (Ctrl+P / F1): fuzzy, contextual según el estado del repo, con comandos parametrizados («Checkout <rama>», «Blame <archivo>», «Cambiar a perfil <nombre>») | 1 (completa en 5) |
 | CMD-02 | Buscador de repos (Ctrl+Shift+O dentro de la paleta) y breadcrumb de repo y rama con búsqueda | 1 |
-| TERM-01 | Terminal integrada por repo o worktree, con pestañas, autocompletado de comandos git, fuente, cursor y shell configurables, «matar todas»; con lector de pantalla expone el historial y anuncia la salida nueva (autocompletado, familia de fuente, cursor y «matar todas» pendientes) | 5 |
-| EDIT-01 | Editor integrado: editar, guardar (Ctrl+S), «guardar y stagear», encoding (con detección, y reabrir o guardar con otra elegida a mano), preview de Markdown, crear y borrar archivos (crear y borrar pendientes) | 5 |
+| TERM-01 | Terminal integrada por repo o worktree, con pestañas, autocompletado de comandos git (Ctrl+Espacio: subórdenes, ramas, etiquetas y remotos), fuente, cursor y shell configurables, «matar todas»; con lector de pantalla expone el historial y anuncia la salida nueva | 5 |
+| EDIT-01 | Editor integrado: editar, guardar (Ctrl+S), «guardar y stagear», encoding (con detección, y reabrir o guardar con otra elegida a mano), preview de Markdown, crear y borrar archivos; los cambios sin guardar se protegen al abrir otro archivo, cerrar la pestaña o la ventana, cambiar de perfil, reiniciar o salir | 5 |
 | EXT-01 | Editores externos detectados por SO (VS Code, VSCodium, Cursor, Zed, Sublime, JetBrains, Neovim, Kate, GNOME Text Editor, Emacs, Notepad++, Xcode, …) + editor personalizado (ruta + args con `%TARGET_PATH%`); «Abrir con…» | 2 |
 | EXT-02 | Shells y terminales externas detectadas por SO (GNOME Console, Konsole, Kitty, Alacritty, WezTerm, Ghostty, Windows Terminal, PowerShell, Git Bash, WSL, iTerm/Terminal, Warp, …) + personalizada | 2 |
 | EXT-03 | Herramientas de diff y merge externas (Beyond Compare, Meld, KDiff3, P4Merge, Kaleidoscope, FileMerge, Araxis, o la configurada en git) | 3 |
-| CLI-01 | CLI `freekraken [ruta]`, `freekraken open <ruta>`, `freekraken clone [-b rama] <url\|owner/name>` (abre el diálogo de clonado; `owner/name` se busca en las cuentas conectadas); instalación en el PATH (en Windows, pendiente) | 5 |
-| CLI-02 | Esquema de URL `freekraken://open?repo=…&branch=…&pr=…&file=…` (hoy: `open?path=…`, `clone?url=…&branch=…` y `focus`; `branch`, `pr` y `file` al abrir, pendientes) | 5 |
-| PROF-01 | Perfiles: ajustes, pestañas, integraciones e identidad git separados (un gitconfig global por perfil que incluye el del usuario); nombre, avatar e indicador en la barra de título; cambio rápido y renombrado (las claves del llavero aún se comparten entre perfiles) | 5 |
+| CLI-01 | CLI `freekraken [ruta]`, `freekraken open <ruta>`, `freekraken clone [-b rama] <url\|owner/name>` (abre el diálogo de clonado; `owner/name` se busca en las cuentas conectadas); instalación en el PATH (en Windows, desde el instalador o el alias de ejecución del paquete MSIX) | 5 |
+| CLI-02 | Esquema de URL `freekraken://open?repo=…&branch=…&pr=…&file=…` (también `path=`), `clone?url=…&branch=…` y `focus` | 5 |
+| PROF-01 | Perfiles: ajustes, pestañas, integraciones e identidad git separados (un gitconfig global por perfil que incluye el del usuario); nombre, avatar e indicador en la barra de título; cambio rápido y renombrado; llavero propio por perfil (sobrevive al renombrado) | 5 |
 | LOG-01 | **Activity Log**: pestañas Aplicación y Repositorio; timestamp, descripción, duración, salida de hooks; logging extendido | 0/2 |
 | LOG-02 | Ver logs, errores y rendimiento; exportar paquete de soporte | 0 |
 
@@ -296,13 +296,13 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| AI-01 | Proveedores: OpenAI, Anthropic, Gemini, Azure OpenAI, endpoint compatible con OpenAI (Ollama, LM Studio, OpenRouter); modelo por función; instrucciones personalizadas (hoy: Anthropic y endpoint compatible con OpenAI; el resto, pendiente) | 5 |
+| AI-01 | Proveedores: OpenAI, Anthropic, Gemini, Azure OpenAI, endpoint compatible con OpenAI (Ollama, LM Studio, OpenRouter); modelo por función; instrucciones personalizadas | 5 |
 | AI-02 | Generar mensaje de commit desde los cambios stageados (respeta el patrón de mensaje del repo); aviso antes de sobrescribir; botón de detener | 5 |
 | AI-03 | Explicar un commit, un rango, los cambios de trabajo o los cambios de una rama | 5 |
 | AI-04 | Generar título y descripción de PR; mensaje de stash | 5 |
 | AI-05 | Componer commits: dividir lo stageado en varios commits con mensajes, que el usuario revisa y edita, también por bloques (hunks) de un mismo archivo; se valida que cada archivo o bloque esté en un solo commit y se aplican sobre un índice temporal, sin tocar lo no stageado | 5 |
 | AI-06 | Ayuda con conflictos (ver CONF-08) | 5 |
-| AI-07 | Vista previa del contenido que se envía, con redacción de secretos; registro de uso local (pendiente: hoy solo el aviso de qué se envía y a quién) | 5 |
+| AI-07 | Vista previa del contenido que se envía, con redacción de secretos; registro de uso local (fecha, función, proveedor, modelo y tamaños; nunca el contenido) | 5 |
 
 ## 18. Preferencias
 
@@ -330,10 +330,10 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| ONB-01 | Bienvenida: conectar cuentas (opcional), configurar nombre y email de git, elegir tema y consentimiento de telemetría (conectar cuentas desde la bienvenida, pendiente) | 5 |
+| ONB-01 | Bienvenida: conectar cuentas (opcional), configurar nombre y email de git, elegir tema y consentimiento de telemetría | 5 |
 | ONB-02 | Vista sin repos: clonar, crear, añadir, tutorial | 1 |
 | ONB-03 | Repo tutorial guiado: stagear → commit → merge → push → rama → publicarla → integrarla como un PR, contra un remoto bare local, con la parte de la interfaz resaltada y avance al detectar el paso hecho | 5 |
-| UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda; en macOS se reemplaza el `.app` entero (aviso de reinicio pendiente) | 5 |
+| UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda; en macOS se reemplaza el `.app` entero; aviso con «Reiniciar ahora» tras actualizar; paquete MSIX para la tienda en el flujo de release | 5 |
 | UPD-02 | Diálogo «Acerca de» (paleta y versión de la barra de estado): versión, plataforma y git, enlaces de soporte, copiar la información para un reporte, buscar actualizaciones a mano, licencia propia y lista filtrable de librerías de terceros con su licencia | 5 |
 | ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar); hechos el lock file, el hook fallido, safe.directory y los cambios locales que se sobrescribirían; pendiente: git no encontrado, editor o shell no encontrado y fallo de la papelera | 2 |
 

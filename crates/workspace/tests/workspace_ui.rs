@@ -1177,6 +1177,55 @@ fn groups_run_bulk_actions(cx: &mut TestAppContext) {
     assert_eq!(ws.read_with(h.cx, |w, _| w.tab_count()), 2);
 }
 
+#[gpui::test]
+fn groups_clone_in_bulk_and_terminals_close_together(cx: &mut TestAppContext) {
+    use freekraken_workspace::BulkAction;
+
+    let upstream = sample_repo("origen");
+    let h = open_with_env(cx, git_env(&upstream));
+    let ws = h.workspace.clone();
+    let parent = tempfile::tempdir().unwrap();
+    let urls = vec![
+        upstream.path().display().to_string(),
+        "/no/existe/otro.git".to_owned(),
+    ];
+    ws.update_in(h.cx, |w, window, cx| {
+        w.run_bulk_clone(
+            "Nuevo".into(),
+            urls,
+            parent.path().to_path_buf(),
+            window,
+            cx,
+        );
+        assert_eq!(w.bulk_progress("Nuevo").map(|p| p.2), Some(2));
+    });
+    h.cx.run_until_parked();
+    let summary = ws.read_with(h.cx, |w, _| w.last_bulk().cloned()).unwrap();
+    assert_eq!(summary.action, BulkAction::Clone);
+    assert_eq!(summary.succeeded, 1);
+    assert_eq!(summary.failed.len(), 1);
+    let cloned = parent.path().join(upstream.path().file_name().unwrap());
+    assert!(cloned.join(".git").is_dir());
+    let known = ws.read_with(h.cx, |w, _| w.known_repos().to_vec());
+    assert!(
+        known
+            .iter()
+            .any(|r| std::path::Path::new(&r.path) == cloned && r.in_group("Nuevo"))
+    );
+
+    // «Matar todas» cierra las terminales de la pestaña y oculta el panel.
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![cloned], window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.new_terminal(window, cx);
+        w.new_terminal(window, cx);
+    });
+    assert_eq!(ws.read_with(h.cx, Workspace::terminal_titles).0.len(), 2);
+    ws.update_in(h.cx, Workspace::close_all_terminals);
+    assert!(!ws.read_with(h.cx, |w, _| w.is_terminal_open()));
+    assert!(ws.read_with(h.cx, Workspace::terminal_titles).0.is_empty());
+}
+
 /// Miles de archivos sin seguir no bloquean el panel del WIP: solo se
 /// construyen las filas visibles.
 #[gpui::test]

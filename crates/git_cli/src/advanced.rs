@@ -741,6 +741,38 @@ impl GitCli {
         )
     }
 
+    /// El mantenimiento programado lo lanza el sistema (cron, systemd,
+    /// launchd o el programador de tareas) con la configuración global del
+    /// usuario, no con la de un perfil: se registra siempre ahí.
+    fn for_scheduler(&self) -> Self {
+        self.clone().without_env("GIT_CONFIG_GLOBAL")
+    }
+
+    /// Programa el mantenimiento en segundo plano de este repo (`git
+    /// maintenance start`: lo registra y activa el programador del sistema)
+    /// o lo quita (`git maintenance unregister`, que no toca los demás).
+    pub fn schedule_maintenance(&self, enable: bool) -> Result<CmdOutput> {
+        let action = if enable { "start" } else { "unregister" };
+        self.for_scheduler().run(&["maintenance", action], None)
+    }
+
+    /// Si el repo está registrado para el mantenimiento programado
+    /// (`maintenance.repo` en la configuración global).
+    pub fn maintenance_scheduled(&self) -> bool {
+        let Ok(out) = self.for_scheduler().run(
+            &["config", "--global", "--get-all", "maintenance.repo"],
+            None,
+        ) else {
+            return false;
+        };
+        let Ok(top) = self.run(&["rev-parse", "--show-toplevel"], None) else {
+            return false;
+        };
+        let canonical = |p: &str| std::fs::canonicalize(p.trim()).ok();
+        let here = canonical(&top.stdout);
+        here.is_some() && out.stdout.lines().any(|line| canonical(line) == here)
+    }
+
     /// `git gc`: compacta los objetos y borra los inalcanzables caducados.
     pub fn gc(
         &self,

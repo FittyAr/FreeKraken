@@ -5,7 +5,8 @@ use std::sync::Mutex;
 
 use crate::{Account, HostError, Result};
 
-/// Servicio con el que se guardan las entradas del llavero.
+/// Servicio con el que se guardan las entradas del llavero del perfil
+/// predeterminado.
 const SERVICE: &str = "freekraken";
 
 /// Guarda y lee los tokens de las cuentas (y otros secretos, por clave).
@@ -26,9 +27,27 @@ pub trait TokenStore: Send + Sync {
     }
 }
 
-/// Llavero del sistema (Keychain, Credential Manager o Secret Service).
-#[derive(Debug, Default)]
-pub struct KeyringStore;
+/// Llavero del sistema (Keychain, Credential Manager o Secret Service),
+/// bajo el servicio del perfil.
+#[derive(Debug)]
+pub struct KeyringStore {
+    service: String,
+}
+
+impl Default for KeyringStore {
+    fn default() -> Self {
+        Self::new(SERVICE)
+    }
+}
+
+impl KeyringStore {
+    /// Llavero bajo `service` (uno por perfil).
+    pub fn new(service: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+        }
+    }
+}
 
 fn keyring_error(err: &keyring::Error) -> HostError {
     match err {
@@ -39,19 +58,19 @@ fn keyring_error(err: &keyring::Error) -> HostError {
 
 impl TokenStore for KeyringStore {
     fn get_key(&self, key: &str) -> Result<String> {
-        keyring::Entry::new(SERVICE, key)
+        keyring::Entry::new(&self.service, key)
             .and_then(|entry| entry.get_password())
             .map_err(|err| keyring_error(&err))
     }
 
     fn set_key(&self, key: &str, token: &str) -> Result<()> {
-        keyring::Entry::new(SERVICE, key)
+        keyring::Entry::new(&self.service, key)
             .and_then(|entry| entry.set_password(token))
             .map_err(|err| keyring_error(&err))
     }
 
     fn delete_key(&self, key: &str) -> Result<()> {
-        match keyring::Entry::new(SERVICE, key).and_then(|entry| entry.delete_credential()) {
+        match keyring::Entry::new(&self.service, key).and_then(|entry| entry.delete_credential()) {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(keyring_error(&err)),
         }

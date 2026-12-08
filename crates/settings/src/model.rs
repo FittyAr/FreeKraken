@@ -507,6 +507,24 @@ pub struct TerminalSettings {
     /// Con el lector de pantalla activo y la terminal enfocada, anunciar la
     /// salida nueva (tras una pausa breve y resumida si es larga).
     pub announce_output: bool,
+    /// Familia de la fuente. Sin valor, la monoespaciada del tema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Forma del cursor.
+    pub cursor: TerminalCursor,
+}
+
+/// Forma del cursor de la terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursor {
+    /// Bloque que invierte la celda.
+    #[default]
+    Block,
+    /// Barra vertical a la izquierda de la celda.
+    Bar,
+    /// Raya bajo la celda.
+    Underline,
 }
 
 impl Default for TerminalSettings {
@@ -517,6 +535,8 @@ impl Default for TerminalSettings {
             scrollback: 10_000,
             panel_height: 280.0,
             announce_output: true,
+            font_family: None,
+            cursor: TerminalCursor::Block,
         }
     }
 }
@@ -590,15 +610,55 @@ pub enum AiProvider {
     /// API de mensajes de Anthropic.
     #[default]
     Anthropic,
+    /// API de chat de `OpenAI`.
+    OpenAi,
+    /// Gemini de Google.
+    Gemini,
+    /// Azure `OpenAI`: `base_url` es el recurso
+    /// (`https://<recurso>.openai.azure.com`) y `model`, el despliegue.
+    AzureOpenAi,
     /// Cualquier servidor con la API de chat compatible con `OpenAI`
-    /// (modelos locales incluidos).
+    /// (modelos locales incluidos: Ollama, LM Studio, `OpenRouter`…).
     OpenAiCompatible,
+}
+
+/// Modelo de cada función del asistente. Sin valor, el general
+/// (`ai.model`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiModels {
+    /// Mensaje de commit y de stash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_message: Option<String>,
+    /// Explicar commits, rangos, ramas y cambios sin commitear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain: Option<String>,
+    /// Título y descripción de un PR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
+    /// Componer commits a partir de lo preparado.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose: Option<String>,
+    /// Ayuda con conflictos.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflicts: Option<String>,
+}
+
+impl AiModels {
+    /// Si no hay ningún modelo por función.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Asistente de IA con clave propia. Está apagado hasta que se activa; la
 /// clave se guarda en el llavero del sistema, nunca en este archivo.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "interruptores independientes del archivo de ajustes"
+)]
 pub struct AiSettings {
     /// Activa las acciones de IA (mensaje de commit, explicar commit,
     /// descripción de PR).
@@ -613,6 +673,35 @@ pub struct AiSettings {
     /// El usuario ya aceptó el aviso de que los cambios se envían al
     /// proveedor.
     pub acknowledged: bool,
+    /// Modelo por función (sustituye a `model` en esa función).
+    #[serde(skip_serializing_if = "AiModels::is_empty")]
+    pub models: AiModels,
+    /// Instrucciones propias que se añaden a las de cada petición (estilo,
+    /// convenciones del equipo, idioma de los mensajes…).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Muestra lo que se va a enviar y pide confirmación antes de cada
+    /// petición.
+    pub preview: bool,
+    /// Tapa los secretos reconocibles (claves privadas, tokens, contraseñas)
+    /// antes de enviar.
+    pub redact_secrets: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: AiProvider::default(),
+            model: None,
+            base_url: None,
+            acknowledged: false,
+            models: AiModels::default(),
+            instructions: None,
+            preview: false,
+            redact_secrets: true,
+        }
+    }
 }
 
 /// Cómo integrar los cambios remotos al hacer pull.

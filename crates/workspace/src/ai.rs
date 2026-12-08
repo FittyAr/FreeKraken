@@ -9,16 +9,19 @@
 //!
 //! Nada se envía hasta que el usuario lanza una acción y acepta el aviso de
 //! privacidad. Solo viaja lo que la acción necesita (diff y mensajes), nunca
-//! rutas del disco ni datos de la cuenta.
+//! rutas del disco ni datos de la cuenta. Antes de enviar se tapan los
+//! secretos reconocibles y, si se pidió, se muestra lo que se va a enviar
+//! para confirmarlo; cada petición se anota en el registro de uso local
+//! (sin el contenido).
 
 use std::path::PathBuf;
 
-use freekraken_ai::{AiError, Config, Provider, Request, prompts};
+use freekraken_ai::{AiError, Config, Provider, Redacted, Request, prompts};
 use freekraken_git::Oid;
 use freekraken_git_cli::{GitCli, StagedFile};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
-use freekraken_settings::AiProvider;
+use freekraken_settings::{AiProvider, AiSettings};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
 use gpui::component::text::TextView;
@@ -64,13 +67,50 @@ pub(crate) enum AiAction {
     ResolveConflict(PathBuf),
 }
 
+impl AiAction {
+    /// Función del asistente: decide el modelo (`ai.models`) y se anota en
+    /// el registro de uso.
+    pub(crate) fn feature(&self) -> &'static str {
+        match self {
+            Self::CommitMessage | Self::StashMessage => "commit_message",
+            Self::ExplainCommit(_)
+            | Self::ExplainRange { .. }
+            | Self::ExplainWorkingChanges
+            | Self::ExplainBranch => "explain",
+            Self::PullDescription { .. } => "pull_request",
+            Self::ComposeCommits => "compose",
+            Self::ResolveConflict(_) => "conflicts",
+        }
+    }
+}
+
+/// Modelo para `feature`: el propio de la función o el general.
+pub(crate) fn model_for<'a>(ai: &'a AiSettings, feature: &str) -> Option<&'a str> {
+    let models = &ai.models;
+    let specific = match feature {
+        "commit_message" => &models.commit_message,
+        "explain" => &models.explain,
+        "pull_request" => &models.pull_request,
+        "compose" => &models.compose,
+        "conflicts" => &models.conflicts,
+        _ => &None,
+    };
+    specific
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or(ai.model.as_deref())
+}
+
 /// Petición lista y lo que hace falta para usar la respuesta.
-struct Prepared {
-    request: Request,
+pub(crate) struct Prepared {
+    pub(crate) request: Request,
     /// Archivos preparados con sus bloques (componer commits).
     staged: Vec<StagedFile>,
     /// Bloques del archivo en conflicto.
     conflict_blocks: usize,
+    /// Secretos tapados en el contenido (`None`: no se redactó).
+    redacted: Option<Redacted>,
 }
 
 impl Prepared {
@@ -79,7 +119,24 @@ impl Prepared {
             request,
             staged: Vec::new(),
             conflict_blocks: 0,
+            redacted: None,
         }
+    }
+
+    /// Añade las instrucciones propias y tapa los secretos del contenido.
+    fn finish(mut self, ai: &AiSettings) -> Self {
+        self.request = self.request.with_instructions(ai.instructions.as_deref());
+        if ai.redact_secrets {
+            let redacted = freekraken_ai::redact_secrets(&self.request.user);
+            self.request.user.clone_from(&redacted.text);
+            self.redacted = Some(redacted);
+        }
+        self
+    }
+
+    /// Secretos tapados.
+    pub(crate) fn redacted_count(&self) -> usize {
+        self.redacted.as_ref().map_or(0, |r| r.count)
     }
 }
 
@@ -97,10 +154,31 @@ enum AiFailure {
     Ai(AiError),
 }
 
-fn provider(setting: AiProvider) -> Provider {
+pub(crate) fn provider(setting: AiProvider) -> Provider {
     match setting {
         AiProvider::Anthropic => Provider::Anthropic,
+        AiProvider::OpenAi => Provider::OpenAi,
+        AiProvider::Gemini => Provider::Gemini,
+        AiProvider::AzureOpenAi => Provider::AzureOpenAi,
         AiProvider::OpenAiCompatible => Provider::OpenAiCompatible,
+    }
+}
+
+/// Nombre del destino de los datos para los avisos: el proveedor o, con un
+/// servidor propio, su URL.
+pub(crate) fn destination(ai: &AiSettings) -> String {
+    match ai.provider {
+        AiProvider::Anthropic => "Anthropic".to_owned(),
+        AiProvider::OpenAi => "OpenAI".to_owned(),
+        AiProvider::Gemini => "Google Gemini".to_owned(),
+        AiProvider::AzureOpenAi => ai
+            .base_url
+            .clone()
+            .unwrap_or_else(|| "Azure OpenAI".to_owned()),
+        AiProvider::OpenAiCompatible => ai
+            .base_url
+            .clone()
+            .unwrap_or_else(|| t("ai.compatible_server")),
     }
 }
 
@@ -293,6 +371,7 @@ fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Prep
                 request: prompts::compose_commits(&files, &diff, language),
                 staged,
                 conflict_blocks: 0,
+                redacted: None,
             })
         }
         AiAction::ResolveConflict(path) => {
@@ -314,6 +393,7 @@ fn build_request(action: &AiAction, git: &GitCli, language: &str) -> Result<Prep
                 ),
                 staged: Vec::new(),
                 conflict_blocks: blocks,
+                redacted: None,
             })
         }
         AiAction::CommitMessage | AiAction::ExplainCommit(_) | AiAction::PullDescription { .. } => {
@@ -435,7 +515,8 @@ impl Workspace {
         self.ai_busy
     }
 
-    /// Lanza `action`: pide el permiso o la clave si faltan.
+    /// Lanza `action`: pide el permiso o la clave si faltan, prepara la
+    /// petición y, si se pidió la vista previa, la muestra antes de enviarla.
     pub(crate) fn run_ai(&mut self, action: AiAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.ai_busy {
             return;
@@ -448,7 +529,8 @@ impl Workspace {
             return;
         }
         let provider = provider(ai.provider);
-        let config = match Config::resolve(provider, ai.model.as_deref(), ai.base_url.as_deref()) {
+        let model = model_for(&ai, action.feature());
+        let config = match Config::resolve(provider, model, ai.base_url.as_deref()) {
             Ok(config) => config,
             Err(err) => {
                 crate::view::notify_error(window, error_text(&err), cx);
@@ -459,15 +541,88 @@ impl Workspace {
         let keys = self.services.ai_keys.clone();
         let language = freekraken_ai::language_name(&freekraken_i18n::locale());
         let job = action.clone();
+        let settings = ai.clone();
         let task = cx.background_spawn(async move {
             let key = keys.get(provider).map_err(AiFailure::Ai)?;
             if provider.requires_key() && key.as_deref().is_none_or(|k| k.trim().is_empty()) {
                 return Err(AiFailure::NeedsKey);
             }
-            let prepared = build_request(&job, &git, language).map_err(AiFailure::Git)?;
-            let text = freekraken_ai::complete(&config, key.as_deref(), &prepared.request)
-                .map_err(AiFailure::Ai)?;
-            Ok(Answer {
+            let prepared = build_request(&job, &git, language)
+                .map_err(AiFailure::Git)?
+                .finish(&settings);
+            Ok((prepared, key))
+        });
+        self.ai_busy = true;
+        self.ai_generation += 1;
+        let generation = self.ai_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ai_generation != generation {
+                    return;
+                }
+                this.ai_busy = false;
+                match result {
+                    Ok((prepared, key)) if ai.preview => {
+                        this.preview_ai(action, repo, config, key, prepared, window, cx);
+                    }
+                    Ok((prepared, key)) => {
+                        this.send_ai(action, repo, config, key, prepared, window, cx);
+                    }
+                    Err(AiFailure::NeedsKey) => this.open_ai_key(Some(action), window, cx),
+                    Err(AiFailure::Git(err)) => crate::view::notify_error(window, err, cx),
+                    Err(AiFailure::Ai(err)) => {
+                        crate::view::notify_error(window, error_text(&err), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Envía la petición ya preparada, anota el uso y entrega la respuesta.
+    #[allow(clippy::too_many_arguments, reason = "estado de una petición")]
+    pub(crate) fn send_ai(
+        &mut self,
+        action: AiAction,
+        repo: Entity<Repository>,
+        config: Config,
+        key: Option<String>,
+        prepared: Prepared,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ai_busy {
+            return;
+        }
+        let db = self.services.db.clone();
+        let feature = action.feature();
+        let task = cx.background_spawn(async move {
+            let result = freekraken_ai::complete(&config, key.as_deref(), &prepared.request);
+            let received = result.as_ref().map_or(0, String::len);
+            let usage = freekraken_db::ai_usage::NewAiUsage {
+                at_ms: freekraken_db::now_ms(),
+                feature: feature.to_owned(),
+                provider: config.provider.id().to_owned(),
+                model: config.model.clone(),
+                sent_bytes: i64::try_from(prepared.request.size()).unwrap_or(i64::MAX),
+                received_bytes: i64::try_from(received).unwrap_or(i64::MAX),
+                redacted: i32::try_from(prepared.redacted_count()).unwrap_or(i32::MAX),
+                ok: result.is_ok(),
+            };
+            if let Err(err) = freekraken_db::ai_usage::insert(&db, &usage) {
+                tracing::warn!(%err, "no se pudo anotar el uso de la IA");
+            }
+            let text = result?;
+            // Una resolución de conflicto se escribe en el archivo: recupera
+            // los secretos que se taparon (nunca salieron del equipo).
+            let text = match (&prepared.redacted, feature) {
+                (Some(redacted), "conflicts") => redacted.restore(&text),
+                _ => text,
+            };
+            Ok::<_, AiError>(Answer {
                 text,
                 staged: prepared.staged,
                 conflict_blocks: prepared.conflict_blocks,
@@ -487,11 +642,7 @@ impl Workspace {
                 this.ai_busy = false;
                 match result {
                     Ok(answer) => this.deliver_ai(action, &repo, &answer, window, cx),
-                    Err(AiFailure::NeedsKey) => this.open_ai_key(Some(action), window, cx),
-                    Err(AiFailure::Git(err)) => crate::view::notify_error(window, err, cx),
-                    Err(AiFailure::Ai(err)) => {
-                        crate::view::notify_error(window, error_text(&err), cx);
-                    }
+                    Err(err) => crate::view::notify_error(window, error_text(&err), cx),
                 }
                 cx.notify();
             });
@@ -612,14 +763,7 @@ impl Workspace {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
-        let ai = &self.settings.ai;
-        let provider_name = match ai.provider {
-            AiProvider::Anthropic => "Anthropic".to_owned(),
-            AiProvider::OpenAiCompatible => ai
-                .base_url
-                .clone()
-                .unwrap_or_else(|| t("ai.compatible_server")),
-        };
+        let provider_name = destination(&self.settings.ai);
         let description = t_with("ai.consent_body", &[("provider", &provider_name)]);
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {

@@ -36,6 +36,33 @@ pub fn profile_paths(root: &AppPaths, profile: Option<&str>) -> AppPaths {
     }
 }
 
+/// Servicio del llavero del sistema de un perfil. El predeterminado usa
+/// `freekraken`, como siempre; cada perfil, `freekraken-perfil-<id>`, con
+/// un identificador que se crea la primera vez y se guarda en su carpeta
+/// (`keyring-id`), así que renombrar el perfil no pierde los tokens ni las
+/// claves. Si no se puede guardar, se usa el nombre del perfil.
+pub fn keyring_service(paths: &AppPaths, profile: Option<&str>) -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let Some(name) = profile else {
+        return "freekraken".to_owned();
+    };
+    let file = paths.config_dir.join("keyring-id");
+    let valid = |id: &str| id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit());
+    let id = match std::fs::read_to_string(&file) {
+        Ok(id) if valid(id.trim()) => Some(id.trim().to_owned()),
+        _ => {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write(name.as_bytes());
+            let id = format!("{:016x}", hasher.finish());
+            std::fs::create_dir_all(&paths.config_dir)
+                .and_then(|()| std::fs::write(&file, &id))
+                .ok()
+                .map(|()| id)
+        }
+    };
+    format!("freekraken-perfil-{}", id.as_deref().unwrap_or(name))
+}
+
 /// Perfiles creados (sin el predeterminado), en orden alfabético.
 pub fn list_profiles(root: &AppPaths) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root.data_dir.join("profiles")) else {
@@ -136,6 +163,24 @@ pub fn identity_gitconfig(name: &str, email: &str, includes: &[PathBuf]) -> Stri
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn each_profile_has_its_own_stable_keyring_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AppPaths::under(dir.path());
+        assert_eq!(keyring_service(&root, None), "freekraken");
+        let work = profile_paths(&root, Some("trabajo"));
+        let first = keyring_service(&work, Some("trabajo"));
+        assert!(first.starts_with("freekraken-perfil-"), "{first}");
+        assert_eq!(keyring_service(&work, Some("trabajo")), first);
+        let home = profile_paths(&root, Some("casa"));
+        assert_ne!(keyring_service(&home, Some("casa")), first);
+        // Renombrado: la carpeta (y su identificador) se conserva.
+        let profiles = root.data_dir.join("profiles");
+        std::fs::rename(profiles.join("trabajo"), profiles.join("empleo")).unwrap();
+        let renamed = profile_paths(&root, Some("empleo"));
+        assert_eq!(keyring_service(&renamed, Some("empleo")), first);
+    }
 
     #[test]
     fn names_are_checked() {

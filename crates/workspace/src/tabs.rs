@@ -498,6 +498,7 @@ impl Workspace {
                 self.plugins_on_snapshot(repo, cx);
                 self.agents_on_snapshot(repo, cx);
                 self.daily_on_snapshot(repo, cx);
+                self.apply_pending_links(repo, window, cx);
             }
             // La comparación con el árbol de trabajo se recalculó.
             RepoEvent::DetailChanged => self.reload_workdir_diff(repo, window, cx),
@@ -822,6 +823,16 @@ impl Workspace {
 
     pub fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
+            return;
+        }
+        // Con cambios sin guardar en su editor, primero se decide qué hacer.
+        if self.tabs[ix].editor.read(cx).is_dirty(cx) {
+            if self.active != Some(ix) {
+                self.activate_tab(ix, window, cx);
+            }
+            let editor = self.tabs[ix].editor.clone();
+            editor.update(cx, freekraken_editor_view::FileEditor::close);
+            crate::view::notify_warning(window, t("editor.unsaved_warning"), cx);
             return;
         }
         let tab = self.tabs.remove(ix);

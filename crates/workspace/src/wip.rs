@@ -1688,6 +1688,20 @@ fn wip_file_menu(
                         this.open_in_editor(absolute, window, cx);
                     }
                 }),
+            ))
+            .item(item(
+                t("editor.delete_file"),
+                Rc::new({
+                    let p = p.clone();
+                    move |this, window, cx| {
+                        if let Some(root) = this
+                            .active_tab()
+                            .map(|t| t.repo.read(cx).path().to_path_buf())
+                        {
+                            this.confirm_delete_file(root.join(&p), window, cx);
+                        }
+                    }
+                }),
             ));
     }
     let (label, action) = match side {

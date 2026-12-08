@@ -53,6 +53,38 @@ pub struct Services {
     /// Perfiles entre los que se puede cambiar sin reiniciar (`None`: no se
     /// puede, como en los tests).
     pub profiles: Option<crate::profiles::Profiles>,
+    /// Versiones que el actualizador dejó instaladas en segundo plano (para
+    /// avisar de que hay que reiniciar).
+    pub update_events: Option<UpdateEvents>,
+    /// Reinicia la app con la versión instalada (`None`: no se puede).
+    pub restart: Option<RestartHook>,
+}
+
+/// Arranca otra vez la app en el perfil indicado (`None`: el
+/// predeterminado) tras soltar la instancia única; quien llama cierra
+/// después la ventana.
+pub type RestartHook = Arc<dyn Fn(Option<&str>) -> std::io::Result<()> + Send + Sync>;
+
+/// Cola de versiones instaladas en segundo plano; la toma la primera
+/// ventana.
+#[derive(Clone)]
+pub struct UpdateEvents(Arc<std::sync::Mutex<Option<UnboundedReceiver<String>>>>);
+
+impl UpdateEvents {
+    pub fn new(rx: UnboundedReceiver<String>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(rx))))
+    }
+
+    pub(crate) fn take(&self) -> Option<UnboundedReceiver<String>> {
+        self.0.lock().ok()?.take()
+    }
+
+    /// Devuelve la cola (la ventana que la tenía cambió de perfil).
+    pub(crate) fn put_back(&self, rx: UnboundedReceiver<String>) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(rx);
+        }
+    }
 }
 
 /// Aviso del sistema operativo.
@@ -168,6 +200,8 @@ impl Services {
             notifier: Arc::new(MemoryNotifier::default()),
             notice_clicks: None,
             profiles: None,
+            update_events: None,
+            restart: None,
         })
     }
 }

@@ -2627,6 +2627,7 @@ version = "0.3.0"
 dependencies = [
  "keyring",
  "pretty_assertions",
+ "regex",
  "serde_json",
  "thiserror 2.0.21",
  "ureq",
@@ -2992,6 +2993,7 @@ name = "freekraken-terminal-view"
 version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
+ "freekraken-complete",
  "freekraken-i18n",
  "futures",
  "gpui-kit",

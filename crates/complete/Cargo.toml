@@ -1,6 +1,6 @@
 [package]
 name = "freekraken-complete"
-description = "Autocompletado de menciones (@), referencias a issues y PRs (#) y emoji (:) en textos, sin GPUI."
+description = "Autocompletado de menciones (@), referencias (#), emoji (:) y órdenes git, sin GPUI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
