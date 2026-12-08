@@ -12,6 +12,7 @@ use freekraken_ui::{ButtonHint as _, IconName};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{Icon, Sizable as _};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, Context, IntoElement as _, PathPromptOptions, Window};
 
 use crate::Workspace;
@@ -245,7 +246,13 @@ impl Workspace {
     /// Selector de worktrees en la barra (WT-02): solo si el repo activo
     /// tiene más de uno. Cada entrada dice su rama, si tiene cambios y la
     /// distancia al upstream; elegir uno lo abre (o salta a su pestaña).
-    pub(crate) fn render_worktree_selector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Devuelve también el texto visible: si el nombre del worktree es el
+    /// de la pestaña (`tab_title`), el botón muestra solo el icono.
+    pub(crate) fn render_worktree_selector(
+        &self,
+        tab_title: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, String)> {
         let tab = self.active_tab()?;
         let snapshot = tab.repo.read(cx).snapshot()?.clone();
         if snapshot.refs.worktrees.len() < 2 {
@@ -278,34 +285,35 @@ impl Workspace {
             })
             .collect();
         let shown = current.as_deref().map_or_else(String::new, worktree_name);
+        let shown = if shown == tab_title {
+            String::new()
+        } else {
+            crate::view::short_label(&shown, crate::view::BREADCRUMB_CHARS)
+        };
         let view = cx.entity();
-        Some(
-            Button::new("breadcrumb-worktree")
-                .ghost()
-                .small()
-                .icon(Icon::new(IconName::Folders))
-                .label(crate::view::short_label(
-                    &shown,
-                    crate::view::BREADCRUMB_CHARS,
-                ))
-                .hint(t("worktree.selector"))
-                .dropdown_menu(move |menu, _, _| {
-                    items.iter().fold(menu, |menu, (path, label, current)| {
-                        let (view, path) = (view.clone(), path.clone());
-                        menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(*current)
-                                .on_click(move |_, window, cx| {
-                                    let path = path.clone();
-                                    view.update(cx, |this, cx| {
-                                        this.open_paths(vec![path], window, cx);
-                                    });
-                                }),
-                        )
-                    })
+        let button = Button::new("breadcrumb-worktree")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Folders))
+            .when(!shown.is_empty(), |b| b.label(shown.clone()))
+            .hint(t("worktree.selector"))
+            .dropdown_menu(move |menu, _, _| {
+                items.iter().fold(menu, |menu, (path, label, current)| {
+                    let (view, path) = (view.clone(), path.clone());
+                    menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(*current)
+                            .on_click(move |_, window, cx| {
+                                let path = path.clone();
+                                view.update(cx, |this, cx| {
+                                    this.open_paths(vec![path], window, cx);
+                                });
+                            }),
+                    )
                 })
-                .into_any_element(),
-        )
+            })
+            .into_any_element();
+        Some((button, shown))
     }
 }
 

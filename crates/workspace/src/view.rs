@@ -791,7 +791,9 @@ impl Workspace {
 
     /// Migas «repo › rama» de la barra (CMD-02, BR-11): el repo abre el
     /// selector de repos (Ctrl+Mayús+O) y la rama, el de ramas.
-    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Devuelve también el ancho estimado de sus textos (ver
+    /// [`toolbar_needs_compact`]).
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
         // Los botones de la ruta no recortan su texto: un nombre largo de repo,
         // worktree o rama se acorta aquí.
         let ix = self.active?;
@@ -804,54 +806,56 @@ impl Workspace {
         });
         let focus = self.focus_handle.clone();
         let focus_branch = self.focus_handle.clone();
-        Some(
-            h_flex()
-                .gap_0p5()
-                .min_w_0()
-                // Si aun así no cabe, se recorta en lugar de pintarse encima
-                // de los botones de al lado.
-                .overflow_hidden()
+        let repo_label = short_label(&title, BREADCRUMB_CHARS);
+        let branch_label = branch.map(|b| short_label(&b, BREADCRUMB_CHARS));
+        let worktree = self.render_worktree_selector(&title, cx);
+        let width = crumbs_width(
+            std::iter::once(repo_label.as_str())
+                .chain(worktree.as_ref().map(|(_, l)| l.as_str()))
+                .chain(branch_label.as_deref()),
+        );
+        let element = h_flex()
+            .gap_0p5()
+            .min_w_0()
+            // Si aun así no cabe, se recorta en lugar de pintarse encima
+            // de los botones de al lado.
+            .overflow_hidden()
+            .child(
+                Button::new("breadcrumb-repo")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::FolderGit2))
+                    .label(repo_label)
+                    .hint(t("toolbar.switch_repo"))
+                    .on_click(move |_, window, cx| {
+                        dispatch_from(&focus, &crate::actions::SwitchRepository, window, cx);
+                    }),
+            )
+            .children(worktree.map(|(button, _)| button))
+            .when_some(branch_label, |this, branch| {
+                this.child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                )
                 .child(
-                    Button::new("breadcrumb-repo")
+                    Button::new("breadcrumb-branch")
                         .ghost()
                         .small()
-                        .icon(Icon::new(IconName::FolderGit2))
-                        .label(short_label(&title, BREADCRUMB_CHARS))
-                        .hint(t("toolbar.switch_repo"))
+                        .icon(Icon::new(IconName::GitBranch))
+                        .label(branch)
+                        .hint(t("toolbar.switch_branch"))
                         .on_click(move |_, window, cx| {
-                            dispatch_from(&focus, &crate::actions::SwitchRepository, window, cx);
+                            dispatch_from(&focus_branch, &crate::actions::SwitchBranch, window, cx);
                         }),
                 )
-                .children(self.render_worktree_selector(cx))
-                .when_some(branch, |this, branch| {
-                    this.child(
-                        Icon::new(IconName::ChevronRight)
-                            .xsmall()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        Button::new("breadcrumb-branch")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::GitBranch))
-                            .label(short_label(&branch, BREADCRUMB_CHARS))
-                            .hint(t("toolbar.switch_branch"))
-                            .on_click(move |_, window, cx| {
-                                dispatch_from(
-                                    &focus_branch,
-                                    &crate::actions::SwitchBranch,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
-                })
-                .into_any_element(),
-        )
+            })
+            .into_any_element();
+        Some((element, width))
     }
 
     #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab().map(|tab| tab.repo.read(cx));
         let has_repo = active.is_some();
         // Con la vista jj a la vista, Deshacer y Rehacer usan su operation log.
@@ -867,6 +871,15 @@ impl Workspace {
         let dirty = active
             .and_then(|r| r.snapshot())
             .is_some_and(|s| !s.working.is_clean());
+        let breadcrumb = self.render_breadcrumb(cx);
+        // Con nombres largos o la ventana estrecha, los botones del centro
+        // muestran solo su icono (con el nombre en el tooltip) para dejar
+        // sitio a la ruta.
+        let compact = toolbar_needs_compact(
+            f32::from(window.viewport_size().width),
+            breadcrumb.as_ref().map_or(0.0, |(_, width)| *width),
+            TOOL_LABELS.iter().map(|key| t(key)),
+        );
         let focus = self.focus_handle.clone();
         let tool = |id: &'static str,
                     icon: IconName,
@@ -874,18 +887,21 @@ impl Workspace {
                     tooltip: Option<String>,
                     enabled: bool,
                     action: Box<dyn gpui::Action>| {
-            Button::new(id)
+            let button = Button::new(id)
                 .debug_selector(move || format!("toolbar-{id}"))
                 .ghost()
                 .small()
                 .icon(Icon::new(icon))
-                .label(t(label))
-                .disabled(!enabled)
-                .when_some(tooltip, Button::tooltip)
-                .on_click({
-                    let focus = focus.clone();
-                    move |_, window, cx| dispatch_from(&focus, action.as_ref(), window, cx)
-                })
+                .disabled(!enabled);
+            let button = match (compact, tooltip) {
+                (false, tooltip) => button.label(t(label)).when_some(tooltip, Button::tooltip),
+                (true, Some(tooltip)) => button.accessibility_label(t(label)).tooltip(tooltip),
+                (true, None) => button.hint(t(label)),
+            };
+            button.on_click({
+                let focus = focus.clone();
+                move |_, window, cx| dispatch_from(&focus, action.as_ref(), window, cx)
+            })
         };
         let undo_tip = undo.as_ref().map(|l| t_with("ops.undo", &[("name", l)]));
         let redo_tip = redo.as_ref().map(|l| t_with("ops.redo", &[("name", l)]));
@@ -907,7 +923,7 @@ impl Workspace {
                         this.on_toggle_left(&ToggleLeftPanel, window, cx);
                     })),
             )
-            .children(self.render_breadcrumb(cx))
+            .children(breadcrumb.map(|(element, _)| element))
             .child(div().w(px(1.)).h(px(20.)).bg(cx.theme().border))
             .child(tool(
                 "undo",
@@ -987,7 +1003,8 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::SquareTerminal))
-                    .label(t("toolbar.terminal"))
+                    .when(!compact, |b| b.label(t("toolbar.terminal")))
+                    .accessibility_label(t("toolbar.terminal"))
                     .disabled(!has_repo)
                     .selected(self.terminal_open)
                     .tooltip(t("toolbar.terminal_tip"))
@@ -1913,7 +1930,7 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .child(div().flex_1().min_h_0().child(panels))
             .children(activity)
             .child(self.render_status_bar(cx))
@@ -1928,6 +1945,49 @@ impl Render for Workspace {
 /// Caracteres de cada parte de la ruta de la barra (repo, worktree, rama).
 pub(crate) const BREADCRUMB_CHARS: usize = 28;
 
+/// Claves de los textos de los botones del centro de la barra.
+const TOOL_LABELS: [&str; 9] = [
+    "toolbar.undo",
+    "toolbar.redo",
+    "toolbar.fetch",
+    "toolbar.pull",
+    "toolbar.push",
+    "toolbar.branch",
+    "toolbar.stash",
+    "toolbar.pop",
+    "toolbar.terminal",
+];
+
+/// Ancho medio estimado de un carácter de la barra, en píxeles.
+const TOOLBAR_CHAR_PX: f32 = 7.3;
+
+/// Ancho estimado de `text` en la barra.
+fn text_px(text: &str) -> f32 {
+    let chars = u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+    TOOLBAR_CHAR_PX * f32::from(chars)
+}
+
+/// Ancho estimado de las partes de la ruta: su texto, y el icono, el
+/// margen y el separador de cada una.
+fn crumbs_width<'a>(labels: impl Iterator<Item = &'a str>) -> f32 {
+    const CRUMB_PX: f32 = 60.0;
+    labels.map(|label| CRUMB_PX + text_px(label)).sum()
+}
+
+/// Si la barra no cabe en `window_width` con los textos de los botones
+/// del centro (`labels`) y una ruta de `crumbs` píxeles. El resto de la
+/// barra (iconos, márgenes, el grupo de la derecha) ocupa unos 630 px,
+/// medidos con la interfaz en español.
+fn toolbar_needs_compact(
+    window_width: f32,
+    crumbs: f32,
+    labels: impl Iterator<Item = String>,
+) -> bool {
+    const REST_PX: f32 = 630.0;
+    let labels: f32 = labels.map(|label| text_px(&label)).sum();
+    REST_PX + crumbs + labels > window_width
+}
+
 /// `text` con como mucho `max` caracteres, terminado en `…` si se acortó.
 pub(crate) fn short_label(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -1941,6 +2001,20 @@ pub(crate) fn short_label(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod short_label_tests {
     use super::short_label;
+
+    #[test]
+    fn long_names_make_the_toolbar_compact() {
+        use super::{TOOL_LABELS, crumbs_width, toolbar_needs_compact};
+        freekraken_i18n::set_locale("es");
+        let labels = || TOOL_LABELS.iter().map(|key| freekraken_i18n::t(key));
+        let short = crumbs_width(["ansi", "main"].into_iter());
+        let long = crumbs_width(
+            ["demo-wsl-arregla-el-bug-de…", "task/arregla-el-bug-de-pru…"].into_iter(),
+        );
+        assert!(!toolbar_needs_compact(1280.0, short, labels()));
+        assert!(toolbar_needs_compact(1280.0, long, labels()));
+        assert!(!toolbar_needs_compact(1920.0, long, labels()));
+    }
 
     #[test]
     fn long_labels_end_in_an_ellipsis() {
