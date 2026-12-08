@@ -125,6 +125,7 @@ fn checks_are_combined() {
         name: "ci".into(),
         status,
         url: None,
+        id: None,
     };
     assert_eq!(CheckStatus::combine(&[]), None);
     assert_eq!(
@@ -1476,4 +1477,351 @@ fn server_versions_are_detected() {
 
     let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
     assert_eq!(bb.server_info(), Err(HostError::Unsupported));
+}
+
+#[test]
+fn short_lived_tokens_are_renewed_before_they_expire() {
+    use std::sync::Arc;
+
+    use crate::{RefreshInfo, TokenStore, connect_stored, load_refresh, save_refresh};
+
+    let server = MockServer::start();
+    server.route(
+        "POST",
+        "/token",
+        200,
+        r#"{"access_token":"nuevo","refresh_token":"r2","expires_in":28800}"#,
+    );
+    server.route("GET", "/user", 200, r#"{"login":"yo"}"#);
+    let acc = account(ProviderKind::GitHub, &server);
+    let store: Arc<dyn TokenStore> = Arc::new(MemoryStore::default());
+    store.set(&acc, "viejo").unwrap();
+    let info = RefreshInfo {
+        refresh_token: "r1".into(),
+        expires_at: 1,
+        token_url: format!("{}/token", server.base),
+        client_id: "cliente".into(),
+    };
+    save_refresh(store.as_ref(), &acc, Some(&info)).unwrap();
+    let host = connect_stored(&acc, store.clone()).unwrap();
+    assert_eq!(host.current_user().unwrap().login, "yo");
+    let sent = server.requests();
+    assert!(sent[0].body.contains("grant_type=refresh_token"));
+    assert!(sent[0].body.contains("refresh_token=r1"));
+    assert_eq!(sent[1].header("authorization"), Some("Bearer nuevo"));
+    assert_eq!(store.get(&acc).unwrap(), "nuevo");
+    let saved = load_refresh(store.as_ref(), &acc).unwrap();
+    assert_eq!(saved.refresh_token, "r2");
+    assert!(saved.expires_at > 1);
+    // Sin información de renovación, el cliente es el de siempre.
+    save_refresh(store.as_ref(), &acc, None).unwrap();
+    assert!(load_refresh(store.as_ref(), &acc).is_none());
+}
+
+#[test]
+fn sso_and_missing_scopes_ask_to_authorize_again() {
+    let server = MockServer::start();
+    server.route_with(
+        "GET",
+        "/repos/org/app/pulls",
+        403,
+        r#"{"message":"Resource protected by organization SAML enforcement."}"#,
+        &[(
+            "X-GitHub-SSO",
+            "required; url=https://github.com/orgs/org/sso?x=1",
+        )],
+    );
+    server.route_with(
+        "GET",
+        "/repos/org/app/issues",
+        404,
+        r#"{"message":"Not Found"}"#,
+        &[
+            ("X-Accepted-OAuth-Scopes", "repo"),
+            ("X-OAuth-Scopes", "read:org"),
+        ],
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &server), "t");
+    let repo = repo(ProviderKind::GitHub, "org", "app");
+    let err = gh.pull_requests(&repo, ListState::Open).unwrap_err();
+    assert_eq!(
+        err,
+        HostError::SsoRequired(Some("https://github.com/orgs/org/sso?x=1".into()))
+    );
+    assert!(err.needs_reauth());
+    assert_eq!(
+        gh.issues(&repo, ListState::Open).unwrap_err(),
+        HostError::MissingScopes("repo".into())
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "un escenario por API del proveedor")]
+fn github_rules_emails_keys_and_job_steps() {
+    use crate::{BranchRules, CheckStep, PatternOperator, RulePattern};
+
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/repos/org/app/branches/main",
+        200,
+        r#"{"name":"main","protected":true}"#,
+    );
+    server.route(
+        "GET",
+        "/repos/org/app/rules/branches/main",
+        200,
+        r#"[{"type":"commit_message_pattern","parameters":{"operator":"starts_with","pattern":"[","negate":false}},
+            {"type":"commit_author_email_pattern","parameters":{"operator":"ends_with","pattern":"@empresa.com","negate":false}}]"#,
+    );
+    server.route(
+        "GET",
+        "/user/emails",
+        200,
+        r#"[{"email":"yo@empresa.com","verified":true},{"email":"x@y.z","verified":false}]"#,
+    );
+    server.route("GET", "/user", 200, r#"{"login":"yo","id":7}"#);
+    server.route("POST", "/user/keys", 201, r#"{"id":1}"#);
+    server.route(
+        "GET",
+        "/repos/org/app/actions/jobs/55",
+        200,
+        r#"{"html_url":"https://x/job/55","steps":[{"name":"Compilar","status":"completed","conclusion":"success"},{"name":"Tests","status":"completed","conclusion":"failure"}]}"#,
+    );
+    server.route(
+        "GET",
+        "/repos/org/app/pulls/3/comments",
+        200,
+        r#"[{"user":{"login":"ana"},"body":"```suggestion\nlet x = 2;\n```","path":"src/a.rs","line":12,"start_line":10,"created_at":"2026-01-01T00:00:00Z"}]"#,
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &server), "t");
+    let repo = repo(ProviderKind::GitHub, "org", "app");
+    let rules = gh.branch_rules(&repo, "main").unwrap();
+    assert_eq!(
+        rules,
+        BranchRules {
+            protected: true,
+            message_pattern: Some(RulePattern {
+                operator: PatternOperator::StartsWith,
+                pattern: "[".into(),
+                negate: false,
+            }),
+            email_pattern: Some(RulePattern {
+                operator: PatternOperator::EndsWith,
+                pattern: "@empresa.com".into(),
+                negate: false,
+            }),
+        }
+    );
+    assert!(
+        rules
+            .message_pattern
+            .as_ref()
+            .unwrap()
+            .allows("[app] arreglo")
+    );
+    assert!(!rules.message_pattern.as_ref().unwrap().allows("arreglo"));
+    assert_eq!(
+        gh.emails().unwrap(),
+        [
+            "yo@empresa.com",
+            "7+yo@users.noreply.github.com",
+            "yo@users.noreply.github.com"
+        ]
+    );
+    gh.add_ssh_key("portátil", "ssh-ed25519 AAAA yo@pc")
+        .unwrap();
+    let sent = server.requests().pop().unwrap();
+    assert!(sent.body.contains(r#""title":"portátil""#));
+    let check = CheckRun {
+        name: "build".into(),
+        status: CheckStatus::Failure,
+        url: None,
+        id: Some("55".into()),
+    };
+    assert_eq!(
+        gh.check_steps(&repo, &check).unwrap(),
+        [
+            CheckStep {
+                name: "Compilar".into(),
+                status: CheckStatus::Success,
+                url: Some("https://x/job/55".into()),
+            },
+            CheckStep {
+                name: "Tests".into(),
+                status: CheckStatus::Failure,
+                url: Some("https://x/job/55".into()),
+            },
+        ]
+    );
+    let comments = gh.review_comments(&repo, 3).unwrap();
+    assert_eq!(comments[0].path, "src/a.rs");
+    assert_eq!(
+        (comments[0].start_line, comments[0].line),
+        (Some(10), Some(12))
+    );
+}
+
+#[test]
+fn pulls_from_a_fork_name_the_fork() {
+    let server = MockServer::start();
+    server.route(
+        "POST",
+        "/repos/org/app/pulls",
+        201,
+        r#"{"number":9,"title":"t","state":"open","head":{"ref":"tema"},"base":{"ref":"main"}}"#,
+    );
+    let gh = connect(&account(ProviderKind::GitHub, &server), "t");
+    let new = NewPullRequest {
+        title: "t".into(),
+        source_branch: "tema".into(),
+        target_branch: "main".into(),
+        source_owner: Some("yo".into()),
+        ..NewPullRequest::default()
+    };
+    gh.create_pull_request(&repo(ProviderKind::GitHub, "org", "app"), &new)
+        .unwrap();
+    assert!(server.requests()[0].body.contains(r#""head":"yo:tema""#));
+
+    let server = MockServer::start();
+    server.route("GET", "/projects/org%2Fapp", 200, r#"{"id":42}"#);
+    server.route(
+        "POST",
+        "/projects/yo%2Fapp/merge_requests",
+        201,
+        r#"{"iid":3,"title":"t","state":"opened"}"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &server), "t");
+    gl.create_pull_request(&repo(ProviderKind::GitLab, "org", "app"), &new)
+        .unwrap();
+    let sent = server.requests().pop().unwrap();
+    assert!(sent.body.contains(r#""target_project_id":42"#));
+}
+
+#[test]
+fn gitlab_rules_jobs_and_review_notes() {
+    use crate::PatternOperator;
+
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/projects/g%2Fapp/protected_branches",
+        200,
+        r#"[{"name":"release/*"}]"#,
+    );
+    server.route(
+        "GET",
+        "/projects/g%2Fapp/push_rule",
+        200,
+        r#"{"commit_message_regex":"^(feat|fix):","author_email_regex":"@empresa\\.com$"}"#,
+    );
+    server.route(
+        "GET",
+        "/projects/g%2Fapp/pipelines/77/jobs",
+        200,
+        r#"[{"name":"unit","stage":"test","status":"failed","web_url":"https://x/j/1"}]"#,
+    );
+    server.route(
+        "GET",
+        "/projects/g%2Fapp/merge_requests/4/discussions",
+        200,
+        r#"[{"notes":[{"author":{"username":"ana"},"body":"mira","position":{"new_path":"a.rs","new_line":3},"created_at":"2026-01-01T00:00:00Z"},{"author":{"username":"bot"},"body":"general","position":null}]}]"#,
+    );
+    server.route(
+        "POST",
+        "/projects/g%2Fapp/merge_requests/4/pipelines",
+        201,
+        r#"{"id":78}"#,
+    );
+    let gl = connect(&account(ProviderKind::GitLab, &server), "t");
+    let repo = repo(ProviderKind::GitLab, "g", "app");
+    let rules = gl.branch_rules(&repo, "release/2.0").unwrap();
+    assert!(rules.protected);
+    assert!(!gl.branch_rules(&repo, "main").unwrap().protected);
+    let message = rules.message_pattern.unwrap();
+    assert_eq!(message.operator, PatternOperator::Regex);
+    assert!(message.allows("feat: algo"));
+    assert!(!message.allows("algo"));
+    assert!(!rules.email_pattern.unwrap().allows("yo@casa.com"));
+    let check = CheckRun {
+        name: "pipeline #77".into(),
+        status: CheckStatus::Failure,
+        url: None,
+        id: Some("77".into()),
+    };
+    let steps = gl.check_steps(&repo, &check).unwrap();
+    assert_eq!(steps[0].name, "test · unit");
+    assert_eq!(steps[0].status, CheckStatus::Failure);
+    let notes = gl.review_comments(&repo, 4).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].path.as_str(), notes[0].line), ("a.rs", Some(3)));
+    gl.rerun_all_checks(&repo, 4).unwrap();
+}
+
+#[test]
+fn bitbucket_and_azure_send_reviewers_and_labels() {
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/workspaces/equipo/members",
+        200,
+        r#"{"values":[{"user":{"nickname":"ana","uuid":"{u-1}","account_id":"a1"}}]}"#,
+    );
+    server.route(
+        "POST",
+        "/repositories/equipo/app/pullrequests",
+        201,
+        r#"{"id":5,"title":"t","state":"OPEN"}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &server), "t");
+    let new = NewPullRequest {
+        title: "t".into(),
+        source_branch: "tema".into(),
+        target_branch: "main".into(),
+        reviewers: vec!["ana".into(), "nadie".into()],
+        labels: vec!["ui".into()],
+        ..NewPullRequest::default()
+    };
+    bb.create_pull_request(&repo(ProviderKind::Bitbucket, "equipo", "app"), &new)
+        .unwrap();
+    let sent = server.requests().pop().unwrap();
+    let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(
+        body["reviewers"],
+        serde_json::json!([{"account_id": "a1", "uuid": "{u-1}"}])
+    );
+
+    let server = MockServer::start();
+    server.route(
+        "GET",
+        "/_apis/projects/Proyecto/teams",
+        200,
+        r#"{"value":[{"id":"t1"}]}"#,
+    );
+    server.route(
+        "GET",
+        "/_apis/projects/Proyecto/teams/t1/members",
+        200,
+        r#"{"value":[{"identity":{"id":"id-ana","uniqueName":"ana@empresa.com","displayName":"Ana"}}]}"#,
+    );
+    server.route(
+        "POST",
+        "/Proyecto/_apis/git/repositories/app/pullrequests",
+        201,
+        r#"{"pullRequestId":6,"title":"t","status":"active","repository":{"project":{"name":"Proyecto"}}}"#,
+    );
+    let az = connect(&account(ProviderKind::AzureDevOps, &server), "t");
+    let new = NewPullRequest {
+        reviewers: vec!["ana@empresa.com".into()],
+        ..new
+    };
+    az.create_pull_request(
+        &repo(ProviderKind::AzureDevOps, "miorg/Proyecto", "app"),
+        &new,
+    )
+    .unwrap();
+    let sent = server.requests().pop().unwrap();
+    let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["reviewers"], serde_json::json!([{"id": "id-ana"}]));
+    assert_eq!(body["labels"], serde_json::json!([{"name": "ui"}]));
 }

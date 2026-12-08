@@ -61,6 +61,8 @@ actions!(
         RepoSettings,
         LfsPull,
         ManageAccounts,
+        ManageSshKeys,
+        ConfigureIssueTracker,
         ToggleLaunchpad,
         RefreshHosting,
         CreatePullRequest,

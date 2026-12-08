@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::ReviewComment;
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
     Account, CheckRun, CheckStatus, Comment, Host, HostError, Issue, IssueState, ListState,
@@ -81,6 +82,7 @@ fn pull_of(v: &Value) -> PullRequest {
 
 fn issue_of(v: &Value) -> Issue {
     Issue {
+        key: None,
         number: v.u64_at("/id").unwrap_or_default(),
         title: v.string("/title"),
         body: v.string("/content/raw"),
@@ -349,6 +351,7 @@ impl Host for Bitbucket {
                             _ => CheckStatus::Neutral,
                         },
                         url: s.opt_string("/url"),
+                        id: None,
                     })
                     .collect()
             });
@@ -361,18 +364,78 @@ impl Host for Bitbucket {
     }
 
     fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest> {
-        let v = self.http.send(
-            "POST",
-            &Self::repo_path(repo, "pullrequests"),
-            &json!({
-                "title": new.title,
-                "description": new.body,
-                "source": { "branch": { "name": new.source_branch } },
-                "destination": { "branch": { "name": new.target_branch } },
-                "draft": new.draft,
-            }),
-        )?;
+        let mut body = json!({
+            "title": new.title,
+            "description": new.body,
+            "source": { "branch": { "name": new.source_branch } },
+            "destination": { "branch": { "name": new.target_branch } },
+            "draft": new.draft,
+        });
+        // Desde un fork: la rama está en el repo del fork.
+        if let Some(owner) = &new.source_owner {
+            body["source"]["repository"] = json!({ "full_name": format!("{owner}/{}", repo.name) });
+        }
+        // Los revisores se identifican por `uuid` o `account_id`; los que
+        // no aparecen entre los miembros se omiten. Bitbucket Cloud no tiene
+        // etiquetas en los PRs.
+        if !new.reviewers.is_empty() {
+            let reviewers: Vec<Value> = new
+                .reviewers
+                .iter()
+                .filter_map(|login| self.assignee(repo, std::slice::from_ref(login)))
+                .collect();
+            body["reviewers"] = Value::Array(reviewers);
+        }
+        let v = self
+            .http
+            .send("POST", &Self::repo_path(repo, "pullrequests"), &body)?;
         Ok(pull_of(&v))
+    }
+
+    /// Comentarios del PR anclados a líneas (`inline`).
+    fn review_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<ReviewComment>> {
+        Ok(self
+            .http
+            .get_all(
+                &Self::repo_path(repo, &format!("pullrequests/{number}/comments")),
+                &[("pagelen", "100")],
+                Paging::BodyNext,
+            )?
+            .iter()
+            .filter(|c| c.get("inline").is_some_and(|i| !i.is_null()))
+            .filter(|c| !c.bool_at("/deleted"))
+            .map(|c| ReviewComment {
+                author: c
+                    .opt_string("/user/nickname")
+                    .unwrap_or_else(|| c.string("/user/display_name")),
+                author_avatar: c.opt_string("/user/links/avatar/href"),
+                body: c.string("/content/raw"),
+                path: c.string("/inline/path"),
+                line: c.u64_at("/inline/to"),
+                start_line: c.u64_at("/inline/start_to"),
+                created: timestamp(c.str_at("/created_on")),
+            })
+            .collect())
+    }
+
+    fn emails(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all("user/emails", &[], Paging::BodyNext)?
+            .iter()
+            .filter(|e| e.bool_at("/is_confirmed"))
+            .filter_map(|e| e.opt_string("/email"))
+            .collect())
+    }
+
+    fn add_ssh_key(&self, title: &str, public_key: &str) -> Result<()> {
+        let uuid = self.http.get("user", &[])?.string("/uuid");
+        self.http.send(
+            "POST",
+            &format!("users/{}/ssh-keys", crate::http::encode_segment(&uuid)),
+            &json!({ "key": public_key, "label": title }),
+        )?;
+        Ok(())
     }
 
     fn merge_pull_request(&self, repo: &RepoRef, number: u64, method: MergeMethod) -> Result<()> {

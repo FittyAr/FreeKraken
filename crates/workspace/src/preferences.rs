@@ -790,6 +790,16 @@ impl Workspace {
                         ),
                     ))
                     .item(item(
+                        "prefs.hosting.ssh_keys",
+                        f.button(
+                            "prefs-ssh-keys",
+                            "prefs.hosting.ssh_manage",
+                            |ws, window, cx| {
+                                ws.open_ssh_keys(window, cx);
+                            },
+                        ),
+                    ))
+                    .item(item(
                         "prefs.hosting.refresh",
                         f.number(
                             (1.0, 240.0, 1.0),

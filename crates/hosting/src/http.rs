@@ -24,6 +24,8 @@ pub(crate) enum Auth {
     /// Usuario y contraseña de aplicación (Bitbucket) o PAT con usuario
     /// vacío (Azure DevOps).
     Basic(String, String),
+    /// Sin cabecera: la autenticación va en la consulta (Trello).
+    None,
 }
 
 /// Paginación de los listados.
@@ -61,6 +63,42 @@ fn error_message(body: &str) -> String {
                 })
         })
         .unwrap_or_else(|| body.chars().take(200).collect())
+}
+
+/// Dirección para autorizar el token de una cabecera
+/// `X-GitHub-SSO: required; url=…`.
+fn sso_url(header: &str) -> Option<String> {
+    header
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("url="))
+        .map(str::to_owned)
+}
+
+/// Scopes que pide la operación cuando el token no tiene ninguno de ellos
+/// (cabeceras `X-Accepted-OAuth-Scopes` y `X-OAuth-Scopes` de GitHub).
+fn missing_scopes(accepted: Option<&str>, granted: Option<&str>) -> Option<String> {
+    let split = |text: &str| -> Vec<String> {
+        text.split(',')
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let accepted = split(accepted?);
+    // Sin `X-OAuth-Scopes` no es un token OAuth clásico: no se sabe.
+    let granted = split(granted?);
+    if accepted.is_empty() {
+        return None;
+    }
+    // Un scope «padre» incluye a sus hijos (`repo` cubre `repo:status`).
+    let covered = |need: &String| {
+        granted.iter().any(|g| {
+            g == need
+                || need
+                    .strip_prefix(g.as_str())
+                    .is_some_and(|r| r.starts_with(':'))
+        })
+    };
+    (!accepted.iter().any(covered)).then(|| accepted.join(", "))
 }
 
 /// URL siguiente de una cabecera `Link`.
@@ -104,6 +142,7 @@ impl Http {
             Auth::Bearer(token) => req.header("Authorization", format!("Bearer {token}")),
             Auth::Token(token) => req.header("Authorization", format!("token {token}")),
             Auth::PrivateToken(token) => req.header("PRIVATE-TOKEN", token.as_str()),
+            Auth::None => req,
             Auth::Basic(user, pass) => {
                 let raw =
                     base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
@@ -118,11 +157,16 @@ impl Http {
     ) -> Result<(Value, Option<String>)> {
         let mut response = result.map_err(|err| HostError::Network(err.to_string()))?;
         let status = response.status().as_u16();
-        let link = response
-            .headers()
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let link = header("link");
+        let sso = header("x-github-sso");
+        let scopes = (header("x-accepted-oauth-scopes"), header("x-oauth-scopes"));
         let body = response
             .body_mut()
             .read_to_string()
@@ -136,6 +180,20 @@ impl Http {
                 };
                 Ok((value, link))
             }
+            403 if sso.as_deref().is_some_and(|s| s.starts_with("required")) => {
+                Err(HostError::SsoRequired(sso.as_deref().and_then(sso_url)))
+            }
+            403 | 404 if missing_scopes(scopes.0.as_deref(), scopes.1.as_deref()).is_some() => {
+                Err(HostError::MissingScopes(
+                    missing_scopes(scopes.0.as_deref(), scopes.1.as_deref()).unwrap_or_default(),
+                ))
+            }
+            403 if body.contains("insufficient_scope") => Err(HostError::MissingScopes(
+                serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v.opt_string("/scope"))
+                    .unwrap_or_default(),
+            )),
             401 | 403 if body.contains("credentials") || status == 401 => {
                 Err(HostError::Unauthorized)
             }
@@ -307,5 +365,25 @@ mod tests {
             error_message(r#"{"error":{"message":"No existe"}}"#),
             "No existe"
         );
+    }
+
+    #[test]
+    fn sso_and_missing_scopes_are_read_from_the_headers() {
+        assert_eq!(
+            sso_url("required; url=https://github.com/orgs/x/sso?authorization_request=1")
+                .as_deref(),
+            Some("https://github.com/orgs/x/sso?authorization_request=1")
+        );
+        assert_eq!(sso_url("partial-results; organizations=1"), None);
+        assert_eq!(
+            missing_scopes(Some("repo, workflow"), Some("read:org")),
+            Some("repo, workflow".to_owned())
+        );
+        assert_eq!(
+            missing_scopes(Some("repo:status"), Some("repo, read:org")),
+            None
+        );
+        assert_eq!(missing_scopes(Some(""), Some("repo")), None);
+        assert_eq!(missing_scopes(Some("repo"), None), None);
     }
 }

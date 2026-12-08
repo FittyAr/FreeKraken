@@ -109,10 +109,34 @@ pub fn push_denied(error: &str) -> bool {
         || lower.contains("the requested url returned error: 403")
 }
 
+/// Scope que le falta al token según el rechazo del push: GitHub no deja
+/// tocar `.github/workflows` con un token OAuth sin `workflow`. `None` si el
+/// rechazo es por otra cosa.
+pub fn push_missing_scope(error: &str) -> Option<String> {
+    let lower = error.to_lowercase();
+    if !lower.contains("refusing to allow") || !lower.contains("scope") {
+        return None;
+    }
+    // «… without `workflow` scope)».
+    let before = &error[..lower.rfind("scope")?];
+    let scope = before.trim_end().trim_end_matches('`');
+    let start = scope.rfind(['`', ' ']).map_or(0, |at| at + 1);
+    Some(scope[start..].to_owned()).filter(|s| !s.is_empty())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_workflow_scope_is_recognized() {
+        let err = "To https://github.com/org/app.git
+ ! [remote rejected] main -> main (refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)
+error: failed to push some refs";
+        assert_eq!(push_missing_scope(err).as_deref(), Some("workflow"));
+        assert_eq!(push_missing_scope("! [rejected] main (fetch first)"), None);
+    }
 
     const GITHUB: &str =
         "remote: error: GH013: Repository rule violations found for refs/heads/main.

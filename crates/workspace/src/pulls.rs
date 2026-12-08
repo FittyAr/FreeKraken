@@ -15,7 +15,7 @@ use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants};
 use gpui::component::checkbox::Checkbox;
-use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -50,6 +50,11 @@ pub(crate) struct ItemView {
     pub comments: Remote<Vec<Comment>>,
     /// Revisiones del PR.
     pub reviews: Remote<Vec<Review>>,
+    /// Comentarios de revisión sobre líneas (para las sugerencias de
+    /// código).
+    pub review_comments: Vec<freekraken_hosting::ReviewComment>,
+    /// Pasos de las comprobaciones desplegadas, por posición.
+    pub steps: std::collections::HashMap<usize, Remote<Vec<freekraken_hosting::CheckStep>>>,
     pub comment: Entity<TextareaState>,
     /// La caja de comentario con autocompletado de `@`, `#` y `:`.
     pub comment_box: Entity<crate::autocomplete::Autocomplete>,
@@ -236,6 +241,8 @@ impl Workspace {
             issue,
             comments: Remote::Idle,
             reviews: Remote::Idle,
+            review_comments: Vec::new(),
+            steps: std::collections::HashMap::new(),
             comment,
             comment_box,
             busy: false,
@@ -282,8 +289,16 @@ impl Workspace {
             Item::Pull(number) => {
                 view.detail = Remote::Loading;
                 view.reviews = Remote::Loading;
+                view.steps.clear();
                 let key = cache_key(&account, Some(&repo), &format!("pr:{number}"));
                 let task = cx.background_spawn(async move {
+                    // Los comentarios de revisión solo sirven para las
+                    // sugerencias: si fallan, no hay sugerencias.
+                    let notes = host
+                        .as_ref()
+                        .ok()
+                        .and_then(|host| host.review_comments(&repo, number).ok())
+                        .unwrap_or_default();
                     let fetched = host.and_then(|host| {
                         let detail = host.pull_request(&repo, number)?;
                         let reviews = match host.reviews(&repo, number) {
@@ -293,14 +308,15 @@ impl Workspace {
                         };
                         Ok((detail, reviews))
                     });
-                    with_cache(&db, &key, fetched)
+                    (with_cache(&db, &key, fetched), notes)
                 });
                 cx.spawn(async move |this, cx| {
-                    let result = task.await;
+                    let (result, notes) = task.await;
                     let _ = this.update(cx, |this, cx| {
                         if let Some(view) = &mut this.hosting.view
                             && view.item == item
                         {
+                            view.review_comments = notes;
                             match result {
                                 Ok(((detail, reviews), stored)) => {
                                     view.detail = Remote::Ready(detail);
@@ -353,7 +369,7 @@ impl Workspace {
     }
 
     /// Lanza una llamada al proveedor del repo del panel y recarga al acabar.
-    fn hosting_call(
+    pub(crate) fn hosting_call(
         &mut self,
         label: String,
         fetch_after: bool,
@@ -748,9 +764,23 @@ impl Workspace {
         let Some(issue) = self.find_issue(number) else {
             return;
         };
+        self.branch_for_issue(&issue, issue_branch(number, &issue.title), cx);
+    }
+
+    /// Crea la rama `name` para `issue`, cambia a ella y la vincula a la
+    /// issue (ISS-03).
+    pub(crate) fn branch_for_issue(&mut self, issue: &Issue, name: String, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.clone();
+        let link = crate::issue_links::IssueLink {
+            reference: issue.reference(),
+            title: issue.title.clone(),
+            url: issue.web_url.clone(),
+        };
+        self.link_branch_to_issue(&repo, name.clone(), link, cx);
         self.run_operation(
             Operation::CreateBranch {
-                name: issue_branch(number, &issue.title),
+                name,
                 start: "HEAD".to_owned(),
                 checkout: true,
             },
@@ -784,6 +814,7 @@ impl Workspace {
 
     /// Formulario de PR desde `branch`, relleno con `prefill` si viene de un
     /// intento que falló.
+    #[allow(clippy::too_many_lines, reason = "arma el formulario y su diálogo")]
     fn open_pull_form(
         &mut self,
         branch: &str,
@@ -833,8 +864,15 @@ impl Workspace {
             })
             .unwrap_or_else(|| branch.to_owned());
         let template = pull_template(state.path()).unwrap_or_default();
+        let git = state.git().clone();
         let workspace = cx.entity().downgrade();
         let remote = hosting.remote.clone();
+        let check_remote = remote.clone();
+        let open = hosting.prs.ready().map_or_default(|prs| {
+            prs.iter()
+                .map(|pr| (pr.number, pr.source_branch.clone()))
+                .collect()
+        });
         let form = cx.new(|cx| {
             let mut form = PullForm::new(
                 workspace,
@@ -849,6 +887,7 @@ impl Workspace {
             if let Some(prefill) = prefill {
                 form.fill(prefill, window, cx);
             }
+            form.start_checks(git, check_remote, open, cx);
             form
         });
         let this = cx.entity().downgrade();
@@ -892,7 +931,7 @@ impl Workspace {
     pub(crate) fn create_pull(
         &mut self,
         repo: &Entity<Repository>,
-        new: NewPullRequest,
+        mut new: NewPullRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -902,7 +941,15 @@ impl Workspace {
         let Some(hosting) = self.hosting.repos.get(&repo.entity_id()) else {
             return;
         };
-        let remote = hosting.remote.clone();
+        // Al contribuir desde un fork, la rama se publica en el fork y el
+        // PR sale de él hacia el original.
+        let remote = match &hosting.fork {
+            Some((remote, fork)) => {
+                new.source_owner = Some(fork.owner.clone());
+                remote.clone()
+            }
+            None => hosting.remote.clone(),
+        };
         let branch = snapshot
             .refs
             .branches
@@ -1197,12 +1244,27 @@ impl Workspace {
             Remote::Ready(detail) => {
                 if let Some(status) = CheckStatus::combine(&detail.checks) {
                     let failed = status == CheckStatus::Failure;
+                    let rerun_all =
+                        crate::pull_extras::can_rerun_all(detail.checks.iter().map(|c| c.status));
                     body = body.child(
                         h_flex()
                             .gap_2()
                             .child(section_title(&t("pulls.checks"), cx))
                             .child(check_badge(status, cx))
                             .child(div().flex_1())
+                            .when(rerun_all, |this| {
+                                this.child(
+                                    Button::new("pull-rerun-all")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(Icon::new(IconName::RotateCcw))
+                                        .hint(t("pulls.rerun_all"))
+                                        .disabled(view.busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.rerun_all_checks(number, window, cx);
+                                        })),
+                                )
+                            })
                             .when(failed, |this| {
                                 this.child(
                                     Button::new("pull-rerun")
@@ -1217,55 +1279,95 @@ impl Workspace {
                                 )
                             }),
                     );
-                    body = body.children(detail.checks.iter().enumerate().map(|(ix, check)| {
+                    for (ix, check) in detail.checks.iter().enumerate() {
                         let url = check.url.clone();
-                        h_flex()
-                            .id(("pull-check", ix))
-                            .gap_2()
-                            .text_xs()
-                            .child(check_badge(check.status, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(check.name.clone()),
-                            )
-                            .when_some(url, |this, url| {
-                                this.cursor_pointer()
-                                    .on_click(move |_, _, cx| cx.open_url(&url))
-                            })
-                    }));
+                        let expanded = view.steps.contains_key(&ix);
+                        // Un clic despliega los pasos del job; el icono
+                        // abre la comprobación en el proveedor.
+                        body = body.child(
+                            h_flex()
+                                .id(("pull-check", ix))
+                                .gap_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .child(
+                                    Icon::new(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .xsmall(),
+                                )
+                                .child(check_badge(check.status, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(check.name.clone()),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_check_steps(ix, cx);
+                                }))
+                                .when_some(url, |this, url| {
+                                    this.child(
+                                        Button::new(("pull-check-web", ix))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(Icon::new(IconName::ExternalLink))
+                                            .hint(t("hosting.open_web"))
+                                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                                    )
+                                }),
+                        );
+                        body = body.children(self.render_check_steps(ix, cx));
+                    }
                 }
                 if let Remote::Ready(reviews) = &view.reviews
                     && !reviews.is_empty()
                 {
-                    body =
-                        body.child(section_title(&t("pulls.reviews"), cx))
-                            .child(
-                                h_flex().gap_1().flex_wrap().children(
-                                    latest_verdicts(reviews).into_iter().map(
-                                        |(author, verdict)| verdict_badge(author, verdict, cx),
-                                    ),
-                                ),
-                            )
-                            .children(reviews.iter().filter(|r| !r.body.trim().is_empty()).map(
-                                |r| {
-                                    comment_block(
-                                        &Comment {
-                                            author: format!(
-                                                "{} · {}",
-                                                r.author,
-                                                verdict_text(r.verdict)
-                                            ),
-                                            body: r.body.clone(),
-                                            created: r.submitted,
-                                            author_avatar: r.author_avatar.clone(),
-                                        },
-                                        cx,
-                                    )
-                                },
-                            ));
+                    body = body
+                        .child(section_title(&t("pulls.reviews"), cx))
+                        .child(
+                            h_flex().gap_1().flex_wrap().children(
+                                latest_verdicts(reviews)
+                                    .into_iter()
+                                    .map(|(author, verdict)| verdict_badge(author, verdict, cx)),
+                            ),
+                        )
+                        .children({
+                            let written: Vec<(Comment, _)> = reviews
+                                .iter()
+                                .filter(|r| !r.body.trim().is_empty())
+                                .map(|r| {
+                                    let avatar =
+                                        self.provider_avatar(r.author_avatar.as_deref(), cx);
+                                    let comment = Comment {
+                                        author: format!(
+                                            "{} · {}",
+                                            r.author,
+                                            verdict_text(r.verdict)
+                                        ),
+                                        body: r.body.clone(),
+                                        created: r.submitted,
+                                        author_avatar: r.author_avatar.clone(),
+                                    };
+                                    (comment, avatar)
+                                })
+                                .collect();
+                            written
+                                .into_iter()
+                                .map(|(c, avatar)| comment_block(&c, avatar, cx))
+                                .collect::<Vec<_>>()
+                        });
+                }
+                if let Some(pr) = pr {
+                    body = body.children(self.render_suggestions(
+                        &pr.source_branch,
+                        number,
+                        &view.review_comments,
+                        cx,
+                    ));
                 }
                 body = body.child(section_title(
                     &t_with(
@@ -1274,7 +1376,18 @@ impl Workspace {
                     ),
                     cx,
                 ));
-                body = body.children(detail.comments.iter().map(|c| comment_block(c, cx)));
+                let avatars: Vec<_> = detail
+                    .comments
+                    .iter()
+                    .map(|c| self.provider_avatar(c.author_avatar.as_deref(), cx))
+                    .collect();
+                body = body.children(
+                    detail
+                        .comments
+                        .iter()
+                        .zip(avatars)
+                        .map(|(c, avatar)| comment_block(c, avatar, cx)),
+                );
             }
         }
         let review = pr.is_some_and(|pr| pr.state == freekraken_hosting::PrState::Open);
@@ -1435,7 +1548,16 @@ impl Workspace {
                     &t_with("pulls.comments", &[("count", &comments.len().to_string())]),
                     cx,
                 ));
-                body = body.children(comments.iter().map(|c| comment_block(c, cx)));
+                let avatars: Vec<_> = comments
+                    .iter()
+                    .map(|c| self.provider_avatar(c.author_avatar.as_deref(), cx))
+                    .collect();
+                body = body.children(
+                    comments
+                        .iter()
+                        .zip(avatars)
+                        .map(|(c, avatar)| comment_block(c, avatar, cx)),
+                );
             }
         }
         body.child(self.comment_box(view, false, cx))
@@ -1728,7 +1850,7 @@ fn item_header(number: String, title: String, cx: &mut Context<Workspace>) -> im
         )
 }
 
-fn muted(text: String, cx: &App) -> impl IntoElement {
+pub(crate) fn muted(text: String, cx: &App) -> impl IntoElement {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -1736,7 +1858,7 @@ fn muted(text: String, cx: &App) -> impl IntoElement {
         .child(text)
 }
 
-fn section_title(text: &str, cx: &App) -> impl IntoElement {
+pub(crate) fn section_title(text: &str, cx: &App) -> impl IntoElement {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -1768,13 +1890,26 @@ fn tags(labels: &[String], cx: &App) -> impl IntoElement {
         }))
 }
 
-fn comment_block(comment: &freekraken_hosting::Comment, cx: &App) -> impl IntoElement + use<> {
+fn comment_block(
+    comment: &freekraken_hosting::Comment,
+    avatar: Option<std::sync::Arc<gpui::Image>>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     v_flex()
         .gap_0p5()
         .child(
-            div()
+            h_flex()
+                .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
+                .when_some(avatar, |this, image| {
+                    this.child(crate::hosting::avatar_or_icon(
+                        Some(image),
+                        IconName::User,
+                        px(16.),
+                        cx,
+                    ))
+                })
                 .child(comment.author.clone()),
         )
         .child(
@@ -1841,6 +1976,24 @@ pub(crate) struct PullForm {
     assignees: Entity<InputState>,
     labels: Entity<InputState>,
     draft: bool,
+    /// Comprobaciones antes de crear (PR-02, PR-07).
+    checks: Option<PullChecks>,
+}
+
+/// Lo que se averigua en segundo plano mientras se escribe el PR.
+struct PullChecks {
+    git: freekraken_git_cli::GitCli,
+    /// Remoto donde está la rama destino.
+    remote: String,
+    /// PRs abiertos: número y rama de origen, para detectar PRs apilados.
+    open: Vec<(u64, String)>,
+    /// Destino para el que se calcularon `conflicts`.
+    checked: String,
+    /// Archivos que darían conflicto con el destino.
+    conflicts: Remote<Vec<String>>,
+    /// PR abierto del que sale esta rama: se sugiere como destino.
+    stack: Option<(u64, String)>,
+    _target_changes: gpui::Subscription,
 }
 
 impl PullForm {
@@ -1880,7 +2033,163 @@ impl PullForm {
             remote,
             branch,
             draft: false,
+            checks: None,
         }
+    }
+
+    /// Empieza a comprobar conflictos con el destino y si la rama sale de
+    /// otro PR abierto; se repite al cambiar el destino.
+    fn start_checks(
+        &mut self,
+        git: freekraken_git_cli::GitCli,
+        remote: String,
+        open: Vec<(u64, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = cx.subscribe(&self.target, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                this.run_checks(cx);
+            }
+        });
+        self.checks = Some(PullChecks {
+            git,
+            remote,
+            open,
+            checked: String::new(),
+            conflicts: Remote::Idle,
+            stack: None,
+            _target_changes: changes,
+        });
+        self.run_checks(cx);
+    }
+
+    fn run_checks(&mut self, cx: &mut Context<Self>) {
+        let target = strip_remote(self.target.read(cx).value().trim(), &self.remote).to_owned();
+        let Some(checks) = self.checks.as_mut() else {
+            return;
+        };
+        if target.is_empty() || (checks.checked == target && checks.conflicts.ready().is_some()) {
+            return;
+        }
+        checks.checked.clone_from(&target);
+        checks.conflicts = Remote::Loading;
+        let (git, remote, open) = (
+            checks.git.clone(),
+            checks.remote.clone(),
+            checks.open.clone(),
+        );
+        let branch = self.branch.clone();
+        let task = cx.background_spawn(async move {
+            let target_ref = format!("{remote}/{target}");
+            let conflicts = git
+                .predict_conflicts(&target_ref, &branch)
+                .map(|files| {
+                    files
+                        .iter()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|err| err.to_string());
+            let stack = stacked_on(&git, &remote, &branch, &target, &target_ref, &open);
+            (target, conflicts, stack)
+        });
+        cx.spawn(async move |this, cx| {
+            let (target, conflicts, stack) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(checks) = this.checks.as_mut()
+                    && checks.checked == target
+                {
+                    checks.conflicts = match conflicts {
+                        Ok(files) => Remote::Ready(files),
+                        Err(err) => Remote::Failed(err),
+                    };
+                    checks.stack = stack;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Avisos de conflictos y de PR apilado, bajo el destino.
+    fn render_checks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let checks = self.checks.as_ref()?;
+        let muted = cx.theme().muted_foreground;
+        let conflicts = match &checks.conflicts {
+            Remote::Loading => Some(
+                div()
+                    .text_color(muted)
+                    .child(t("pulls.checking_conflicts"))
+                    .into_any_element(),
+            ),
+            Remote::Ready(files) if files.is_empty() => Some(
+                div()
+                    .text_color(cx.theme().success)
+                    .child(t_with("pulls.no_conflicts", &[("target", &checks.checked)]))
+                    .into_any_element(),
+            ),
+            Remote::Ready(files) => {
+                let shown = files.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                let more = files.len().saturating_sub(5);
+                let mut text = t_with(
+                    "pulls.conflicts_warning",
+                    &[
+                        ("target", &checks.checked),
+                        ("count", &files.len().to_string()),
+                        ("files", &shown),
+                    ],
+                );
+                if more > 0 {
+                    text.push_str(&t_with(
+                        "pulls.conflicts_more",
+                        &[("count", &more.to_string())],
+                    ));
+                }
+                Some(
+                    div()
+                        .text_color(cx.theme().warning)
+                        .child(text)
+                        .into_any_element(),
+                )
+            }
+            Remote::Idle | Remote::Failed(_) => None,
+        };
+        let stack = checks
+            .stack
+            .clone()
+            .filter(|(_, source)| *source != checks.checked)
+            .map(|(number, source)| {
+                h_flex()
+                    .gap_2()
+                    .child(div().text_color(muted).child(t_with(
+                        "pulls.stacked_hint",
+                        &[("number", &number.to_string()), ("branch", &source)],
+                    )))
+                    .child(
+                        Button::new("pull-stack-target")
+                            .xsmall()
+                            .ghost()
+                            .label(t("pulls.stacked_use"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let value = source.clone();
+                                this.target
+                                    .update(cx, |input, cx| input.set_value(value, window, cx));
+                                this.run_checks(cx);
+                            })),
+                    )
+                    .into_any_element()
+            });
+        if conflicts.is_none() && stack.is_none() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .gap_1()
+                .text_xs()
+                .children(conflicts)
+                .children(stack)
+                .into_any_element(),
+        )
     }
 
     /// Recupera lo escrito en un intento anterior.
@@ -1943,12 +2252,14 @@ impl PullForm {
             reviewers: split_list(&text(&self.reviewers)),
             labels: split_list(&text(&self.labels)),
             assignees: split_list(&text(&self.assignees)),
+            source_owner: None,
         }
     }
 }
 
 impl Render for PullForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let checks = self.render_checks(cx);
         let label = |key: &str| {
             div()
                 .text_xs()
@@ -1966,6 +2277,7 @@ impl Render for PullForm {
             .child(Input::new(&self.title))
             .child(label("pulls.target"))
             .child(Input::new(&self.target))
+            .children(checks)
             .child(
                 h_flex()
                     .child(label("pulls.body"))
@@ -2012,6 +2324,39 @@ impl Render for PullForm {
                     })),
             )
     }
+}
+
+/// PR abierto cuya rama de origen contiene a `branch` sin estar ya en el
+/// destino: la rama se apiló sobre él. Si hay varios, el más cercano.
+fn stacked_on(
+    git: &freekraken_git_cli::GitCli,
+    remote: &str,
+    branch: &str,
+    target: &str,
+    target_ref: &str,
+    open: &[(u64, String)],
+) -> Option<(u64, String)> {
+    let reference = |source: &str| {
+        [source.to_owned(), format!("{remote}/{source}")]
+            .into_iter()
+            .find(|r| git.is_ancestor(r, branch) && !git.is_ancestor(r, target_ref))
+    };
+    let mut best: Option<(u64, String, String)> = None;
+    for (number, source) in open {
+        if source == branch || source == target {
+            continue;
+        }
+        let Some(found) = reference(source) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(_, _, current)| git.is_ancestor(current, &found))
+        {
+            best = Some((*number, source.clone(), found));
+        }
+    }
+    best.map(|(number, source, _)| (number, source))
 }
 
 /// `origin/main` → `main` si `origin` es el remoto del PR; el resto, igual.

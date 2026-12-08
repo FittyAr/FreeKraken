@@ -13,6 +13,7 @@ use crate::{
     ProviderKind, PullRequest, PullRequestDetail, RemoteRepo, RepoRef, Result, Thread, User,
 };
 use crate::{AccountItems, Comment, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
+use crate::{BranchRules, HostError, ReviewComment, timestamp};
 
 pub(crate) struct Gitea {
     http: Http,
@@ -149,6 +150,7 @@ impl Host for Gitea {
                                 _ => CheckStatus::Neutral,
                             },
                             url: s.opt_string("/target_url"),
+                            id: None,
                         })
                         .collect()
                 }),
@@ -177,7 +179,7 @@ impl Host for Gitea {
             &json!({
                 "title": title,
                 "body": new.body,
-                "head": new.source_branch,
+                "head": crate::github::pull_head(new),
                 "base": new.target_branch,
                 "assignees": new.assignees,
             }),
@@ -191,6 +193,71 @@ impl Host for Gitea {
             )?;
         }
         Ok(pr)
+    }
+
+    /// Comentarios de cada revisión del PR. En Gitea `position` es la línea
+    /// en la versión nueva del archivo.
+    fn review_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<ReviewComment>> {
+        let reviews = self.http.get_all(
+            &Self::repo_path(repo, &format!("pulls/{number}/reviews")),
+            &[],
+            Paging::Link,
+        )?;
+        let mut out = Vec::new();
+        for review in &reviews {
+            let Some(id) = review.u64_at("/id") else {
+                continue;
+            };
+            let comments = self.http.get_all(
+                &Self::repo_path(repo, &format!("pulls/{number}/reviews/{id}/comments")),
+                &[],
+                Paging::Link,
+            )?;
+            out.extend(comments.iter().map(|c| ReviewComment {
+                author: c.string("/user/login"),
+                author_avatar: c.opt_string("/user/avatar_url"),
+                body: c.string("/body"),
+                path: c.string("/path"),
+                line: c.u64_at("/position").filter(|line| *line > 0),
+                start_line: None,
+                created: timestamp(c.str_at("/created_at")),
+            }));
+        }
+        Ok(out)
+    }
+
+    fn branch_rules(&self, repo: &RepoRef, branch: &str) -> Result<BranchRules> {
+        let encoded = crate::http::encode_segment(branch);
+        match self
+            .http
+            .get(&Self::repo_path(repo, &format!("branches/{encoded}")), &[])
+        {
+            Ok(v) => Ok(BranchRules {
+                protected: v.bool_at("/protected"),
+                ..BranchRules::default()
+            }),
+            Err(HostError::NotFound) => Ok(BranchRules::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn emails(&self) -> Result<Vec<String>> {
+        Ok(self
+            .http
+            .get_all("user/emails", &[], Paging::Link)?
+            .iter()
+            .filter(|e| e.bool_at("/verified"))
+            .filter_map(|e| e.opt_string("/email"))
+            .collect())
+    }
+
+    fn add_ssh_key(&self, title: &str, public_key: &str) -> Result<()> {
+        self.http.send(
+            "POST",
+            "user/keys",
+            &json!({ "title": title, "key": public_key }),
+        )?;
+        Ok(())
     }
 
     fn merge_pull_request(&self, repo: &RepoRef, number: u64, method: MergeMethod) -> Result<()> {

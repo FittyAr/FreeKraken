@@ -31,6 +31,16 @@ use gpui::{
 
 use crate::Workspace;
 
+/// Repo del proveedor que corresponde a un repo local.
+struct Resolved {
+    repo: RepoRef,
+    /// Remoto del que salen PRs e issues.
+    remote: String,
+    account: Option<Account>,
+    has_fork_pair: bool,
+    fork: Option<(String, RepoRef)>,
+}
+
 /// Dato remoto que se carga en segundo plano.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum Remote<T> {
@@ -72,12 +82,19 @@ pub(crate) struct RepoHosting {
     /// Error de la última actualización mientras se muestran datos
     /// guardados.
     pub offline: Option<String>,
-    /// La cuenta no tiene token o el proveedor lo rechazó: hay que volver a
-    /// conectarla.
-    pub auth_failed: bool,
+    /// La cuenta no tiene token, el proveedor lo rechazó, le faltan permisos
+    /// o la organización exige autorizarlo con SSO: hay que volver a
+    /// conectarla (o autorizarla).
+    pub auth_error: Option<HostError>,
     /// El proveedor no tiene issues para este repo (gestor desactivado o
     /// sin API): la sección lo explica en vez de quedar vacía.
     pub issues_unsupported: bool,
+    /// El repo tiene `upstream` y `origin` en el mismo proveedor: se puede
+    /// elegir entre contribuir al original o usar el fork (FORK-02).
+    pub has_fork_pair: bool,
+    /// Al contribuir al original: remoto y repo del fork, donde se publican
+    /// las ramas de los PRs.
+    pub fork: Option<(String, RepoRef)>,
 }
 
 /// Cuentas que sirven para un repo (con su id) y la que usa.
@@ -85,7 +102,21 @@ type AccountChoice = (Vec<(i32, Account)>, Option<Account>);
 
 /// Si el error pide volver a conectar la cuenta.
 pub(crate) fn needs_reauth(err: &HostError) -> bool {
-    matches!(err, HostError::Unauthorized | HostError::MissingToken)
+    err.needs_reauth()
+}
+
+/// Texto del aviso para volver a conectar `user` según `err`.
+pub(crate) fn reauth_text(err: &HostError, user: &str, provider: &str) -> String {
+    match err {
+        HostError::SsoRequired(_) => {
+            t_with("accounts.sso", &[("user", user), ("provider", provider)])
+        }
+        HostError::MissingScopes(scopes) => t_with(
+            "accounts.scopes",
+            &[("user", user), ("provider", provider), ("scopes", scopes)],
+        ),
+        _ => t_with("accounts.reauth", &[("user", user), ("provider", provider)]),
+    }
 }
 
 /// PRs, issues y colaboradores de una recarga, cada uno con su error.
@@ -117,7 +148,7 @@ impl RepoHosting {
             Ok(lists) => lists,
             Err(err) => (Err(err.clone()), Err(err.clone()), Err(err)),
         };
-        self.auth_failed = prs.as_ref().err().is_some_and(needs_reauth);
+        self.auth_error = prs.as_ref().err().filter(|e| needs_reauth(e)).cloned();
         if let Ok(people) = people {
             self.people = people;
         }
@@ -206,6 +237,8 @@ pub(crate) struct HostingState {
     pub repos: HashMap<EntityId, RepoHosting>,
     /// PR o issue abierto en el panel derecho.
     pub view: Option<crate::pulls::ItemView>,
+    /// Grupo de PRs que muestra el panel izquierdo.
+    pub pull_group: crate::pull_groups::PullGroup,
     /// PR que se crea en cuanto termine el push de su rama.
     pub pending_pr: Option<(EntityId, freekraken_hosting::NewPullRequest)>,
     /// Operación que sigue a otra cuando esta acaba bien.
@@ -226,6 +259,8 @@ pub(crate) struct HostingState {
     /// Versión y rasgos del servidor de cada cuenta (instancias propias),
     /// ya preparados para mostrar; vacío si no se publican.
     pub servers: HashMap<i32, String>,
+    /// Ramas creadas desde una issue, por id de repo en la base (ISS-03).
+    pub issue_links: HashMap<i32, crate::issue_links::BranchLinks>,
 }
 
 /// Texto de la versión del servidor: `17.2 · enterprise`. `None` si el
@@ -295,18 +330,14 @@ impl Workspace {
             .collect()
     }
 
-    /// Cliente para `account` con su token del llavero.
+    /// Cliente para `account` con su token del llavero. Si el token es de
+    /// vida corta, el cliente lo renueva solo (HOST-03).
     pub(crate) fn host_for(&self, account: &Account) -> Result<Arc<dyn Host>, HostError> {
-        let token = self.services.tokens.get(account)?;
-        Ok(connect(account, &token))
+        freekraken_hosting::connect_stored(account, self.services.tokens.clone())
     }
 
     /// Repo del proveedor y cuenta para `repo` (sin red).
-    fn resolve_hosting(
-        &self,
-        repo: &Entity<Repository>,
-        cx: &App,
-    ) -> Option<(RepoRef, String, Option<Account>)> {
+    fn resolve_hosting(&self, repo: &Entity<Repository>, cx: &App) -> Option<Resolved> {
         let snapshot = repo.read(cx).snapshot()?.clone();
         let remotes = &snapshot.refs.remotes;
         let accounts = &self.hosting.accounts;
@@ -321,17 +352,34 @@ impl Workspace {
             Some((remote.clone(), repo_ref))
         };
         let named = |name: &str| remotes.iter().find(|r| r.name == name).and_then(parsed);
-        // En un fork se colabora con el original (`upstream`) si hay cuenta
-        // para él; si no, `origin` o el primer remoto.
-        let (remote, repo_ref) = named("upstream")
-            .filter(|(_, r)| accounts.iter().any(|(_, a)| a.matches(r)))
-            .or_else(|| named("origin"))
-            .or_else(|| remotes.first().and_then(parsed))?;
         let db_id = self
             .tabs
             .iter()
             .find(|t| t.repo == *repo)
             .and_then(|t| t.db_id);
+        let origin = named("origin");
+        let upstream =
+            named("upstream").filter(|(_, r)| origin.as_ref().is_none_or(|(_, o)| o != r));
+        let has_fork_pair = matches!(
+            (&origin, &upstream),
+            (Some((_, o)), Some((_, u))) if o.kind == u.kind && o.host == u.host
+        );
+        let own = self.fork_mode(db_id) == crate::fork_mode::ForkMode::Own;
+        // En un fork se colabora con el original (`upstream`) si hay cuenta
+        // para él y no se eligió usar el fork como propio; si no, `origin` o
+        // el primer remoto.
+        let contributing = upstream
+            .clone()
+            .filter(|_| !own)
+            .filter(|(_, r)| accounts.iter().any(|(_, a)| a.matches(r)));
+        let fork = contributing
+            .as_ref()
+            .and(origin.clone())
+            .filter(|_| has_fork_pair)
+            .map(|(remote, r)| (remote.name, r));
+        let (remote, repo_ref) = contributing
+            .or_else(|| origin.clone())
+            .or_else(|| remotes.first().and_then(parsed))?;
         let assigned = db_id
             .and_then(|id| freekraken_db::accounts::assigned(&self.services.db, id).ok())
             .flatten();
@@ -340,11 +388,18 @@ impl Workspace {
             .find(|(id, a)| Some(*id) == assigned && a.matches(&repo_ref))
             .or_else(|| accounts.iter().find(|(_, a)| a.matches(&repo_ref)))
             .map(|(_, a)| a.clone());
-        Some((repo_ref, remote.name.clone(), account))
+        Some(Resolved {
+            repo: repo_ref,
+            remote: remote.name.clone(),
+            account,
+            has_fork_pair,
+            fork,
+        })
     }
 
     /// Actualiza los PRs e issues de `repo` si están viejos (o siempre con
     /// `force`).
+    #[allow(clippy::too_many_lines, reason = "carga en segundo plano con caché")]
     pub(crate) fn sync_hosting(
         &mut self,
         repo: &Entity<Repository>,
@@ -352,7 +407,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = repo.entity_id();
-        let Some((repo_ref, remote, account)) = self.resolve_hosting(repo, cx) else {
+        self.ensure_issue_links(repo);
+        self.sync_tracker(repo, force, cx);
+        let Some(Resolved {
+            repo: repo_ref,
+            remote,
+            account,
+            has_fork_pair,
+            fork,
+        }) = self.resolve_hosting(repo, cx)
+        else {
             self.hosting.repos.remove(&id);
             return;
         };
@@ -370,17 +434,26 @@ impl Workspace {
             cached_at: None,
             fetched_ms: None,
             offline: None,
-            auth_failed: false,
+            auth_error: None,
             issues_unsupported: false,
+            has_fork_pair: false,
+            fork: None,
         });
         let changed = entry.repo != repo_ref || entry.account != account;
+        let check_account = account.clone();
         entry.repo = repo_ref.clone();
         entry.remote = remote;
         entry.account.clone_from(&account);
+        entry.has_fork_pair = has_fork_pair;
+        entry.fork = fork;
         let stale = entry
             .loaded_at
             .is_none_or(|at| !refresh.is_zero() && at.elapsed() >= refresh);
         let loading = entry.refreshing;
+        self.sync_commit_check(repo, check_account.as_ref(), &repo_ref, cx);
+        let Some(entry) = self.hosting.repos.get_mut(&id) else {
+            return;
+        };
         let Some(account) = account else {
             entry.prs = Remote::Idle;
             entry.issues = Remote::Idle;
@@ -478,6 +551,19 @@ impl Workspace {
         Some((web_url(&repo, target), repo.kind.name()))
     }
 
+    /// Proveedor de la URL de un remoto (también de hosts propios con
+    /// cuenta).
+    pub(crate) fn remote_provider(&self, url: Option<&str>) -> Option<ProviderKind> {
+        let accounts = &self.hosting.accounts;
+        let known = |host: &str| {
+            accounts
+                .iter()
+                .find(|(_, a)| a.serves_host(host))
+                .map(|(_, a)| a.kind)
+        };
+        parse_remote(url?, &known).map(|r| r.kind)
+    }
+
     /// Remoto y rama de un upstream (`origin/tema/x` → `origin`, `tema/x`).
     pub(crate) fn split_upstream<'a>(
         &self,
@@ -521,7 +607,10 @@ impl Workspace {
             return;
         };
         let me = hosting.account.as_ref().map(|a| a.username.as_str());
+        let typed = filter;
         let filter = PullFilter::parse(filter, me);
+        // Los grupos solo afectan a los PRs; las issues siguen el filtro.
+        let pull_filter = self.hosting.pull_group.narrow(filter.clone(), me);
         if hosting.account.is_none() {
             if !filter.is_empty() {
                 return;
@@ -544,30 +633,45 @@ impl Workspace {
         let pulls: Vec<&PullRequest> = hosting
             .prs
             .ready()
-            .map_or_default(|prs| prs.iter().filter(|p| filter.matches_pull(p)).collect());
+            .map_or_default(|prs| prs.iter().filter(|p| pull_filter.matches_pull(p)).collect());
         let issues: Vec<&Issue> = hosting
             .issues
             .ready()
             .map_or_default(|list| list.iter().filter(|i| filter.matches_issue(i)).collect());
         let (expanded, header) = self.section_header("pulls", "left.pulls", pulls.len(), cx);
         rows.header("pulls", header);
-        if expanded && hosting.auth_failed {
+        if expanded && let Some(err) = &hosting.auth_error {
             let user = hosting.account.as_ref().map_or("", |a| a.username.as_str());
+            // Con SSO se autoriza el token en la web; si no, se vuelve a
+            // conectar la cuenta.
+            let sso = match err {
+                HostError::SsoRequired(url) => url.clone(),
+                _ => None,
+            };
             rows.push(
                 hint_row(
                     "pulls-reauth",
-                    t_with(
-                        "accounts.reauth",
-                        &[("user", user), ("provider", hosting.repo.kind.name())],
-                    ),
+                    reauth_text(err, user, hosting.repo.kind.name()),
                     cx,
                 )
                 .text_color(cx.theme().danger)
-                .on_click(cx.listener(|this, _, window, cx| this.open_accounts(window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| match &sso {
+                    Some(url) => cx.open_url(url),
+                    None => this.open_accounts(window, cx),
+                }))
                 .into_any_element(),
             );
         }
+        if expanded && hosting.prs.ready().is_some() {
+            rows.push(self.pull_groups_row(typed, cx));
+        }
         if expanded && let Some(row) = self.account_choice_row(cx) {
+            rows.push(row);
+        }
+        if expanded && let Some(row) = self.fork_choice_row(cx) {
+            rows.push(row);
+        }
+        if expanded && let Some(row) = self.prune_pulls_row(cx) {
             rows.push(row);
         }
         if expanded
@@ -608,6 +712,21 @@ impl Workspace {
                 )
                 .into_any_element(),
             );
+            // Sin issues en el proveedor: se puede usar Jira o Trello.
+            let has_tracker = self
+                .active_tab()
+                .and_then(|tab| self.trackers.repos.get(&tab.repo.entity_id()))
+                .is_some_and(Option::is_some);
+            if !has_tracker {
+                rows.push(
+                    hint_row("issues-tracker", t("trackers.connect"), cx)
+                        .text_color(cx.theme().link)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_tracker_form(window, cx)),
+                        )
+                        .into_any_element(),
+                );
+            }
         } else if expanded {
             match &hosting.issues {
                 Remote::Failed(err) => {
@@ -643,13 +762,21 @@ impl Workspace {
             } else {
                 IconName::GitMerge
             },
-            number,
+            format!("#{number}"),
             &pr.title,
             Some(pr.author.clone()),
             avatar,
             cx,
         )
         .child(status)
+        .tooltip(preview_tooltip(
+            pr.title.clone(),
+            preview_meta(
+                &format!("{} → {}", pr.source_branch, pr.target_branch),
+                &pr.labels,
+            ),
+            &pr.body,
+        ))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_pull(number, window, cx);
         }))
@@ -695,29 +822,45 @@ impl Workspace {
         let url = issue.web_url.clone();
         let view = cx.entity();
         let avatar = self.provider_avatar(issue.author_avatar.as_deref(), cx);
+        let new_issue = self
+            .active_hosting()
+            .map(|h| (web_url(&h.repo, WebTarget::NewIssue), h.repo.kind.name()));
         item_row(
             SharedString::from(format!("issue-{number}")),
             IconName::CircleAlert,
-            number,
+            format!("#{number}"),
             &issue.title,
             None,
             avatar,
             cx,
         )
+        .tooltip(preview_tooltip(
+            issue.title.clone(),
+            preview_meta(&issue.author, &issue.labels),
+            &issue.body,
+        ))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_issue(number, window, cx);
         }))
         .context_menu(move |menu, _, _| {
             let (branch, url) = (view.clone(), url.clone());
-            menu.item(PopupMenuItem::new(t("issues.create_branch")).on_click(
-                move |_, window, cx| {
-                    branch.update(cx, |this, cx| this.branch_from_issue(number, window, cx));
-                },
-            ))
-            .item(
-                PopupMenuItem::new(t("hosting.open_web"))
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
-            )
+            let menu = menu
+                .item(PopupMenuItem::new(t("issues.create_branch")).on_click(
+                    move |_, window, cx| {
+                        branch.update(cx, |this, cx| this.branch_from_issue(number, window, cx));
+                    },
+                ))
+                .item(
+                    PopupMenuItem::new(t("hosting.open_web"))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+            match new_issue.clone() {
+                Some((new_url, provider)) => menu.separator().item(
+                    PopupMenuItem::new(t_with("issues.new_on_provider", &[("provider", provider)]))
+                        .on_click(move |_, _, cx| cx.open_url(&new_url)),
+                ),
+                None => menu,
+            }
         })
         .into_any_element()
     }
@@ -1015,12 +1158,19 @@ impl Workspace {
         &mut self,
         account: &Account,
         token: &str,
+        refresh: Option<&freekraken_hosting::RefreshInfo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Err(err) = self.services.tokens.set(account, token) {
             crate::view::notify_error(window, err.to_string(), cx);
             return;
+        }
+        // Un token personal nuevo sustituye al de vida corta: sin renovación.
+        if let Err(err) =
+            freekraken_hosting::save_refresh(self.services.tokens.as_ref(), account, refresh)
+        {
+            tracing::warn!(%err, "no se pudo guardar la renovación del token");
         }
         let saved = freekraken_db::accounts::add(
             &self.services.db,
@@ -1127,6 +1277,7 @@ impl Workspace {
             if let Err(err) = self.services.tokens.delete(account) {
                 tracing::warn!(%err, "no se pudo borrar el token");
             }
+            let _ = freekraken_hosting::save_refresh(self.services.tokens.as_ref(), account, None);
             let prefix = format!("{}|", account.key());
             if let Err(err) = hosting_cache::forget(&self.services.db, &prefix) {
                 tracing::warn!(%err, "no se pudo vaciar la caché de la cuenta");
@@ -1141,6 +1292,7 @@ impl Workspace {
     pub(crate) fn remove_account(&mut self, id: i32, cx: &mut Context<Self>) {
         if let Some((_, account)) = self.hosting.accounts.iter().find(|(i, _)| *i == id) {
             let _ = self.services.tokens.delete(account);
+            let _ = freekraken_hosting::save_refresh(self.services.tokens.as_ref(), account, None);
             // Lo guardado de la cuenta no debe sobrevivirla.
             let prefix = format!("{}|", account.key());
             if let Err(err) = hosting_cache::forget(&self.services.db, &prefix) {
@@ -1164,7 +1316,7 @@ fn speaks_plain_http(err: &freekraken_hosting::HostError) -> bool {
 }
 
 /// Fila de aviso dentro de una sección.
-fn hint_row(id: &'static str, text: String, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn hint_row(id: &'static str, text: String, cx: &App) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px_3()
@@ -1188,6 +1340,38 @@ pub(crate) fn stored_data_hint(cached_at: Option<i64>, offline: Option<&str>) ->
     })
 }
 
+/// Siglas del proveedor para su insignia: no se usan logotipos de marca.
+pub(crate) fn provider_initials(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::GitHub => "GH",
+        ProviderKind::GitLab => "GL",
+        ProviderKind::Bitbucket => "BB",
+        ProviderKind::AzureDevOps => "AZ",
+        ProviderKind::Gitea => "GT",
+    }
+}
+
+/// Insignia del proveedor de un remoto (HOST-05), con su nombre al pasar el
+/// ratón.
+pub(crate) fn provider_badge(id: SharedString, kind: ProviderKind, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_1()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .text_color(theme.muted_foreground)
+        .text_size(px(9.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(provider_initials(kind))
+        .tooltip(move |window, cx| {
+            gpui::component::tooltip::Tooltip::new(kind.name()).build(window, cx)
+        })
+        .into_any_element()
+}
+
 /// Avatar redondo del proveedor o, sin él, el icono.
 pub(crate) fn avatar_or_icon(
     avatar: Option<Arc<gpui::Image>>,
@@ -1209,10 +1393,10 @@ pub(crate) fn avatar_or_icon(
 }
 
 /// Fila de un PR o issue.
-fn item_row(
+pub(crate) fn item_row(
     id: SharedString,
     icon: IconName,
-    number: u64,
+    reference: String,
     title: &str,
     detail: Option<String>,
     avatar: Option<Arc<gpui::Image>>,
@@ -1234,7 +1418,7 @@ fn item_row(
                 .flex_shrink_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("#{number}")),
+                .child(reference),
         )
         .when_some(avatar, |this, image| {
             this.child(avatar_or_icon(Some(image), icon, px(14.), cx))
@@ -1249,6 +1433,59 @@ fn item_row(
                     .child(detail),
             )
         })
+}
+
+/// Vista previa de un PR o una issue al pasar el ratón (ISS-01): título,
+/// autor y etiquetas, y el principio de la descripción.
+pub(crate) fn preview_tooltip(
+    title: String,
+    meta: String,
+    body: &str,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    const MAX: usize = 400;
+    let body = body.trim();
+    let excerpt = match body.char_indices().nth(MAX) {
+        Some((at, _)) => format!("{}…", &body[..at]),
+        None => body.to_owned(),
+    };
+    move |window, cx| {
+        let (title, meta, excerpt) = (title.clone(), meta.clone(), excerpt.clone());
+        gpui::component::tooltip::Tooltip::element(move |_, cx| {
+            let theme = cx.theme();
+            v_flex()
+                .max_w(px(380.))
+                .py_1()
+                .gap_1()
+                .child(
+                    div()
+                        .whitespace_normal()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title.clone()),
+                )
+                .when(!meta.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(meta.clone()),
+                    )
+                })
+                .when(!excerpt.is_empty(), |this| {
+                    this.child(div().text_xs().whitespace_normal().child(excerpt.clone()))
+                })
+        })
+        .build(window, cx)
+    }
+}
+
+/// Autor y etiquetas para la vista previa.
+pub(crate) fn preview_meta(author: &str, labels: &[String]) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if !author.is_empty() {
+        parts.push(author);
+    }
+    parts.extend(labels.iter().map(String::as_str));
+    parts.join(" · ")
 }
 
 /// Formulario de cuentas.
@@ -1339,7 +1576,13 @@ impl AccountsForm {
     }
 
     /// Valida el token contra el proveedor y guarda la cuenta.
-    fn validate(&mut self, token: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn validate(
+        &mut self,
+        token: String,
+        refresh: Option<freekraken_hosting::RefreshInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut account = self.draft_account(cx);
         if account.kind == ProviderKind::AzureDevOps && account.username.is_empty() {
             self.status = Some(t("accounts.need_org"));
@@ -1377,7 +1620,7 @@ impl AccountsForm {
                             input.update(cx, |input, cx| input.set_value("", window, cx));
                         }
                         let _ = this.workspace.update(cx, |ws, cx| {
-                            ws.add_account(&account, &token, window, cx);
+                            ws.add_account(&account, &token, refresh.as_ref(), window, cx);
                         });
                     }
                     Err(err) => {
@@ -1442,15 +1685,18 @@ impl AccountsForm {
                 match poll {
                     Ok(DevicePoll::Pending) => {}
                     Ok(DevicePoll::SlowDown) => interval += 5,
-                    Ok(DevicePoll::Token(token)) => {
+                    Ok(DevicePoll::Token(grant)) => {
                         // Los tokens OAuth de GitLab van como Bearer.
-                        let token = if account.kind == ProviderKind::GitLab {
-                            format!("oauth:{token}")
-                        } else {
-                            token
-                        };
+                        let token =
+                            freekraken_hosting::stored_token(account.kind, &grant.access_token);
+                        // Los de vida corta se guardan con su renovación.
+                        let refresh = freekraken_hosting::RefreshInfo::from_grant(
+                            &grant,
+                            flow.token_url(),
+                            flow.client_id(),
+                        );
                         let _ = this.update_in(cx, |this, window, cx| {
-                            this.validate(token, window, cx);
+                            this.validate(token, refresh, window, cx);
                         });
                         return;
                     }
@@ -1575,13 +1821,32 @@ impl Render for AccountsForm {
                     })),
             )
             .child(
-                div()
+                h_flex()
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(t("accounts.add")),
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(t("accounts.add")),
+                    )
+                    .child(
+                        Button::new("accounts-ssh")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(IconName::KeyRound))
+                            .label(t("ssh.title"))
+                            .on_click({
+                                let workspace = self.workspace.clone();
+                                move |_, window, cx| {
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        ws.open_ssh_keys(window, cx);
+                                    });
+                                }
+                            }),
+                    ),
             )
             .child(
                 h_flex()
@@ -1636,7 +1901,7 @@ impl Render for AccountsForm {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let token = this.token.read(cx).value().trim().to_owned();
                                 if !token.is_empty() {
-                                    this.validate(token, window, cx);
+                                    this.validate(token, None, window, cx);
                                 }
                             })),
                     ),

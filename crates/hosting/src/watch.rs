@@ -233,6 +233,7 @@ mod tests {
                         name: (*name).to_owned(),
                         status: *status,
                         url: None,
+                        id: None,
                     })
                     .collect(),
                 head_sha: Some(sha.to_owned()),
@@ -348,6 +349,7 @@ mod tests {
         assert_eq!(PullFilter::parse("fix:", None).text, "fix:");
 
         let issue = Issue {
+            key: None,
             number: 9,
             title: "Falla".into(),
             body: String::new(),

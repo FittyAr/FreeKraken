@@ -9,6 +9,46 @@ use crate::{
     RemoteRepo, RepoRef, Result, Thread, User, timestamp,
 };
 use crate::{AccountItems, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict, ServerInfo};
+use crate::{BranchRules, CheckStep, PatternOperator, ReviewComment, RulePattern};
+
+/// Estado de un pipeline o un job de GitLab.
+fn pipeline_status(v: &Value) -> CheckStatus {
+    match v.str_at("/status") {
+        Some("success") => CheckStatus::Success,
+        Some("failed") => CheckStatus::Failure,
+        Some("canceled" | "skipped" | "manual") => CheckStatus::Neutral,
+        _ => CheckStatus::Pending,
+    }
+}
+
+/// Si `branch` cae en el patrón de rama protegida `pattern` (admite `*`).
+fn glob_matches(pattern: &str, branch: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == branch;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !branch.starts_with(first) || !branch[first.len()..].ends_with(last) {
+        return false;
+    }
+    let mut rest = &branch[first.len()..branch.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Regla de una expresión regular de las reglas de push.
+fn regex_rule(v: &Value, key: &str, negate: bool) -> Option<RulePattern> {
+    Some(RulePattern {
+        operator: PatternOperator::Regex,
+        pattern: v.opt_string(key)?,
+        negate,
+    })
+}
 
 pub(crate) struct GitLab {
     http: Http,
@@ -76,6 +116,7 @@ fn mr_of(v: &Value) -> PullRequest {
 
 fn issue_of(v: &Value) -> Issue {
     Issue {
+        key: None,
         number: v.u64_at("/iid").unwrap_or_default(),
         title: v.string("/title"),
         body: v.string("/description"),
@@ -270,13 +311,9 @@ impl Host for GitLab {
                 v.list("").first().map_or_default(|p| {
                     vec![CheckRun {
                         name: format!("pipeline #{}", p.u64_at("/id").unwrap_or_default()),
-                        status: match p.str_at("/status") {
-                            Some("success") => CheckStatus::Success,
-                            Some("failed") => CheckStatus::Failure,
-                            Some("canceled" | "skipped" | "manual") => CheckStatus::Neutral,
-                            _ => CheckStatus::Pending,
-                        },
+                        status: pipeline_status(p),
                         url: p.opt_string("/web_url"),
+                        id: p.u64_at("/id").map(|id| id.to_string()),
                     }]
                 })
             });
@@ -294,19 +331,31 @@ impl Host for GitLab {
         } else {
             new.title.clone()
         };
-        let v = self.http.send(
-            "POST",
-            &Self::project(repo, "merge_requests"),
-            &json!({
-                "title": title,
-                "description": new.body,
-                "source_branch": new.source_branch,
-                "target_branch": new.target_branch,
-                "labels": new.labels.join(","),
-                "reviewer_ids": self.user_ids(&new.reviewers),
-                "assignee_ids": self.user_ids(&new.assignees),
-            }),
-        )?;
+        let mut body = json!({
+            "title": title,
+            "description": new.body,
+            "source_branch": new.source_branch,
+            "target_branch": new.target_branch,
+            "labels": new.labels.join(","),
+            "reviewer_ids": self.user_ids(&new.reviewers),
+            "assignee_ids": self.user_ids(&new.assignees),
+        });
+        // Desde un fork, el MR se crea en el fork apuntando al original.
+        let path = match &new.source_owner {
+            Some(owner) => {
+                let target = self.http.get(
+                    &format!("projects/{}", encode_segment(&repo.full_name())),
+                    &[],
+                )?;
+                body["target_project_id"] = target.u64_at("/id").ok_or(HostError::NotFound)?.into();
+                format!(
+                    "projects/{}/merge_requests",
+                    encode_segment(&format!("{owner}/{}", repo.name))
+                )
+            }
+            None => Self::project(repo, "merge_requests"),
+        };
+        let v = self.http.send("POST", &path, &body)?;
         Ok(mr_of(&v))
     }
 
@@ -508,6 +557,110 @@ impl Host for GitLab {
             .collect())
     }
 
+    /// Lanza un pipeline nuevo para el MR.
+    fn rerun_all_checks(&self, repo: &RepoRef, number: u64) -> Result<()> {
+        self.http.send(
+            "POST",
+            &Self::project(repo, &format!("merge_requests/{number}/pipelines")),
+            &Value::Null,
+        )?;
+        Ok(())
+    }
+
+    /// Los jobs del pipeline.
+    fn check_steps(&self, repo: &RepoRef, check: &CheckRun) -> Result<Vec<CheckStep>> {
+        let id = check.id.as_deref().ok_or(HostError::Unsupported)?;
+        Ok(self
+            .http
+            .get_all(
+                &Self::project(repo, &format!("pipelines/{id}/jobs")),
+                &[("per_page", "100")],
+                Paging::Link,
+            )?
+            .iter()
+            .map(|job| CheckStep {
+                name: match job.opt_string("/stage") {
+                    Some(stage) => format!("{stage} · {}", job.string("/name")),
+                    None => job.string("/name"),
+                },
+                status: pipeline_status(job),
+                url: job.opt_string("/web_url"),
+            })
+            .collect())
+    }
+
+    /// Notas de las discusiones con posición en el diff.
+    fn review_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<ReviewComment>> {
+        let discussions = self.http.get_all(
+            &Self::project(repo, &format!("merge_requests/{number}/discussions")),
+            &[("per_page", "100")],
+            Paging::Link,
+        )?;
+        Ok(discussions
+            .iter()
+            .flat_map(|d| d.list("/notes"))
+            .filter(|n| n.get("position").is_some_and(|p| !p.is_null()))
+            .map(|n| ReviewComment {
+                author: n.string("/author/username"),
+                author_avatar: n.opt_string("/author/avatar_url"),
+                body: n.string("/body"),
+                path: n.string("/position/new_path"),
+                line: n.u64_at("/position/new_line"),
+                start_line: n.u64_at("/position/line_range/start/new_line"),
+                created: timestamp(n.str_at("/created_at")),
+            })
+            .collect())
+    }
+
+    /// Ramas protegidas (también por comodín) y reglas de push (solo en
+    /// las ediciones que las tienen).
+    fn branch_rules(&self, repo: &RepoRef, branch: &str) -> Result<BranchRules> {
+        let protected = self.http.get_all(
+            &Self::project(repo, "protected_branches"),
+            &[("per_page", "100")],
+            Paging::Link,
+        )?;
+        let mut rules = BranchRules {
+            protected: protected.iter().any(|p| {
+                p.str_at("/name")
+                    .is_some_and(|name| glob_matches(name, branch))
+            }),
+            ..BranchRules::default()
+        };
+        if let Ok(push) = self.http.get(&Self::project(repo, "push_rule"), &[]) {
+            rules.message_pattern = regex_rule(&push, "/commit_message_regex", false)
+                .or_else(|| regex_rule(&push, "/commit_message_negative_regex", true));
+            rules.email_pattern = regex_rule(&push, "/author_email_regex", false);
+        }
+        Ok(rules)
+    }
+
+    fn emails(&self) -> Result<Vec<String>> {
+        let user = self.http.get("user", &[])?;
+        let mut emails: Vec<String> = ["/email", "/commit_email", "/public_email"]
+            .iter()
+            .filter_map(|key| user.opt_string(key))
+            .collect();
+        if let Ok(list) = self.http.get_all("user/emails", &[], Paging::Link) {
+            emails.extend(
+                list.iter()
+                    .filter(|e| e.str_at("/confirmed_at").is_some())
+                    .filter_map(|e| e.opt_string("/email")),
+            );
+        }
+        emails.dedup();
+        Ok(emails)
+    }
+
+    fn add_ssh_key(&self, title: &str, public_key: &str) -> Result<()> {
+        self.http.send(
+            "POST",
+            "user/keys",
+            &json!({ "title": title, "key": public_key }),
+        )?;
+        Ok(())
+    }
+
     /// Reintenta los trabajos fallidos del pipeline de la rama del MR.
     fn rerun_checks(&self, repo: &RepoRef, number: u64) -> Result<()> {
         let mr = self.http.get(
@@ -540,5 +693,21 @@ impl Host for GitLab {
             .http
             .send("POST", &Self::project(repo, "fork"), &Value::Null)?;
         Ok(repo_of(&v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_matches;
+
+    #[test]
+    fn protected_branch_patterns_accept_wildcards() {
+        assert!(glob_matches("main", "main"));
+        assert!(!glob_matches("main", "main2"));
+        assert!(glob_matches("release/*", "release/1.0"));
+        assert!(!glob_matches("release/*", "hotfix/1.0"));
+        assert!(glob_matches("*-stable", "1-0-stable"));
+        assert!(glob_matches("v*.*", "v1.2"));
+        assert!(!glob_matches("v*.*", "v12"));
     }
 }

@@ -97,6 +97,8 @@ minisign-verify = "0.3"
 minisign = "0.10"
 self-replace = "1"
 base64 = "0.22"
+# Patrones de las reglas de commit de los proveedores (COMMIT-09).
+regex = "1"
 # Llavero del sistema para los tokens de las cuentas.
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 nucleo-matcher = "0.3"

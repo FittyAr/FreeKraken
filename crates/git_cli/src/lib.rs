@@ -44,7 +44,9 @@ pub use modules::{
 pub use multi::{CommitPreview, squash_steps};
 pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message};
 pub use progress::{OverallProgress, Progress, ProgressKind, ProgressParser};
-pub use rejection::{BlockedSecret, PushProtection, push_denied, push_protection};
+pub use rejection::{
+    BlockedSecret, PushProtection, push_denied, push_missing_scope, push_protection,
+};
 pub use runner::{CmdOutput, GitCli};
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};
 

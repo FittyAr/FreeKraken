@@ -179,6 +179,7 @@ impl Azure {
             .str_at("/fields/System.State")
             .is_some_and(|s| CLOSED_STATES.contains(&s));
         Issue {
+            key: None,
             number,
             title: v.string("/fields/System.Title"),
             // La descripción es HTML.
@@ -308,6 +309,50 @@ impl Azure {
         }
     }
 
+    /// Ids de identidad de `logins` entre los miembros de los equipos del
+    /// proyecto. Los que no aparecen se omiten.
+    fn identity_ids(&self, repo: &RepoRef, logins: &[String]) -> Vec<String> {
+        let members = self.team_members(repo).unwrap_or_default();
+        logins
+            .iter()
+            .filter_map(|login| {
+                members.iter().find_map(|m| {
+                    let matches = m
+                        .str_at("/identity/uniqueName")
+                        .is_some_and(|u| u.eq_ignore_ascii_case(login))
+                        || m.str_at("/identity/displayName") == Some(login.as_str());
+                    matches.then(|| m.opt_string("/identity/id")).flatten()
+                })
+            })
+            .collect()
+    }
+
+    /// Miembros de los primeros [`MAX_TEAMS`] equipos del proyecto.
+    fn team_members(&self, repo: &RepoRef) -> Result<Vec<Value>> {
+        let project = encode_segment(Self::project(repo));
+        let top = MAX_TEAMS.to_string();
+        let teams = self.http.get_all(
+            &format!("_apis/projects/{project}/teams"),
+            &[API, ("$top", &top)],
+            Paging::Value,
+        )?;
+        let mut out = Vec::new();
+        for team in teams.iter().take(MAX_TEAMS) {
+            let Some(id) = team.str_at("/id") else {
+                continue;
+            };
+            // Un equipo que falla no tumba la lista.
+            if let Ok(members) = self.http.get_all(
+                &format!("_apis/projects/{project}/teams/{id}/members"),
+                &[API],
+                Paging::Value,
+            ) {
+                out.extend(members);
+            }
+        }
+        Ok(out)
+    }
+
     fn web_base(repo: &RepoRef) -> String {
         let org = repo.owner.split('/').next().unwrap_or_default();
         format!("https://dev.azure.com/{}", encode_segment(org))
@@ -429,6 +474,7 @@ impl Host for Azure {
                             _ => CheckStatus::Neutral,
                         },
                         url: s.opt_string("/targetUrl"),
+                        id: None,
                     })
                     .collect()
             });
@@ -441,16 +487,30 @@ impl Host for Azure {
     }
 
     fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest> {
+        let mut body = json!({
+            "title": new.title,
+            "description": new.body,
+            "sourceRefName": format!("refs/heads/{}", new.source_branch),
+            "targetRefName": format!("refs/heads/{}", new.target_branch),
+            "isDraft": new.draft,
+        });
+        if !new.labels.is_empty() {
+            body["labels"] = new
+                .labels
+                .iter()
+                .map(|name| json!({ "name": name }))
+                .collect();
+        }
+        // Los revisores van por id de identidad: se buscan entre los
+        // miembros de los equipos del proyecto por `uniqueName` o nombre.
+        if !new.reviewers.is_empty() {
+            let ids = self.identity_ids(repo, &new.reviewers);
+            body["reviewers"] = ids.into_iter().map(|id| json!({ "id": id })).collect();
+        }
         let v = self.http.send(
             "POST",
             &format!("{}?api-version=7.1", Self::repo_path(repo, "pullrequests")),
-            &json!({
-                "title": new.title,
-                "description": new.body,
-                "sourceRefName": format!("refs/heads/{}", new.source_branch),
-                "targetRefName": format!("refs/heads/{}", new.target_branch),
-                "isDraft": new.draft,
-            }),
+            &body,
         )?;
         Ok(Self::pull_of(repo, &v, &Self::web_base(repo)))
     }
@@ -623,37 +683,17 @@ impl Host for Azure {
     /// Miembros de los primeros [`MAX_TEAMS`] equipos del proyecto, sin
     /// repetir. El login es el `uniqueName` (normalmente el correo).
     fn collaborators(&self, repo: &RepoRef) -> Result<Vec<User>> {
-        let project = encode_segment(Self::project(repo));
-        let top = MAX_TEAMS.to_string();
-        let teams = self.http.get_all(
-            &format!("_apis/projects/{project}/teams"),
-            &[API, ("$top", &top)],
-            Paging::Value,
-        )?;
         let mut users: Vec<User> = Vec::new();
-        for team in teams.iter().take(MAX_TEAMS) {
-            let Some(id) = team.str_at("/id") else {
+        for m in &self.team_members(repo)? {
+            let login = m.string("/identity/uniqueName");
+            if login.is_empty() || users.iter().any(|u| u.login == login) {
                 continue;
-            };
-            // Un equipo que falla no tumba la lista.
-            let Ok(members) = self.http.get_all(
-                &format!("_apis/projects/{project}/teams/{id}/members"),
-                &[API],
-                Paging::Value,
-            ) else {
-                continue;
-            };
-            for m in &members {
-                let login = m.string("/identity/uniqueName");
-                if login.is_empty() || users.iter().any(|u| u.login == login) {
-                    continue;
-                }
-                users.push(User {
-                    login,
-                    name: m.opt_string("/identity/displayName"),
-                    avatar_url: m.opt_string("/identity/imageUrl"),
-                });
             }
+            users.push(User {
+                login,
+                name: m.opt_string("/identity/displayName"),
+                avatar_url: m.opt_string("/identity/imageUrl"),
+            });
         }
         Ok(users)
     }

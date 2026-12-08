@@ -8,11 +8,22 @@ use crate::{Account, HostError, Result};
 /// Servicio con el que se guardan las entradas del llavero.
 const SERVICE: &str = "freekraken";
 
-/// Guarda y lee los tokens de las cuentas.
+/// Guarda y lee los tokens de las cuentas (y otros secretos, por clave).
 pub trait TokenStore: Send + Sync {
-    fn get(&self, account: &Account) -> Result<String>;
-    fn set(&self, account: &Account, token: &str) -> Result<()>;
-    fn delete(&self, account: &Account) -> Result<()>;
+    /// Secreto guardado con la clave `key`.
+    fn get_key(&self, key: &str) -> Result<String>;
+    fn set_key(&self, key: &str, token: &str) -> Result<()>;
+    fn delete_key(&self, key: &str) -> Result<()>;
+
+    fn get(&self, account: &Account) -> Result<String> {
+        self.get_key(&account.key())
+    }
+    fn set(&self, account: &Account, token: &str) -> Result<()> {
+        self.set_key(&account.key(), token)
+    }
+    fn delete(&self, account: &Account) -> Result<()> {
+        self.delete_key(&account.key())
+    }
 }
 
 /// Llavero del sistema (Keychain, Credential Manager o Secret Service).
@@ -27,22 +38,20 @@ fn keyring_error(err: &keyring::Error) -> HostError {
 }
 
 impl TokenStore for KeyringStore {
-    fn get(&self, account: &Account) -> Result<String> {
-        keyring::Entry::new(SERVICE, &account.key())
+    fn get_key(&self, key: &str) -> Result<String> {
+        keyring::Entry::new(SERVICE, key)
             .and_then(|entry| entry.get_password())
             .map_err(|err| keyring_error(&err))
     }
 
-    fn set(&self, account: &Account, token: &str) -> Result<()> {
-        keyring::Entry::new(SERVICE, &account.key())
+    fn set_key(&self, key: &str, token: &str) -> Result<()> {
+        keyring::Entry::new(SERVICE, key)
             .and_then(|entry| entry.set_password(token))
             .map_err(|err| keyring_error(&err))
     }
 
-    fn delete(&self, account: &Account) -> Result<()> {
-        match keyring::Entry::new(SERVICE, &account.key())
-            .and_then(|entry| entry.delete_credential())
-        {
+    fn delete_key(&self, key: &str) -> Result<()> {
+        match keyring::Entry::new(SERVICE, key).and_then(|entry| entry.delete_credential()) {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(keyring_error(&err)),
         }
@@ -56,28 +65,28 @@ pub struct MemoryStore {
 }
 
 impl TokenStore for MemoryStore {
-    fn get(&self, account: &Account) -> Result<String> {
+    fn get_key(&self, key: &str) -> Result<String> {
         self.tokens
             .lock()
             .map_err(|_| HostError::Keyring("bloqueo envenenado".into()))?
-            .get(&account.key())
+            .get(key)
             .cloned()
             .ok_or(HostError::MissingToken)
     }
 
-    fn set(&self, account: &Account, token: &str) -> Result<()> {
+    fn set_key(&self, key: &str, token: &str) -> Result<()> {
         self.tokens
             .lock()
             .map_err(|_| HostError::Keyring("bloqueo envenenado".into()))?
-            .insert(account.key(), token.to_owned());
+            .insert(key.to_owned(), token.to_owned());
         Ok(())
     }
 
-    fn delete(&self, account: &Account) -> Result<()> {
+    fn delete_key(&self, key: &str) -> Result<()> {
         self.tokens
             .lock()
             .map_err(|_| HostError::Keyring("bloqueo envenenado".into()))?
-            .remove(&account.key());
+            .remove(key);
         Ok(())
     }
 }
