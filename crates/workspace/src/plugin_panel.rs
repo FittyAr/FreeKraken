@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use freekraken_i18n::t;
 use freekraken_plugins::{Block, Call, Field, FieldKind, Panel, PanelEvent, Reply, TextStyle};
+use freekraken_ui::ButtonHint as _;
+use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -26,6 +28,10 @@ pub(crate) struct PluginPanel {
     workspace: WeakEntity<Workspace>,
     plugin: String,
     id: String,
+    /// Título del panel en el manifiesto (ya traducido).
+    title: String,
+    /// Acoplado en la columna derecha en vez de en un diálogo.
+    docked: bool,
     panel: Option<Panel>,
     /// Campos de texto, por `formulario/campo`.
     inputs: HashMap<String, Entity<InputState>>,
@@ -62,6 +68,8 @@ impl Workspace {
             workspace,
             plugin: plugin.to_owned(),
             id: id.clone(),
+            title: title.clone(),
+            docked: false,
             panel: None,
             inputs: HashMap::new(),
             values: HashMap::new(),
@@ -74,6 +82,81 @@ impl Workspace {
                 .child(dialog_view.clone())
         });
         self.update_plugin_panel(&view, Call::PanelRender { id }, window, cx);
+    }
+
+    /// Pasa el panel del diálogo a la columna derecha.
+    fn dock_plugin_panel(
+        &mut self,
+        view: Entity<PluginPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        view.update(cx, |view, cx| {
+            view.docked = true;
+            cx.notify();
+        });
+        self.plugins.docked = Some(view);
+        self.right_open = true;
+        cx.notify();
+    }
+
+    /// Cierra el panel acoplado.
+    pub(crate) fn close_docked_panel(&mut self, cx: &mut Context<Self>) {
+        self.plugins.docked = None;
+        cx.notify();
+    }
+
+    /// Panel acoplado con su cabecera, para la columna derecha.
+    pub(crate) fn render_docked_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.plugins.docked.clone()?;
+        let theme = cx.theme();
+        let title = view.read(cx).title.clone();
+        Some(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar)
+                .child(
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            Button::new("plugin-docked-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .hint(t("plugins.close"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.close_docked_panel(cx)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("plugin-docked-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_2()
+                        .child(view),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Manda `call` al plugin del panel y dibuja lo que devuelva.
@@ -103,6 +186,11 @@ impl Workspace {
 }
 
 impl PluginPanel {
+    /// Plugin e id del panel.
+    pub(crate) fn key(&self) -> (&str, &str) {
+        (&self.plugin, &self.id)
+    }
+
     fn set_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs.clear();
         self.values.clear();
@@ -357,14 +445,34 @@ impl Render for PluginPanel {
                     .enumerate()
                     .map(|(ix, block)| self.render_block(ix, block, cx)),
             )
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("plugin-panel-close")
-                        .ghost()
-                        .small()
-                        .label(t("plugins.close"))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
-            )
+            .when(!self.docked, |this| {
+                let workspace = self.workspace.clone();
+                let view = cx.entity();
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("plugin-panel-dock")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::PanelRight))
+                                .label(t("plugins.dock_panel"))
+                                .on_click(move |_, window, cx| {
+                                    let view = view.clone();
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        ws.dock_plugin_panel(view, window, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("plugin-panel-close")
+                                .ghost()
+                                .small()
+                                .label(t("plugins.close"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
+            })
     }
 }

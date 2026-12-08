@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 
 use crate::command::JjCommand;
 use crate::model::{ChangedFile, JjSnapshot};
+use crate::split::PartialSplit;
 use crate::template::{self, parse_version};
 use crate::{JjBackend, JjError, Result};
 
@@ -95,6 +96,14 @@ impl JjCli {
         &self.program
     }
 
+    /// El mismo ejecutor (programa, entorno y configuración) en otra carpeta.
+    pub(crate) fn at(&self, root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            ..self.clone()
+        }
+    }
+
     fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(&self.root)
@@ -169,6 +178,13 @@ impl JjCli {
         let (_, stderr) = self.run(&["git", "init", "--colocate"])?;
         Ok(stderr)
     }
+
+    /// Convierte un workspace no colocado en colocado: jj crea `.git`
+    /// junto a `.jj` con el repo Git interno.
+    pub fn colocate(&self) -> Result<String> {
+        let (_, stderr) = self.run(&["git", "colocation", "enable"])?;
+        Ok(stderr)
+    }
 }
 
 impl JjBackend for JjCli {
@@ -232,6 +248,55 @@ impl JjBackend for JjCli {
             format!("--revisions={commit}"),
         ])?;
         template::parse_files(&stdout)
+    }
+
+    fn changed_files_between(&self, from: &str, to: &str) -> Result<Vec<ChangedFile>> {
+        let (stdout, _) = self.run(&[
+            "--ignore-working-copy".to_owned(),
+            "diff".to_owned(),
+            format!("--template={}", template::FILES),
+            format!("--from={from}"),
+            format!("--to={to}"),
+        ])?;
+        template::parse_files(&stdout)
+    }
+
+    fn conflicted_files(&self, revision: &str) -> Result<Vec<String>> {
+        let (stdout, _) = self.run(&[
+            "--ignore-working-copy".to_owned(),
+            "resolve".to_owned(),
+            "--list".to_owned(),
+            format!("--revision={revision}"),
+        ])?;
+        Ok(template::parse_conflict_list(&stdout))
+    }
+
+    fn file_text(&self, revision: &str, path: &str) -> Result<String> {
+        let (stdout, _) = self.run(&[
+            "--ignore-working-copy".to_owned(),
+            "file".to_owned(),
+            "show".to_owned(),
+            format!("--revision={revision}"),
+            "--".to_owned(),
+            crate::command::root_file(path),
+        ])?;
+        Ok(stdout)
+    }
+
+    fn diff_text(&self, revision: &str, path: &str) -> Result<String> {
+        let (stdout, _) = self.run(&[
+            "--ignore-working-copy".to_owned(),
+            "diff".to_owned(),
+            "--git".to_owned(),
+            format!("--revisions={revision}"),
+            "--".to_owned(),
+            crate::command::root_file(path),
+        ])?;
+        Ok(stdout)
+    }
+
+    fn split_partial(&self, plan: &PartialSplit) -> Result<String> {
+        JjCli::split_partial(self, plan)
     }
 
     fn execute(&self, command: &JjCommand) -> Result<String> {

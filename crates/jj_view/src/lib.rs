@@ -10,6 +10,7 @@
 extern crate gpui_kit as gpui;
 
 mod rows;
+mod split;
 mod view;
 
 pub use rows::{ChangeRow, layout_changes, undo_label};

@@ -386,6 +386,8 @@ impl Workspace {
             font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
             announce_output: self.settings.terminal.announce_output,
+            // Al terminar el agente, la terminal sigue con el shell.
+            shell_after_command: command.is_some(),
             command,
             font_family: self.settings.terminal.font_family.clone(),
             cursor: match self.settings.terminal.cursor {
@@ -752,7 +754,7 @@ impl Workspace {
         // el fin de un agente, en su tarjeta).
         if matches!(
             event,
-            TerminalEvent::Exited | TerminalEvent::TitleChanged(_)
+            TerminalEvent::Exited | TerminalEvent::CommandExited | TerminalEvent::TitleChanged(_)
         ) {
             cx.notify();
         }

@@ -16,6 +16,16 @@ pub enum RebaseMode {
     Branch,
 }
 
+/// Lado que se queda al resolver un conflicto con las herramientas
+/// integradas de jj.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveSide {
+    /// El primer lado (`:ours`).
+    Ours,
+    /// El segundo lado (`:theirs`).
+    Theirs,
+}
+
 /// Una mutación con el binario `jj`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JjCommand {
@@ -81,6 +91,12 @@ pub enum JjCommand {
         remote: Option<String>,
         bookmark: Option<String>,
     },
+    /// Resuelve el conflicto de `path` en `revision` quedándose con un lado.
+    Resolve {
+        revision: String,
+        path: String,
+        side: ResolveSide,
+    },
     /// Deshace la última operación.
     Undo,
     /// Rehace la última operación deshecha.
@@ -112,6 +128,11 @@ fn quoted(value: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Fileset de una ruta exacta desde la raíz del workspace.
+pub(crate) fn root_file(path: &str) -> String {
+    format!("root-file:{}", quoted(path))
 }
 
 fn exact(name: &str) -> String {
@@ -187,7 +208,7 @@ impl JjCommand {
                 args.push(format!("--revision={revision}"));
                 args.push(format!("--message={message}"));
                 args.push("--".into());
-                args.extend(paths.iter().map(|p| format!("root-file:{}", quoted(p))));
+                args.extend(paths.iter().map(|p| root_file(p)));
             }
             JjCommand::Rebase {
                 revision,
@@ -242,6 +263,23 @@ impl JjCommand {
                     args.push(format!("--bookmark={}", exact(bookmark)));
                 }
             }
+            JjCommand::Resolve {
+                revision,
+                path,
+                side,
+            } => {
+                push(&["resolve"]);
+                args.push(format!("--revision={revision}"));
+                args.push(
+                    match side {
+                        ResolveSide::Ours => "--tool=:ours",
+                        ResolveSide::Theirs => "--tool=:theirs",
+                    }
+                    .into(),
+                );
+                args.push("--".into());
+                args.push(root_file(path));
+            }
             JjCommand::Undo => push(&["undo"]),
             JjCommand::Redo => push(&["redo"]),
             JjCommand::RestoreOperation { id } => {
@@ -277,6 +315,7 @@ impl JjCommand {
             JjCommand::TrackBookmark { .. } => "jj.op.track_bookmark",
             JjCommand::GitFetch { .. } => "jj.op.fetch",
             JjCommand::GitPush { .. } => "jj.op.push",
+            JjCommand::Resolve { .. } => "jj.op.resolve",
             JjCommand::Undo => "jj.op.undo",
             JjCommand::Redo => "jj.op.redo",
             JjCommand::RestoreOperation { .. } => "jj.op.restore",
@@ -432,6 +471,24 @@ mod tests {
         assert_eq!(
             args(&JjCommand::GitFetch { remote: None }),
             vec!["git", "fetch"]
+        );
+    }
+
+    #[test]
+    fn resolve_keeps_one_side_of_an_exact_file() {
+        assert_eq!(
+            args(&JjCommand::Resolve {
+                revision: "abc".into(),
+                path: "src/a b.rs".into(),
+                side: ResolveSide::Theirs,
+            }),
+            vec![
+                "resolve",
+                "--revision=abc",
+                "--tool=:theirs",
+                "--",
+                r#"root-file:"src/a b.rs""#
+            ]
         );
     }
 

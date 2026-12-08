@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use freekraken_diff_view::{DiffTarget, ExtraAction};
 use freekraken_git::{Oid, WipSide};
 use freekraken_i18n::{t, t_with};
 use freekraken_plugins::{
@@ -22,14 +23,32 @@ use freekraken_settings::Settings;
 use freekraken_telemetry::ACTIVITY_TARGET;
 use gpui::component::WindowExt as _;
 use gpui::component::notification::Notification;
-use gpui::{Context, Entity, EntityId, SharedString, Window};
+use gpui::{AppContext as _, Context, Entity, EntityId, SharedString, Window};
 use serde_json::json;
 
 use crate::Workspace;
 use crate::ref_menu::{MenuAction, RefMenu};
 
-/// Commits por los que se piden las columnas de los plugins.
-const COLUMN_COMMITS: usize = 300;
+/// Commits por llamada al pedir las columnas de los plugins. Se piden
+/// todos los commits cargados en el grafo, por lotes y uno tras otro (la
+/// cola de cada plugin es corta y cada llamada tiene su límite de tiempo).
+const COLUMN_BATCH: usize = 300;
+
+/// Celdas de las columnas de plugins ya calculadas para un repo. Una celda
+/// depende solo del commit, así que con cada foto nueva se piden solo los
+/// commits que faltan.
+#[derive(Default)]
+struct ColumnCache {
+    /// Generación de los plugins de estas celdas.
+    generation: u64,
+    /// Celdas por columna (`plugin`, `id`).
+    cells: HashMap<(String, String), HashMap<Oid, SharedString>>,
+    /// Commits ya pedidos (tengan celda o no).
+    asked: std::collections::HashSet<Oid>,
+    running: bool,
+    /// Llegó otra foto mientras se pedían.
+    again: bool,
+}
 
 /// Estado de los plugins en el workspace.
 #[derive(Default)]
@@ -44,6 +63,13 @@ pub(crate) struct PluginsState {
     pub(crate) refreshing: bool,
     /// Rama de cada repo abierto la última vez (para `branch_changed`).
     heads: HashMap<EntityId, Option<String>>,
+    /// Columnas calculadas por repo.
+    columns: HashMap<EntityId, ColumnCache>,
+    /// Sube cada vez que cambian los plugins (activar, ajustes, instalar…):
+    /// las celdas calculadas antes dejan de valer.
+    generation: u64,
+    /// Panel de un plugin acoplado en la columna derecha.
+    pub(crate) docked: Option<Entity<crate::plugin_panel::PluginPanel>>,
 }
 
 /// Qué hace una entrada de los plugins en la paleta.
@@ -54,6 +80,9 @@ pub(crate) enum PluginAction {
     CommitMessage { plugin: String },
     OpenManager,
 }
+
+/// Separa el plugin y la acción en el id de los botones de diff.
+const DIFF_ACTION_SEPARATOR: char = '\u{1f}';
 
 /// De dónde sale el archivo de un menú contextual (para su diff).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +154,30 @@ fn operation(op: RepoOp) -> Operation {
     }
 }
 
+/// Pinta en el grafo las columnas con las celdas calculadas hasta ahora.
+fn show_columns(
+    graph: &Entity<freekraken_graph_view::GraphView>,
+    columns: &[freekraken_plugins::Contribution],
+    cache: &ColumnCache,
+    cx: &mut gpui::App,
+) {
+    let extra = columns
+        .iter()
+        .map(|column| freekraken_graph_view::ExtraColumn {
+            title: column.title.clone().into(),
+            width: f32::from(u16::try_from(column.width).unwrap_or(u16::MAX)),
+            cells: Arc::new(
+                cache
+                    .cells
+                    .get(&(column.plugin.clone(), column.id.clone()))
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+        })
+        .collect();
+    graph.update(cx, |graph, cx| graph.set_extra_columns(extra, cx));
+}
+
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
@@ -132,16 +185,41 @@ fn path_text(path: &Path) -> String {
 impl Workspace {
     /// Carga los plugins instalados y escucha sus eventos. Después lee en
     /// segundo plano la lista de bloqueo y el índice del registro.
+    ///
+    /// Leer el estado, comprobar la firma y los hashes de cada plugin del
+    /// registro y arrancar sus hilos se hace fuera del hilo de la UI: la
+    /// ventana se abre sin esperar, y los plugins aparecen al terminar.
     pub(crate) fn start_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.services.load_plugins {
             return;
         }
         let config = runtime_config(&self.settings, self.services.paths.plugins_dir());
-        let (mut manager, mut events) = PluginManager::new(config);
-        manager.scan();
-        self.plugins.manager = Some(manager);
+        let task = cx.background_spawn(async move {
+            let (mut manager, events) = PluginManager::new(config);
+            manager.scan();
+            (manager, events)
+        });
         cx.spawn_in(window, async move |this, cx| {
             use futures::StreamExt as _;
+            let (manager, mut events) = task.await;
+            let loaded = this.update(cx, |this, cx| {
+                this.plugins.manager = Some(manager);
+                // Las preferencias pudieron cambiar mientras se cargaban.
+                let settings = this.settings.clone();
+                this.plugins_settings_changed(&settings, cx);
+                this.refresh_plugin_registry(cx);
+                this.sync_plugin_diff_actions(cx);
+                // Pestañas abiertas mientras tanto: «repo abierto» y columnas.
+                let repos: Vec<Entity<Repository>> =
+                    this.tabs.iter().map(|tab| tab.repo.clone()).collect();
+                for repo in &repos {
+                    this.plugins_on_snapshot(repo, cx);
+                }
+                cx.notify();
+            });
+            if loaded.is_err() {
+                return;
+            }
             while let Some(event) = events.next().await {
                 let handled = this.update_in(cx, |this, window, cx| {
                     this.on_plugin_event(event, window, cx);
@@ -152,7 +230,6 @@ impl Workspace {
             }
         })
         .detach();
-        self.refresh_plugin_registry(cx);
     }
 
     /// Descarga y verifica la lista de bloqueo y el índice del registro.
@@ -210,14 +287,40 @@ impl Workspace {
     }
 
     /// Las preferencias cambiaron: límites, modo seguro, idioma.
-    pub(crate) fn plugins_settings_changed(&mut self, settings: &Settings) {
-        if let Some(manager) = &mut self.plugins.manager {
+    pub(crate) fn plugins_settings_changed(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        let changed = self.plugins.manager.as_mut().is_some_and(|manager| {
             manager.reconfigure(
                 settings.plugins.enabled,
                 settings.plugins.safe_mode,
                 limits(settings),
                 &freekraken_i18n::locale(),
-            );
+            )
+        });
+        if changed {
+            self.plugins_changed(cx);
+        }
+    }
+
+    /// Los plugins cambiaron (se activó, desactivó, instaló o configuró
+    /// alguno): las columnas se calculan de nuevo.
+    pub(crate) fn plugins_changed(&mut self, cx: &mut Context<Self>) {
+        self.plugins.generation += 1;
+        self.sync_plugin_diff_actions(cx);
+        // El panel acoplado se cierra si su plugin ya no lo ofrece.
+        if let Some(docked) = &self.plugins.docked {
+            let (plugin, id) = docked.read(cx).key();
+            let offered = self
+                .plugins
+                .manager
+                .as_ref()
+                .is_some_and(|m| m.panels().iter().any(|c| c.plugin == plugin && c.id == id));
+            if !offered {
+                self.plugins.docked = None;
+            }
+        }
+        let repos: Vec<Entity<Repository>> = self.tabs.iter().map(|tab| tab.repo.clone()).collect();
+        for repo in &repos {
+            self.refresh_plugin_columns(repo, cx);
         }
     }
 
@@ -465,7 +568,12 @@ impl Workspace {
 
     // ── Columnas del grafo ─────────────────────────────────────────────────
 
-    /// Pide a los plugins el texto de sus columnas para los primeros commits.
+    /// Pide a los plugins el texto de sus columnas para los commits cargados
+    /// que aún no lo tienen, por lotes y en segundo plano.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "preparar los lotes, pedirlos y guardar la caché van juntos"
+    )]
     fn refresh_plugin_columns(&mut self, repo: &Entity<Repository>, cx: &mut Context<Self>) {
         let Some(manager) = &self.plugins.manager else {
             return;
@@ -475,59 +583,118 @@ impl Workspace {
         };
         let graph = tab.graph.clone();
         let columns = manager.columns();
+        let id = repo.entity_id();
         if columns.is_empty() {
+            self.plugins.columns.remove(&id);
             graph.update(cx, |graph, cx| graph.set_extra_columns(Vec::new(), cx));
             return;
         }
         let Some(snapshot) = repo.read(cx).snapshot().cloned() else {
             return;
         };
-        let commits: Vec<ColumnCommit> = snapshot
+        let generation = self.plugins.generation;
+        let cache = self.plugins.columns.entry(id).or_default();
+        if cache.generation != generation {
+            // Un cálculo en curso de la generación vieja sigue marcado: al
+            // terminar ve el cambio y vuelve a empezar.
+            *cache = ColumnCache {
+                generation,
+                running: cache.running,
+                ..ColumnCache::default()
+            };
+        }
+        if cache.running {
+            cache.again = true;
+            return;
+        }
+        let missing: Vec<ColumnCommit> = snapshot
             .items
             .iter()
             .filter_map(|item| match item {
-                GraphItem::Commit(c) => Some(ColumnCommit {
+                GraphItem::Commit(c) if !cache.asked.contains(&c.oid) => Some(ColumnCommit {
                     oid: c.oid.to_hex(),
                     summary: c.summary.clone(),
                     author: c.author.name.clone(),
                 }),
                 _ => None,
             })
-            .take(COLUMN_COMMITS)
             .collect();
+        show_columns(&graph, &columns, cache, cx);
+        if missing.is_empty() {
+            return;
+        }
+        cache.running = true;
         let ctx = CallContext {
             repo: Some(repo.read(cx).path().to_path_buf()),
         };
-        let pending: Vec<_> = columns
-            .into_iter()
-            .filter_map(|column| {
-                let call = Call::Column {
-                    id: column.id.clone(),
-                    commits: commits.clone(),
-                };
-                let rx = manager.call(&column.plugin, call, ctx.clone()).ok()?;
-                Some((column, rx))
-            })
-            .collect();
-        cx.spawn(async move |_, cx| {
-            let mut extra = Vec::new();
-            for (column, rx) in pending {
-                let cells = match rx.await {
-                    Ok(Ok(Reply::Cells(cells))) => cells
-                        .into_iter()
-                        .filter_map(|(oid, text)| {
-                            Some((oid.parse::<Oid>().ok()?, SharedString::from(text)))
-                        })
-                        .collect(),
-                    _ => HashMap::new(),
-                };
-                extra.push(freekraken_graph_view::ExtraColumn {
-                    title: column.title.into(),
-                    width: f32::from(u16::try_from(column.width).unwrap_or(u16::MAX)),
-                    cells: Arc::new(cells),
+        let repo = repo.clone();
+        cx.spawn(async move |this, cx| {
+            for batch in missing.chunks(COLUMN_BATCH) {
+                for column in &columns {
+                    let call = Call::Column {
+                        id: column.id.clone(),
+                        commits: batch.to_vec(),
+                    };
+                    let rx = this.update(cx, |this, _| {
+                        let manager = this.plugins.manager.as_ref()?;
+                        manager.call(&column.plugin, call, ctx.clone()).ok()
+                    });
+                    let Ok(rx) = rx else { return };
+                    let cells: HashMap<Oid, SharedString> = match rx {
+                        Some(rx) => match rx.await {
+                            Ok(Ok(Reply::Cells(cells))) => cells
+                                .into_iter()
+                                .filter_map(|(oid, text)| {
+                                    Some((oid.parse::<Oid>().ok()?, SharedString::from(text)))
+                                })
+                                .collect(),
+                            _ => HashMap::new(),
+                        },
+                        None => HashMap::new(),
+                    };
+                    let alive = this.update(cx, |this, _| {
+                        let Some(cache) = this.plugins.columns.get_mut(&id) else {
+                            return;
+                        };
+                        if cache.generation == generation {
+                            cache
+                                .cells
+                                .entry((column.plugin.clone(), column.id.clone()))
+                                .or_default()
+                                .extend(cells);
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+                // Cada lote se ve en cuanto llega.
+                let alive = this.update(cx, |this, cx| {
+                    let Some(cache) = this.plugins.columns.get_mut(&id) else {
+                        return false;
+                    };
+                    if cache.generation != generation {
+                        return false;
+                    }
+                    cache
+                        .asked
+                        .extend(batch.iter().filter_map(|c| c.oid.parse::<Oid>().ok()));
+                    show_columns(&graph, &columns, cache, cx);
+                    true
                 });
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
             }
-            let () = graph.update(cx, |graph, cx| graph.set_extra_columns(extra, cx));
+            let _ = this.update(cx, |this, cx| {
+                let again = this.plugins.columns.get_mut(&id).is_some_and(|cache| {
+                    cache.running = false;
+                    std::mem::take(&mut cache.again) || cache.generation != generation
+                });
+                if again {
+                    this.refresh_plugin_columns(&repo, cx);
+                }
+            });
         })
         .detach();
     }
@@ -577,6 +744,39 @@ impl Workspace {
         entries
     }
 
+    /// Botones de los proveedores del mensaje de commit para la cabecera de
+    /// la caja de commit (uno por plugin, con su título de ayuda).
+    pub(crate) fn plugin_message_buttons(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use freekraken_ui::ButtonHint as _;
+        use gpui::IntoElement as _;
+        use gpui::component::button::{Button, ButtonVariants as _};
+        use gpui::component::{Icon, Sizable as _};
+
+        let Some(manager) = &self.plugins.manager else {
+            return Vec::new();
+        };
+        manager
+            .commit_message_providers()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, c)| {
+                let plugin = c.plugin.clone();
+                Button::new(("wip-plugin-message", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(freekraken_ui::IconName::Puzzle))
+                    .hint(t_with(
+                        "plugins.message_button",
+                        &[("title", &c.title), ("plugin", &c.plugin)],
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.request_commit_message(&plugin, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// Ejecuta una entrada de los plugins de la paleta.
     pub(crate) fn run_plugin_action(
         &mut self,
@@ -616,7 +816,7 @@ impl Workspace {
     }
 
     /// Pide el mensaje de commit a un plugin y lo pone en la caja del WIP.
-    fn request_commit_message(
+    pub(crate) fn request_commit_message(
         &mut self,
         plugin: &str,
         window: &mut Window,
@@ -730,6 +930,56 @@ impl Workspace {
             entries.push(Some((c.title.clone(), action)));
         }
         separated(entries)
+    }
+
+    /// Acciones de diff de los plugins como botones de la barra del diff.
+    /// El id une el plugin y la acción con [`DIFF_ACTION_SEPARATOR`].
+    pub(crate) fn plugin_diff_buttons(&self) -> Vec<ExtraAction> {
+        let Some(manager) = &self.plugins.manager else {
+            return Vec::new();
+        };
+        manager
+            .diff_actions()
+            .into_iter()
+            .map(|c| ExtraAction {
+                id: format!("{}{DIFF_ACTION_SEPARATOR}{}", c.plugin, c.id).into(),
+                title: t_with(
+                    "plugins.diff_button",
+                    &[("title", &c.title), ("plugin", &c.plugin)],
+                )
+                .into(),
+            })
+            .collect()
+    }
+
+    /// Pone las acciones de diff de los plugins en las vistas de diff abiertas.
+    pub(crate) fn sync_plugin_diff_actions(&mut self, cx: &mut Context<Self>) {
+        let actions = self.plugin_diff_buttons();
+        for tab in &self.tabs {
+            tab.diff
+                .update(cx, |view, cx| view.set_extra_actions(actions.clone(), cx));
+        }
+    }
+
+    /// Ejecuta una acción de diff pulsada en la barra de la vista de diff.
+    pub(crate) fn run_diff_button(
+        &mut self,
+        id: &str,
+        target: &DiffTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((plugin, action)) = id.split_once(DIFF_ACTION_SEPARATOR) else {
+            return;
+        };
+        let origin = match target.wip {
+            Some(side) => FileOrigin::Wip(side),
+            None => FileOrigin::Commit {
+                commit: target.commit,
+                base: target.base,
+            },
+        };
+        self.run_diff_action(plugin, action, &target.path, origin, window, cx);
     }
 
     /// Calcula el diff del archivo en segundo plano y se lo pasa al plugin.

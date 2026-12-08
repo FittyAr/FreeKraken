@@ -1,10 +1,10 @@
 //! Entidad GPUI de la vista jj.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use freekraken_diff_view::{DiffTarget, DiffView, status_color};
+use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent, status_color};
 use freekraken_git::RepoReader;
 use freekraken_graph::Row;
 use freekraken_graph_view::format::{full_date, relative_time};
@@ -32,7 +32,11 @@ use gpui::{
 };
 
 use crate::rows::{ChangeRow, layout_changes, undo_label};
+
+mod parts;
+
 use crate::{CloseDiff, JJ_CONTEXT, SelectNext, SelectPrevious};
+use parts::{Conflicts, SplitDiff, TextPanel};
 
 /// Changes que se piden a `jj log` (el revset por defecto ya es acotado).
 const LOG_LIMIT: usize = 500;
@@ -46,7 +50,7 @@ const DETAIL_WIDTH: f32 = 420.0;
 const OP_LOG_HEIGHT: f32 = 220.0;
 
 /// Eventos para el workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JjViewEvent {
     /// El usuario quiere volver a la vista Git del repo.
     Close,
@@ -56,6 +60,9 @@ pub enum JjViewEvent {
         label: String,
         result: Result<String, String>,
     },
+    /// El usuario cambió una preferencia desde la barra del diff: el
+    /// workspace la guarda y la pasa al resto de vistas.
+    DiffSettingsChanged(DiffSettings),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +98,8 @@ struct Pending {
 /// Vista Jujutsu de un repo colocado.
 pub struct JjView {
     backend: Arc<dyn JjBackend>,
+    /// Lector Git del repo colocado (diffs y blobs del split por líneas).
+    reader: Arc<dyn RepoReader>,
     state: LoadState,
     snapshot: Arc<JjSnapshot>,
     rows: Arc<Vec<ChangeRow>>,
@@ -101,6 +110,26 @@ pub struct JjView {
     files_commit: Option<String>,
     /// Archivos marcados para separarlos con «Split».
     split_paths: BTreeSet<String>,
+    /// Líneas marcadas por archivo (split por bloques o líneas): índices en
+    /// las líneas del diff completo del archivo.
+    split_lines: BTreeMap<String, BTreeSet<usize>>,
+    /// Archivos desplegados para elegir bloques o líneas.
+    split_expanded: BTreeSet<String>,
+    /// Diffs con contexto completo de los archivos desplegados.
+    split_diffs: HashMap<String, SplitDiff>,
+    split_tasks: Vec<Task<()>>,
+    /// Padre contra el que se compara un merge; `None`, los padres
+    /// combinados (como `jj diff`).
+    compare_parent: Option<String>,
+    /// Padre con el que se cargaron los archivos.
+    files_compare: Option<String>,
+    /// Conflictos del change elegido.
+    conflicts: Conflicts,
+    conflicts_task: Option<Task<()>>,
+    /// Texto de jj (un conflicto o el diff de un merge) en lugar del
+    /// detalle.
+    text: Option<TextPanel>,
+    text_task: Option<Task<()>>,
     diff: Entity<DiffView>,
     pub(crate) description: Entity<TextareaState>,
     /// Descripción cargada en la caja: si el usuario no la tocó, se
@@ -144,7 +173,7 @@ impl JjView {
         cx: &mut Context<Self>,
     ) -> Self {
         let diff = cx.new(|cx| {
-            DiffView::new(reader, settings, cx)
+            DiffView::new(reader.clone(), settings, cx)
                 .without_history_button()
                 .without_autofocus()
         });
@@ -160,9 +189,17 @@ impl JjView {
         let bookmark = input("jj.bookmark_placeholder", window, cx);
         let destination = input("jj.destination_placeholder", window, cx);
         let split_message = input("jj.split_placeholder", window, cx);
-        let subscriptions = vec![cx.observe(&diff, |_, _, cx| cx.notify())];
+        let subscriptions = vec![
+            cx.observe(&diff, |_, _, cx| cx.notify()),
+            cx.subscribe(&diff, |_, _, event: &DiffViewEvent, cx| {
+                if let DiffViewEvent::SettingsChanged(settings) = event {
+                    cx.emit(JjViewEvent::DiffSettingsChanged(settings.clone()));
+                }
+            }),
+        ];
         let mut view = Self {
             backend,
+            reader,
             state: LoadState::Loading,
             snapshot: Arc::default(),
             rows: Arc::default(),
@@ -170,6 +207,16 @@ impl JjView {
             files: Files::None,
             files_commit: None,
             split_paths: BTreeSet::new(),
+            split_lines: BTreeMap::new(),
+            split_expanded: BTreeSet::new(),
+            split_diffs: HashMap::new(),
+            split_tasks: Vec::new(),
+            compare_parent: None,
+            files_compare: None,
+            conflicts: Conflicts::None,
+            conflicts_task: None,
+            text: None,
+            text_task: None,
             diff,
             description,
             loaded_description: String::new(),
@@ -232,6 +279,12 @@ impl JjView {
 
     pub fn diff(&self) -> &Entity<DiffView> {
         &self.diff
+    }
+
+    /// Aplica preferencias del diff que cambiaron fuera de la vista.
+    pub fn set_diff_settings(&mut self, settings: DiffSettings, cx: &mut Context<Self>) {
+        self.diff
+            .update(cx, |diff, cx| diff.set_settings(settings, cx));
     }
 
     /// Texto de lo que desharía «Deshacer» (la operación actual de jj).
@@ -318,7 +371,17 @@ impl JjView {
             self.set_description(&description, window, cx);
         }
         if self.files_commit.as_deref() != Some(change.commit_id.as_str()) {
+            if self
+                .compare_parent
+                .as_ref()
+                .is_some_and(|p| !change.parents.contains(p))
+            {
+                self.compare_parent = None;
+            }
+            self.reset_split_lines();
+            self.text = None;
             self.load_files(&change.commit_id, cx);
+            self.load_conflicts(&change, cx);
             self.diff.update(cx, DiffView::close);
         }
     }
@@ -345,8 +408,12 @@ impl JjView {
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         self.set_description(change.description.trim_end(), window, cx);
         self.split_paths.clear();
+        self.reset_split_lines();
+        self.compare_parent = None;
+        self.text = None;
         self.diff.update(cx, DiffView::close);
         self.load_files(&change.commit_id, cx);
+        self.load_conflicts(&change, cx);
         cx.notify();
     }
 
@@ -371,14 +438,24 @@ impl JjView {
     fn load_files(&mut self, commit_id: &str, cx: &mut Context<Self>) {
         self.files = Files::Loading;
         self.files_commit = Some(commit_id.to_owned());
+        self.files_compare.clone_from(&self.compare_parent);
         let backend = self.backend.clone();
         let commit = commit_id.to_owned();
-        let task = cx.background_spawn(async move { backend.changed_files(&commit) });
+        let compare = self.compare_parent.clone();
+        let task = cx.background_spawn(async move {
+            match compare {
+                Some(parent) => backend.changed_files_between(&parent, &commit),
+                None => backend.changed_files(&commit),
+            }
+        });
         let commit = commit_id.to_owned();
+        let compare = self.compare_parent.clone();
         self.files_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.files_commit.as_deref() != Some(commit.as_str()) {
+                if this.files_commit.as_deref() != Some(commit.as_str())
+                    || this.files_compare != compare
+                {
                     return;
                 }
                 this.files = match result {
@@ -390,23 +467,31 @@ impl JjView {
         }));
     }
 
-    /// Muestra el diff de `path` en el change elegido.
+    /// Muestra el diff de `path` en el change elegido. En un merge comparado
+    /// con sus padres combinados, el diff lo calcula jj y se ve como texto.
     pub fn open_diff(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(change) = self.selected_change() else {
             return;
         };
+        if change.parents.len() > 1 && self.compare_parent.is_none() {
+            let revision = change.revset().to_owned();
+            self.open_text(parts::TextKind::Patch, revision, path.to_owned(), cx);
+            return;
+        }
         let Some(commit) = change.oid() else {
             return;
         };
+        let base = self.compare_parent.as_deref().and_then(|p| p.parse().ok());
         let files: Arc<[PathBuf]> = self
             .files()
             .unwrap_or_default()
             .iter()
             .map(|f| PathBuf::from(&f.path))
             .collect();
+        self.text = None;
         let target = DiffTarget {
             commit,
-            base: None,
+            base,
             path: PathBuf::from(path),
             files,
             wip: None,
@@ -417,6 +502,10 @@ impl JjView {
     }
 
     fn close_diff(&mut self, cx: &mut Context<Self>) {
+        if self.text.take().is_some() {
+            cx.notify();
+            return;
+        }
         self.diff.update(cx, DiffView::close);
     }
 
@@ -622,6 +711,10 @@ impl JjView {
     }
 
     pub fn split_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.split_lines.is_empty() {
+            self.split_partial(window, cx);
+            return;
+        }
         let Some(change) = self.selected_change() else {
             return;
         };
@@ -645,6 +738,8 @@ impl JjView {
     }
 
     fn toggle_split_path(&mut self, path: &str, checked: bool, cx: &mut Context<Self>) {
+        // El archivo entero sustituye a las líneas sueltas, y al revés.
+        self.split_lines.remove(path);
         if checked {
             self.split_paths.insert(path.to_owned());
         } else {
@@ -1413,6 +1508,8 @@ impl JjView {
             );
 
         let files = self.render_files(mutable, cx);
+        let parents = self.render_parent_choice(change, cx);
+        let conflicts = self.render_conflicts(change, cx);
 
         v_flex()
             .id("jj-detail")
@@ -1424,11 +1521,13 @@ impl JjView {
             .child(describe)
             .child(bookmarks)
             .child(destination)
+            .children(conflicts)
+            .children(parents)
             .child(files)
     }
 
     #[allow(clippy::too_many_lines, reason = "elementos de la interfaz")]
-    fn render_files(&self, mutable: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_files(&self, mutable: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let busy = self.running.is_some();
         let title = match &self.files {
@@ -1451,11 +1550,15 @@ impl JjView {
                     let checked = self.split_paths.contains(&file.path);
                     let toggle = file.path.clone();
                     let open = file.path.clone();
+                    let expand = file.path.clone();
+                    let can_pick = mutable && self.can_pick_lines(file);
+                    let expanded = can_pick && self.split_expanded.contains(&file.path);
+                    let picked = self.split_lines.get(&file.path).map_or(0, BTreeSet::len);
                     let label = match &file.source {
                         Some(source) => format!("{source} → {}", file.path),
                         None => file.path.clone(),
                     };
-                    h_flex()
+                    let row = h_flex()
                         .id(("jj-file", ix))
                         .gap_2()
                         .px_1()
@@ -1492,12 +1595,39 @@ impl JjView {
                                     this.open_diff(&open, window, cx);
                                 })),
                         )
+                        .when(picked > 0, |this| {
+                            this.child(badge(t_count("jj.split_lines", picked, &[]), theme.primary))
+                        })
+                        .when(can_pick, |this| {
+                            this.child(
+                                Button::new(("jj-split-expand", ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    }))
+                                    .hint(t("jj.split_pick_lines"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_split_expanded(&expand, cx);
+                                    })),
+                            )
+                        });
+                    v_flex()
+                        .child(row)
+                        .when(expanded, |this| {
+                            this.child(self.render_split_blocks(&file.path, ix, cx))
+                        })
                         .into_any_element()
                 }))
                 .into_any_element(),
         };
         let total = self.files().map_or(0, <[ChangedFile]>::len);
-        let can_split = mutable && !self.split_paths.is_empty() && self.split_paths.len() < total;
+        let can_split = mutable
+            && ((!self.split_paths.is_empty() && self.split_paths.len() < total)
+                || !self.split_lines.is_empty());
         v_flex()
             .gap_1()
             .child(
@@ -1509,29 +1639,33 @@ impl JjView {
                     .child(title),
             )
             .child(body)
-            .when(mutable && total > 1, |this| {
-                this.child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&self.split_message).small()),
-                        )
-                        .child(
-                            Button::new("jj-split")
-                                .small()
-                                .outline()
-                                .icon(Icon::new(IconName::SquareSplitHorizontal))
-                                .label(t("jj.split"))
-                                .hint(t("jj.split_hint"))
-                                .disabled(busy || !can_split)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.split_selected(window, cx);
-                                })),
-                        ),
-                )
-            })
+            .when(
+                mutable && (total > 1 || !self.split_lines.is_empty()),
+                |this| {
+                    this.child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.split_message).small()),
+                            )
+                            .child(
+                                Button::new("jj-split")
+                                    .small()
+                                    .outline()
+                                    .icon(Icon::new(IconName::SquareSplitHorizontal))
+                                    .label(t("jj.split"))
+                                    .hint(t("jj.split_hint"))
+                                    .disabled(busy || !can_split)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.split_selected(window, cx);
+                                    })),
+                            ),
+                    )
+                },
+            )
+            .into_any_element()
     }
 }
 
@@ -1561,7 +1695,9 @@ impl Render for JjView {
                 .into_any_element(),
             _ => self.render_changes(cx).into_any_element(),
         };
-        let right: AnyElement = if self.diff.read(cx).is_open() {
+        let right: AnyElement = if let Some(text) = &self.text {
+            self.render_text(text, cx).into_any_element()
+        } else if self.diff.read(cx).is_open() {
             self.diff.clone().into_any_element()
         } else if let Some(change) = self.selected_change().cloned() {
             self.render_detail(&change, cx).into_any_element()

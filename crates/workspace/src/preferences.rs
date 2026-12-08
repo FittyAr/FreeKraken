@@ -1110,6 +1110,76 @@ impl Workspace {
                     )),
             );
 
+        let plugins = SettingPage::new(t("prefs.plugins.title"))
+            .icon(Icon::new(IconName::Puzzle))
+            .description(t("prefs.plugins.description"))
+            .group(
+                SettingGroup::new()
+                    .item(described(
+                        "prefs.plugins.enabled",
+                        f.switch(|s| s.plugins.enabled, |s, v| s.plugins.enabled = v),
+                    ))
+                    .item(described(
+                        "prefs.plugins.safe_mode",
+                        f.switch(|s| s.plugins.safe_mode, |s, v| s.plugins.safe_mode = v),
+                    ))
+                    .item(described(
+                        "prefs.plugins.developer_mode",
+                        f.switch(
+                            |s| s.plugins.developer_mode,
+                            |s, v| s.plugins.developer_mode = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.plugins.manage",
+                        f.button(
+                            "prefs-plugins-manage",
+                            "prefs.plugins.manage_button",
+                            Workspace::open_plugin_manager,
+                        ),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.plugins.registry_title"))
+                    .item(described(
+                        "prefs.plugins.registry",
+                        f.text(
+                            |s| s.plugins.registry.clone(),
+                            |s, v| s.plugins.registry = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.plugins.max_age",
+                        f.number(
+                            (1.0, 365.0, 1.0),
+                            |s| f64::from(s.plugins.registry_max_age_days),
+                            |s, v| s.plugins.registry_max_age_days = to_u32(v),
+                        ),
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t("prefs.plugins.limits_title"))
+                    .description(t("prefs.plugins.limits_hint"))
+                    .item(item(
+                        "prefs.plugins.time_limit",
+                        f.number(
+                            (100.0, 60_000.0, 100.0),
+                            |s| f64::from(s.plugins.time_limit_ms),
+                            |s, v| s.plugins.time_limit_ms = to_u32(v),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.plugins.memory_limit",
+                        f.number(
+                            (8.0, 1024.0, 8.0),
+                            |s| f64::from(s.plugins.memory_limit_mb),
+                            |s, v| s.plugins.memory_limit_mb = to_u32(v),
+                        ),
+                    )),
+            );
+
         let privacy = SettingPage::new(t("prefs.privacy.title"))
             .icon(Icon::new(IconName::ShieldCheck))
             .group(
@@ -1219,10 +1289,12 @@ impl Workspace {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    SettingsView::new("preferences")
-                        .pages([general, profile, appearance, graph, git, tools, ai, privacy]),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(SettingsView::new("preferences").pages([
+                        general, profile, appearance, graph, git, tools, ai, plugins, privacy,
+                    ])),
             )
     }
 }

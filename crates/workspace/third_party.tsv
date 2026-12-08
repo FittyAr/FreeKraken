@@ -433,6 +433,7 @@ notify	9.0.0	CC0-1.0	https://github.com/notify-rs/notify.git
 notify-debouncer-full	0.8.0	MIT OR Apache-2.0	https://github.com/notify-rs/notify.git
 notify-rust	4.19.0	MIT OR Apache-2.0	https://github.com/hoodie/notify-rust
 notify-types	2.3.1	MIT OR Apache-2.0	https://github.com/notify-rs/notify.git
+ntapi	0.4.3	Apache-2.0 OR MIT	https://github.com/MSxDOS/ntapi
 nu-ansi-term	0.50.3	MIT	https://github.com/nushell/nu-ansi-term
 nucleo-matcher	0.3.1	MPL-2.0	https://github.com/helix-editor/nucleo
 num	0.4.3	MIT OR Apache-2.0	https://github.com/rust-num/num
@@ -669,6 +670,7 @@ sync_wrapper	1.0.2	Apache-2.0	https://github.com/Actyx/sync_wrapper
 synstructure	0.14.0	MIT	https://github.com/mystor/synstructure
 syntect	5.3.0	MIT	https://github.com/trishume/syntect
 sys-locale	0.3.2	MIT OR Apache-2.0	https://github.com/1Password/sys-locale
+sysinfo	0.31.4	MIT	https://github.com/GuillaumeGomez/sysinfo
 system-configuration	0.6.1	MIT OR Apache-2.0	https://github.com/mullvad/system-configuration-rs
 system-configuration-sys	0.6.0	MIT OR Apache-2.0	https://github.com/mullvad/system-configuration-rs
 taffy	0.15.1	MIT	https://github.com/DioxusLabs/taffy
@@ -791,11 +793,15 @@ winapi	0.3.9	MIT/Apache-2.0	https://github.com/retep998/winapi-rs
 winapi-i686-pc-windows-gnu	0.4.0	MIT/Apache-2.0	https://github.com/retep998/winapi-rs
 winapi-util	0.1.11	Unlicense OR MIT	https://github.com/BurntSushi/winapi-util
 winapi-x86_64-pc-windows-gnu	0.4.0	MIT/Apache-2.0	https://github.com/retep998/winapi-rs
+windows	0.57.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows	0.62.2	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-collections	0.3.2	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
+windows-core	0.57.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-core	0.62.2	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-future	0.3.2	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
+windows-implement	0.57.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-implement	0.60.2	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
+windows-interface	0.57.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-interface	0.59.3	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-link	0.1.3	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-link	0.101.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
@@ -803,6 +809,7 @@ windows-link	0.2.1	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-numerics	0.3.1	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-registry	0.4.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-registry	0.6.1	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
+windows-result	0.1.2	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-result	0.3.4	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-result	0.4.1	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs
 windows-strings	0.3.1	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs

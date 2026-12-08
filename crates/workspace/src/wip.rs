@@ -1083,7 +1083,8 @@ impl Workspace {
                                     })),
                             )
                         })
-                    }),
+                    })
+                    .children(self.plugin_message_buttons(cx)),
             )
             .child(commit.summary_box.clone())
             .children(self.render_summary_length(cx))

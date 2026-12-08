@@ -22,6 +22,10 @@ pub enum JjError {
     #[error("salida de jj inesperada: {0}")]
     Parse(String),
 
+    /// El backend no implementa la operación (backends de prueba).
+    #[error("operación no disponible: {0}")]
+    Unsupported(&'static str),
+
     #[error("error de E/S: {0}")]
     Io(#[from] std::io::Error),
 }

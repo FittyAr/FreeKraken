@@ -57,6 +57,8 @@ pub const CONTEXT: &str = "Terminal";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
     TitleChanged(String),
+    /// Terminó el programa de `command` y la terminal siguió con el shell.
+    CommandExited,
     /// El shell terminó.
     Exited,
 }
@@ -72,11 +74,15 @@ pub struct TerminalOptions {
     /// Anunciar al lector de pantalla la salida nueva.
     pub announce_output: bool,
     /// Programa y argumentos que se lanzan en lugar del shell (un agente de
-    /// código). La terminal termina cuando termina el programa.
+    /// código). La terminal termina cuando termina el programa, salvo con
+    /// [`Self::shell_after_command`].
     pub command: Option<Vec<String>>,
     /// Familia de la fuente; sin valor, la monoespaciada del tema.
     pub font_family: Option<String>,
     pub cursor: CursorShape,
+    /// Al terminar `command`, abrir el shell en la misma terminal, con la
+    /// salida del programa todavía a la vista.
+    pub shell_after_command: bool,
 }
 
 /// Forma del cursor.
@@ -124,7 +130,9 @@ impl Dimensions for GridSize {
 struct Session {
     term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
-    _events: Task<()>,
+    /// Proceso lanzado en el PTY (el shell o el programa de `command`).
+    pid: Option<u32>,
+    events: Task<()>,
 }
 
 impl Drop for Session {
@@ -142,7 +150,12 @@ pub struct TerminalView {
     size: GridSize,
     font_size: f32,
     title: String,
-    exited: bool,
+    /// Opciones con las que se lanzó (para abrir el shell tras `command`).
+    options: TerminalOptions,
+    exit: ExitState,
+    /// Tareas de eventos de sesiones anteriores: la rejilla se conserva al
+    /// abrir el shell y sigue avisando por el canal de la primera.
+    retired: Vec<Task<()>>,
     focus: FocusHandle,
     /// Esquina superior izquierda de la rejilla en la ventana.
     origin: Point<Pixels>,
@@ -157,6 +170,18 @@ pub struct TerminalView {
     /// Candidatos de la última vez que se completó, mientras no se teclee
     /// otra cosa.
     completions: Vec<String>,
+}
+
+/// Estado de salida del programa y del shell.
+#[derive(Debug, Default, Clone, Copy)]
+struct ExitState {
+    /// Ya no queda proceso en la terminal.
+    exited: bool,
+    /// Terminó el programa de `command` (y, si se pidió, siguió el shell).
+    command_finished: bool,
+    /// El fin del programa llegó por `ChildExit`: el `Exit` que lo sigue
+    /// no es del shell nuevo.
+    swallow_exit: bool,
 }
 
 /// Lo del lector de pantalla: anuncios de la salida nueva (ver
@@ -216,12 +241,17 @@ impl TerminalView {
             Err(err) => (None, Some(err.to_string())),
         };
         Self {
-            exited: session.is_none(),
+            exit: ExitState {
+                exited: session.is_none(),
+                ..ExitState::default()
+            },
             session,
             error,
             size,
             font_size: options.font_size,
             title: String::new(),
+            options: options.clone(),
+            retired: Vec::new(),
             focus: cx.focus_handle(),
             origin: Point::default(),
             cell_width: options.font_size * 0.6,
@@ -248,7 +278,9 @@ impl TerminalView {
             },
             font_size: options.font_size,
             title: String::new(),
-            exited: false,
+            exit: ExitState::default(),
+            options: options.clone(),
+            retired: Vec::new(),
             focus: cx.focus_handle(),
             origin: Point::default(),
             cell_width: options.font_size * 0.6,
@@ -269,13 +301,25 @@ impl TerminalView {
         size: GridSize,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Session> {
-        let (events_tx, mut events_rx) = unbounded();
+        let (events_tx, events_rx) = unbounded();
         let listener = Listener(events_tx);
         let config = Config {
             scrolling_history: options.scrollback,
             ..Config::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        Self::spawn_in(term, listener, events_rx, options, size, cx)
+    }
+
+    /// Lanza el programa (o el shell) de `options` sobre la rejilla `term`.
+    fn spawn_in(
+        term: Arc<FairMutex<Term<Listener>>>,
+        listener: Listener,
+        mut events_rx: futures::channel::mpsc::UnboundedReceiver<TermEvent>,
+        options: &TerminalOptions,
+        size: GridSize,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<Session> {
         let shell = match (&options.command, &options.shell) {
             (Some(command), _) => command
                 .split_first()
@@ -301,6 +345,12 @@ impl TerminalView {
             escape_args: true,
         };
         let pty = tty::new(&pty_options, window_size(size, options.font_size), 0)?;
+        #[cfg(unix)]
+        let pid = Some(pty.child().id());
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
+        #[cfg(not(any(unix, windows)))]
+        let pid = None;
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
@@ -316,7 +366,8 @@ impl TerminalView {
         Ok(Session {
             term,
             sender,
-            _events: events,
+            pid,
+            events,
         })
     }
 
@@ -372,6 +423,74 @@ impl TerminalView {
         Some((usize::try_from(line).ok()?, column))
     }
 
+    /// Terminó el programa de `command`: si se pidió, sigue el shell en la
+    /// misma rejilla. Devuelve si lo abrió.
+    fn continue_with_shell(&mut self, child_exit: bool, cx: &mut Context<Self>) -> bool {
+        if self.options.command.is_none() || self.exit.command_finished {
+            return false;
+        }
+        self.exit.command_finished = true;
+        cx.emit(TerminalEvent::CommandExited);
+        if !self.options.shell_after_command {
+            return false;
+        }
+        let Some(mut old) = self.session.take() else {
+            return false;
+        };
+        // El programa pudo dejar la pantalla alternativa, el cursor oculto o
+        // colores puestos: se restablecen y se avisa en la propia terminal.
+        let notice = format!(
+            "\x1b[?1049l\x1b[?25h\x1b[0m\r\n\x1b[2m{}\x1b[0m\r\n",
+            t("terminal.command_finished")
+        );
+        {
+            let mut term = old.term.lock();
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(&mut *term, notice.as_bytes());
+        }
+        let (events_tx, events_rx) = unbounded();
+        let shell_options = TerminalOptions {
+            command: None,
+            ..self.options.clone()
+        };
+        let term = old.term.clone();
+        self.retired
+            .push(std::mem::replace(&mut old.events, Task::ready(())));
+        drop(old);
+        match Self::spawn_in(
+            term,
+            Listener(events_tx),
+            events_rx,
+            &shell_options,
+            self.size,
+            cx,
+        ) {
+            Ok(session) => {
+                self.exit.swallow_exit = child_exit;
+                self.session = Some(session);
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                self.error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    /// El programa de `command` terminó (aunque la terminal siga con el
+    /// shell).
+    pub fn command_finished(&self) -> bool {
+        self.exit.command_finished
+    }
+
+    /// Proceso del PTY: el shell (o el programa de `command`, mientras
+    /// dure). Sirve para buscar agentes lanzados a mano en el shell.
+    pub fn process_id(&self) -> Option<u32> {
+        self.session.as_ref().and_then(|s| s.pid)
+    }
+
     /// Por qué no arrancó el shell.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -382,7 +501,7 @@ impl TerminalView {
     }
 
     pub fn has_exited(&self) -> bool {
-        self.exited
+        self.exit.exited
     }
 
     /// Escribe bytes en el shell, como si se teclearan.
@@ -440,9 +559,16 @@ impl TerminalView {
                 let size = window_size(self.size, self.font_size);
                 self.write(format(size).into_bytes());
             }
+            TermEvent::Exit if std::mem::take(&mut self.exit.swallow_exit) => {}
             TermEvent::Exit | TermEvent::ChildExit(_) => {
-                self.exited = true;
-                cx.emit(TerminalEvent::Exited);
+                let child_exit = matches!(event, TermEvent::ChildExit(_));
+                if self.continue_with_shell(child_exit, cx) {
+                    return;
+                }
+                if !self.exit.exited {
+                    self.exit.exited = true;
+                    cx.emit(TerminalEvent::Exited);
+                }
                 cx.notify();
             }
         }
@@ -977,7 +1103,7 @@ impl Render for TerminalView {
         )
         .absolute()
         .size_full();
-        let exited = self.exited;
+        let exited = self.exit.exited;
         let error = self.error.clone();
         div()
             .id("terminal")

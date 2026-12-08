@@ -1,11 +1,44 @@
 //! Tests con repos jj reales. Se saltan si no hay `jj` (en el `PATH` o en
-//! `$FREEKRAKEN_JJ`) o si es más antiguo que [`MIN_VERSION`].
+//! `$FREEKRAKEN_JJ`) o si es más antiguo que [`MIN_VERSION`], salvo con
+//! `FREEKRAKEN_JJ_REQUIRED` (la CI lo pone tras instalar jj): entonces fallan.
 
 use freekraken_git::FileStatus;
 use freekraken_test_support::TestRepo;
 use pretty_assertions::assert_eq;
 
-use crate::{JjBackend as _, JjCli, JjCommand, RebaseMode, find_program, find_workspace};
+use crate::{
+    JjBackend as _, JjCli, JjCommand, PartialSplit, RebaseMode, ResolveSide, SplitContent,
+    find_program, find_workspace,
+};
+
+/// Avisa de que se salta un test, o falla si la CI exige `jj`.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("FREEKRAKEN_JJ_REQUIRED").is_none(),
+        "FREEKRAKEN_JJ_REQUIRED está puesto pero {reason}"
+    );
+    eprintln!("se salta el test: {reason}");
+}
+
+/// Ejecutor aislado de la configuración del usuario real.
+fn test_cli(
+    root: &std::path::Path,
+    program: std::path::PathBuf,
+    config: &std::path::Path,
+) -> JjCli {
+    // Configuración global de Git vacía y portable (`/dev/null` no sirve en
+    // Windows). jj solo lee los `.toml` de `config`, así que no la ve.
+    let git_config = config.join("gitconfig");
+    std::fs::write(&git_config, "").expect("gitconfig vacío");
+    JjCli::new(root)
+        .with_program(program)
+        .with_env("JJ_CONFIG", config)
+        .with_env("HOME", root)
+        .with_env("JJ_USER", "Ana Prueba")
+        .with_env("JJ_EMAIL", "ana@example.com")
+        .with_env("GIT_CONFIG_NOSYSTEM", "1")
+        .with_env("GIT_CONFIG_GLOBAL", git_config)
+}
 
 /// Repo Git con dos commits convertido en repo jj colocado.
 struct JjRepo {
@@ -18,23 +51,16 @@ struct JjRepo {
 impl JjRepo {
     fn new() -> Option<Self> {
         let Some(program) = find_program() else {
-            eprintln!("jj no está instalado: se salta el test");
+            skip("jj no está instalado");
             return None;
         };
         let git = TestRepo::new();
         git.commit("README.md", "hola\n", "Primer commit");
         git.commit("src/lib.rs", "fn a() {}\n", "Agrega lib");
         let config = tempfile::tempdir().expect("tempdir");
-        let cli = JjCli::new(git.path())
-            .with_program(program)
-            .with_env("JJ_CONFIG", config.path())
-            .with_env("HOME", git.path())
-            .with_env("JJ_USER", "Ana Prueba")
-            .with_env("JJ_EMAIL", "ana@example.com")
-            .with_env("GIT_CONFIG_NOSYSTEM", "1")
-            .with_env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let cli = test_cli(git.path(), program, config.path());
         if let Err(err) = cli.check_version() {
-            eprintln!("se salta el test: {err}");
+            skip(&err.to_string());
             return None;
         }
         cli.init_colocated().expect("jj git init --colocate");
@@ -344,4 +370,151 @@ fn errors_carry_the_jj_message() {
         }
         other => panic!("error inesperado: {other}"),
     }
+}
+
+#[test]
+fn partial_splits_move_part_of_a_file_to_a_new_parent() {
+    let Some(repo) = JjRepo::new() else { return };
+    repo.git.write("README.md", "hola\nmundo\nfin\n");
+    repo.git.write("b.txt", "b\n");
+    let wc = repo.working_copy();
+    let parent = wc.parents[0].clone();
+
+    // Primera parte: solo la línea «mundo» de README.md.
+    let output = repo
+        .cli
+        .split_partial(&PartialSplit {
+            revision: wc.change_id.clone(),
+            parent: parent.clone(),
+            files: vec![(
+                "README.md".into(),
+                SplitContent::Bytes(b"hola\nmundo\n".to_vec()),
+            )],
+            message: "Solo mundo".into(),
+        })
+        .expect("split parcial");
+    let _ = output;
+
+    let snapshot = repo.all();
+    let first = snapshot
+        .changes
+        .iter()
+        .find(|c| c.summary() == "Solo mundo")
+        .expect("primera parte");
+    assert_eq!(first.parents, vec![parent]);
+    assert_eq!(
+        repo.cli
+            .file_text(first.revset(), "README.md")
+            .expect("contenido"),
+        "hola\nmundo\n"
+    );
+    let rest = snapshot.working_copy().expect("working copy");
+    assert_eq!(rest.change_id, wc.change_id, "el original sigue siendo @");
+    assert_eq!(rest.parents, vec![first.commit_id.clone()]);
+    let mut files: Vec<String> = repo
+        .cli
+        .changed_files(rest.revset())
+        .expect("archivos")
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    files.sort();
+    assert_eq!(files, vec!["README.md", "b.txt"]);
+    // El árbol de trabajo no cambia y el workspace temporal ya no existe.
+    assert_eq!(
+        std::fs::read_to_string(repo.git.path().join("README.md")).expect("leer"),
+        "hola\nmundo\nfin\n"
+    );
+    let (workspaces, _) = repo.cli.run(&["workspace", "list"]).expect("workspaces");
+    assert!(!workspaces.contains("freekraken-split"), "{workspaces}");
+}
+
+#[test]
+fn conflicts_are_listed_shown_and_resolved() {
+    let Some(repo) = JjRepo::new() else { return };
+    let head = repo.git.head();
+    repo.git.write("README.md", "lado a\n");
+    repo.run(&JjCommand::Describe {
+        revision: "@".into(),
+        message: "A".into(),
+    });
+    let a = repo.working_copy();
+    repo.run(&JjCommand::New {
+        parents: vec![head],
+        message: Some("B".into()),
+    });
+    repo.git.write("README.md", "lado b\n");
+    let b = repo.working_copy();
+    repo.run(&JjCommand::New {
+        parents: vec![a.commit_id.clone(), b.change_id.clone()],
+        message: Some("Fusión".into()),
+    });
+    let merge = repo.working_copy();
+    assert!(merge.conflict, "el merge tiene conflicto");
+    assert_eq!(merge.parents.len(), 2);
+
+    assert_eq!(
+        repo.cli
+            .conflicted_files(merge.revset())
+            .expect("conflictos"),
+        vec!["README.md"]
+    );
+    let text = repo
+        .cli
+        .file_text(merge.revset(), "README.md")
+        .expect("texto");
+    assert!(text.contains("<<<<<<<"), "{text}");
+
+    // El diff combinado compara con la fusión automática de los padres: el
+    // conflicto es el mismo, así que no hay cambios que mostrar.
+    let patch = repo
+        .cli
+        .diff_text(merge.revset(), "README.md")
+        .expect("diff de jj");
+    assert!(!patch.contains("<<<<<<<"), "{patch}");
+
+    // Contra cada padre, el merge cambia README.md.
+    for parent in &merge.parents {
+        let files = repo
+            .cli
+            .changed_files_between(parent, merge.revset())
+            .expect("archivos");
+        assert!(files.iter().any(|f| f.path == "README.md"));
+    }
+
+    repo.run(&JjCommand::Resolve {
+        revision: "@".into(),
+        path: "README.md".into(),
+        side: ResolveSide::Ours,
+    });
+    let resolved = repo.working_copy();
+    assert!(!resolved.conflict);
+    assert_eq!(
+        std::fs::read_to_string(repo.git.path().join("README.md")).expect("leer"),
+        "lado a\n"
+    );
+}
+
+#[test]
+fn non_colocated_workspaces_can_be_colocated() {
+    let Some(program) = find_program() else {
+        skip("jj no está instalado");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = tempfile::tempdir().expect("tempdir");
+    let cli = test_cli(dir.path(), program, config.path());
+    if let Err(err) = cli.check_version() {
+        skip(&err.to_string());
+        return;
+    }
+    cli.run(&["git", "init", "--no-colocate"])
+        .expect("jj git init");
+    let found = find_workspace(dir.path()).expect("workspace");
+    assert!(!found.colocated);
+    cli.colocate().expect("colocar");
+    let found = find_workspace(dir.path()).expect("workspace");
+    assert!(found.colocated);
+    // La vista Git puede abrirlo como un repo normal.
+    assert!(dir.path().join(".git").exists());
 }

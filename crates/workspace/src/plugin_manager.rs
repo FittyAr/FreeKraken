@@ -23,12 +23,14 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, Image, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
+    Window, div, img, px,
 };
 
 use crate::Workspace;
+use crate::plugin_images::{PluginImages, local_images, remote_images};
 
 /// Pestaña del gestor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +60,18 @@ pub(crate) struct PluginManagerView {
     setting_inputs: HashMap<String, Entity<InputState>>,
     /// Ayuda abierta en el detalle.
     show_help: bool,
+    /// Icono y capturas ya cargados, por [`image_key`].
+    images: HashMap<String, PluginImages>,
+    /// Cargas de imágenes en curso, por [`image_key`].
+    image_tasks: HashMap<String, Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Clave de las imágenes de una versión de un plugin, instalada o del
+/// registro.
+fn image_key(installed: bool, name: &str, version: &str) -> String {
+    let origin = if installed { "installed" } else { "registry" };
+    format!("{origin}:{name}@{version}")
 }
 
 impl Workspace {
@@ -113,7 +126,7 @@ impl PluginManagerView {
                 cx.notify();
             }
         })];
-        Self {
+        let mut this = Self {
             workspace,
             page: Page::Installed,
             search,
@@ -122,8 +135,129 @@ impl PluginManagerView {
             busy: None,
             setting_inputs: HashMap::new(),
             show_help: false,
+            images: HashMap::new(),
+            image_tasks: HashMap::new(),
             _subscriptions: subscriptions,
+        };
+        this.load_installed_images(cx);
+        this
+    }
+
+    /// Lee en segundo plano el icono y las capturas de los plugins
+    /// instalados que aún no se cargaron.
+    fn load_installed_images(&mut self, cx: &mut Context<Self>) {
+        for info in self.installed(cx) {
+            let Some(manifest) = info.manifest else {
+                continue;
+            };
+            let key = image_key(true, &info.name, &manifest.version);
+            if self.images.contains_key(&key) || self.image_tasks.contains_key(&key) {
+                continue;
+            }
+            let dir = info.dir;
+            let task = cx
+                .background_executor()
+                .spawn(async move { local_images(&dir, &manifest) });
+            self.spawn_image_load(key, task, cx);
         }
+    }
+
+    /// Descarga del registro el icono y las capturas de `entry`.
+    fn load_registry_images(&mut self, entry: IndexEntry, cx: &mut Context<Self>) {
+        let key = image_key(false, &entry.name, &entry.version);
+        if self.images.contains_key(&key) || self.image_tasks.contains_key(&key) {
+            return;
+        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let (location, max_age) = {
+            let settings = &workspace.read(cx).settings.plugins;
+            (settings.registry.clone(), settings.registry_max_age_days)
+        };
+        let task = cx.background_executor().spawn(async move {
+            RegistryClient::for_location(location.as_deref(), max_age)
+                .and_then(|client| remote_images(&client, &entry))
+                .unwrap_or_else(|err| {
+                    tracing::debug!("imágenes del plugin {}: {err}", entry.name);
+                    PluginImages::default()
+                })
+        });
+        self.spawn_image_load(key, task, cx);
+    }
+
+    fn spawn_image_load(&mut self, key: String, task: Task<PluginImages>, cx: &mut Context<Self>) {
+        let task = cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                let images = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.image_tasks.remove(&key);
+                    this.images.insert(key, images);
+                    cx.notify();
+                });
+            }
+        });
+        self.image_tasks.insert(key, task);
+    }
+
+    /// Clave de las imágenes del plugin elegido en la página actual.
+    fn selected_image_key(&self, cx: &gpui::App) -> Option<String> {
+        let name = self.selected.as_deref()?;
+        let installed = self.page == Page::Installed;
+        let version = if installed {
+            let ws = self.workspace.upgrade()?;
+            ws.read(cx)
+                .plugins
+                .manager
+                .as_ref()?
+                .info(name)?
+                .manifest?
+                .version
+        } else {
+            self.index_entry(name, cx)?.version
+        };
+        Some(image_key(installed, name, &version))
+    }
+
+    /// Icono de una fila o del detalle; el genérico si el plugin no tiene.
+    fn icon_element(&self, key: Option<&str>, size: f32, cx: &gpui::App) -> AnyElement {
+        match key.and_then(|key| self.images.get(key)?.icon.clone()) {
+            Some(icon) => img(icon)
+                .size(px(size))
+                .flex_shrink_0()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => Icon::new(IconName::Puzzle)
+                .size(px(size))
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element(),
+        }
+    }
+
+    /// Capturas del plugin elegido, en una fila con desplazamiento.
+    fn render_screenshots(&self, key: &str, cx: &gpui::App) -> Option<AnyElement> {
+        let images = self.images.get(key).filter(|i| !i.screenshots.is_empty())?;
+        let border = cx.theme().border;
+        let shot = |image: &std::sync::Arc<Image>| {
+            img(image.clone())
+                .h(px(180.))
+                .max_w(px(320.))
+                .flex_shrink_0()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .object_fit(ObjectFit::Contain)
+        };
+        Some(
+            h_flex()
+                .id("plugin-screenshots")
+                .gap_2()
+                .overflow_x_scroll()
+                .children(images.screenshots.iter().map(shot))
+                .into_any_element(),
+        )
     }
 
     fn select(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,6 +269,13 @@ impl PluginManagerView {
             cx.notify();
             return;
         };
+        if self.page == Page::Available {
+            if let Some(entry) = self.index_entry(&name, cx) {
+                self.load_registry_images(entry, cx);
+            }
+        } else {
+            self.load_installed_images(cx);
+        }
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -180,7 +321,9 @@ impl PluginManagerView {
         };
         let result = workspace.update(cx, |ws, cx| {
             cx.notify();
-            ws.plugins.manager.as_mut().map(edit)
+            let result = ws.plugins.manager.as_mut().map(edit);
+            ws.plugins_changed(cx);
+            result
         });
         if let Some(Err(err)) = result {
             crate::view::notify_error(window, err.to_string(), cx);
@@ -388,6 +531,7 @@ impl PluginManagerView {
         let theme = cx.theme();
         let (selected_bg, hover, muted) =
             (theme.list_active, theme.list_hover, theme.muted_foreground);
+        let installed = self.page == Page::Installed;
         let rows: Vec<(String, String, String)> = match self.page {
             Page::Installed => self
                 .installed(cx)
@@ -441,20 +585,31 @@ impl PluginManagerView {
                     .enumerate()
                     .map(|(ix, (name, version, detail))| {
                         let selected = self.selected.as_deref() == Some(name.as_str());
-                        v_flex()
+                        let key = image_key(installed, &name, &version);
+                        h_flex()
                             .id(("plugin-row", ix))
+                            .gap_2()
                             .px_2()
                             .py_1()
                             .cursor_pointer()
                             .when(selected, |this| this.bg(selected_bg))
                             .hover(move |s| s.bg(hover))
+                            .child(self.icon_element(Some(&key), 24., cx))
                             .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(div().text_sm().truncate().child(name.clone()))
-                                    .child(div().text_xs().text_color(muted).child(version)),
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .child(div().text_sm().truncate().child(name.clone()))
+                                            .child(
+                                                div().text_xs().text_color(muted).child(version),
+                                            ),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(muted).truncate().child(detail),
+                                    ),
                             )
-                            .child(div().text_xs().text_color(muted).truncate().child(detail))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select(Some(name.clone()), window, cx);
                             }))
@@ -968,6 +1123,20 @@ impl PluginManagerView {
                 .index_entry(&name, cx)
                 .map(|entry| self.render_available_detail(entry, cx)),
         };
+        let key = self.selected_image_key(cx);
+        let content = content.map(|content| {
+            v_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(self.icon_element(key.as_deref(), 48., cx))
+                        .child(div().flex_1().min_w_0().child(content)),
+                )
+                .children(key.and_then(|key| self.render_screenshots(&key, cx)))
+                .into_any_element()
+        });
         div()
             .id("plugin-detail")
             .flex_1()

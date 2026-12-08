@@ -274,6 +274,10 @@ impl Workspace {
                 self.settings.ai.enabled && !self.conflicted_files(cx).is_empty()
             }
             "palette.switch_profile" => self.services.profiles.is_some(),
+            "jj.init_palette" => {
+                tab.is_some_and(|tab| tab.jj.root.is_none())
+                    && repo.is_some_and(|r| r.reader().info().workdir.is_some())
+            }
             "palette.next_tab" | "palette.previous_tab" => self.tabs.len() > 1,
             "palette.refresh"
             | "palette.new_branch"
@@ -591,6 +595,11 @@ impl Workspace {
                     "jj.palette",
                     IconName::GitCommitHorizontal,
                     Box::new(crate::jj::ToggleJjView),
+                ),
+                action(
+                    "jj.init_palette",
+                    IconName::GitCommitHorizontal,
+                    Box::new(crate::jj::InitJj),
                 ),
                 action("palette.close_tab", IconName::X, Box::new(CloseTab)),
                 action(
