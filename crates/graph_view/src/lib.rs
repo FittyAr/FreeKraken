@@ -55,6 +55,8 @@ actions!(
     [
         SelectPrevious,
         SelectNext,
+        ExtendPrevious,
+        ExtendNext,
         SelectFirst,
         SelectLast,
         ShowAll,
@@ -96,6 +98,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNext, ctx),
         KeyBinding::new("k", SelectPrevious, ctx),
         KeyBinding::new("j", SelectNext, ctx),
+        // Mayús+flechas amplían o encogen el tramo seleccionado (GRAPH-17).
+        KeyBinding::new("shift-up", ExtendPrevious, ctx),
+        KeyBinding::new("shift-down", ExtendNext, ctx),
         KeyBinding::new("home", SelectFirst, ctx),
         KeyBinding::new("end", SelectLast, ctx),
         KeyBinding::new(find, FocusSearch, ctx),
@@ -120,10 +125,12 @@ pub enum GraphViewEvent {
         source: DraggedRef,
         target: DropTarget,
     },
-    /// Se soltó un commit sobre una fila con una rama local: cherry-pick.
+    /// Se soltaron uno o varios commits sobre la fila del commit `onto`:
+    /// cherry-pick si tiene una rama local, o cambiarlos de sitio.
     CommitDropped {
         commit: DraggedCommit,
         target: DropTarget,
+        onto: freekraken_git::Oid,
     },
     /// Cambió el orden, el ancho o la visibilidad de las columnas de este
     /// repo (GRAPH-03): hay que guardarlo.
@@ -171,11 +178,27 @@ struct StashEdit {
     _subscription: Subscription,
 }
 
-/// Commit que se arrastra desde el grafo (sobre una rama: cherry-pick).
+/// Commit que se arrastra desde el grafo (sobre una rama: cherry-pick;
+/// sobre otro commit: cambiarlo de sitio). Si la fila es parte de una
+/// selección múltiple, se arrastra la selección entera.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraggedCommit {
+    /// La fila que se arrastró.
     pub oid: freekraken_git::Oid,
     pub summary: String,
+    /// Todos los commits arrastrados, del más antiguo al más nuevo.
+    pub commits: Vec<freekraken_git::Oid>,
+}
+
+impl DraggedCommit {
+    /// Un solo commit.
+    pub fn single(oid: freekraken_git::Oid, summary: String) -> Self {
+        Self {
+            oid,
+            summary,
+            commits: vec![oid],
+        }
+    }
 }
 
 impl Render for DraggedCommit {
@@ -198,6 +221,19 @@ impl Render for DraggedCommit {
                     .child(self.oid.short(7)),
             )
             .child(div().truncate().child(self.summary.clone()))
+            .when(self.commits.len() > 1, |this| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(freekraken_i18n::t_count(
+                            "graph.drag_more",
+                            self.commits.len() - 1,
+                            &[],
+                        )),
+                )
+            })
     }
 }
 
@@ -676,7 +712,7 @@ impl GraphView {
 
     fn scroll_to_selection(&self, cx: &App) {
         let repo = self.repo.read(cx);
-        let (Some(snapshot), Some(selected)) = (repo.snapshot(), repo.selected()) else {
+        let (Some(snapshot), Some(selected)) = (repo.snapshot(), repo.selection_cursor()) else {
             return;
         };
         if let Some(ix) = snapshot.items.iter().position(|i| i.node_id() == selected) {
@@ -795,6 +831,16 @@ impl GraphView {
 
     fn on_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
         self.repo.update(cx, |repo, cx| repo.select_relative(1, cx));
+    }
+
+    fn on_extend_previous(&mut self, _: &ExtendPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.repo
+            .update(cx, |repo, cx| repo.extend_selection(-1, cx));
+    }
+
+    fn on_extend_next(&mut self, _: &ExtendNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.repo
+            .update(cx, |repo, cx| repo.extend_selection(1, cx));
     }
 
     fn on_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
@@ -1430,6 +1476,9 @@ struct RowContext {
     /// Stash que se renombra en su fila y su campo.
     stash_edit: Option<(usize, Entity<InputState>)>,
     unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
+    /// Selección múltiple (del más nuevo al más antiguo; vacía con uno
+    /// solo): arrastrar una de sus filas arrastra todas.
+    selection: Arc<Vec<freekraken_git::Oid>>,
     avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
@@ -1476,6 +1525,8 @@ impl Render for GraphView {
             ))
             .on_action(cx.listener(Self::on_previous))
             .on_action(cx.listener(Self::on_next))
+            .on_action(cx.listener(Self::on_extend_previous))
+            .on_action(cx.listener(Self::on_extend_next))
             .on_action(cx.listener(Self::on_first))
             .on_action(cx.listener(Self::on_last))
             .on_action(cx.listener(Self::on_show_all))
@@ -1526,6 +1577,7 @@ impl Render for GraphView {
             ambiguous: ambiguous.clone(),
             stash_edit: self.stash_edit.as_ref().map(|e| (e.index, e.input.clone())),
             unpublished: self.unpublished.clone(),
+            selection: marked.clone(),
             avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
@@ -1650,15 +1702,23 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
     let view = ctx.view.clone();
     let hover_view = ctx.view.clone();
     let drop = drop_target(&data.item, &data.labels).map(|target| (target, ctx.view.clone()));
-    // Un commit solo se suelta sobre una rama local (cherry-pick).
+    // Los commits se sueltan sobre cualquier commit: cherry-pick en su
+    // rama local o cambiarlos de sitio.
     let commit_drop = drop
         .clone()
-        .filter(|(target, _)| matches!(target, DropTarget::Branch { .. }));
-    // Las filas de commit se arrastran (los commits sobre una rama).
+        .zip(data.item.oid())
+        .map(|((target, view), onto)| (target, view, onto));
+    // Las filas de commit se arrastran (con la selección entera si son
+    // parte de ella).
     let dragged_commit = match &data.item {
         GraphItem::Commit(c) => Some(DraggedCommit {
             oid: c.oid,
             summary: c.summary.clone(),
+            commits: if ctx.selection.contains(&c.oid) {
+                ctx.selection.iter().rev().copied().collect()
+            } else {
+                vec![c.oid]
+            },
         }),
         _ => None,
     };
@@ -1702,12 +1762,13 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                     view.update(cx, |_, cx| cx.emit(event));
                 })
         })
-        .when_some(commit_drop, |this, (target, view)| {
+        .when_some(commit_drop, |this, (target, view, onto)| {
             this.drag_over::<DraggedCommit>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                 .on_drop(move |dragged: &DraggedCommit, _, cx| {
                     let event = GraphViewEvent::CommitDropped {
                         commit: dragged.clone(),
                         target: target.clone(),
+                        onto,
                     };
                     view.update(cx, |_, cx| cx.emit(event));
                 })

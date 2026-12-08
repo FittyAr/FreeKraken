@@ -120,6 +120,9 @@ pub struct Repository {
     /// La selección múltiple es un tramo (Mayús+clic): se compara como
     /// diff combinado aunque sean dos commits.
     marked_range: bool,
+    /// Extremo móvil del tramo (Mayús+clic o Mayús+flechas); el otro es el
+    /// seleccionado.
+    range_end: Option<Oid>,
     last_load_ms: Option<u64>,
     /// Rama cuyos commits se resaltan (nombre de la etiqueta).
     highlight: Option<String>,
@@ -193,6 +196,7 @@ impl Repository {
             compare_task: None,
             marked: Vec::new(),
             marked_range: false,
+            range_end: None,
             last_load_ms: None,
             highlight: None,
             git,
@@ -469,7 +473,56 @@ impl Repository {
             })
             .collect();
         self.marked_range = true;
+        self.range_end = Some(oid);
         self.compare_selection(cx);
+    }
+
+    /// Fila a la vista de la selección: el extremo móvil del tramo o, si
+    /// no hay tramo, la seleccionada.
+    pub fn selection_cursor(&self) -> Option<NodeId> {
+        match self.range_end {
+            Some(end) if self.marked_range && !self.marked.is_empty() => Some(NodeId::Commit(end)),
+            _ => self.selected,
+        }
+    }
+
+    /// Mayús+flechas: mueve el extremo del tramo seleccionado `delta` filas
+    /// (saltando las que no son commits). Si vuelve al seleccionado, queda
+    /// solo él. Sin un commit seleccionado, mueve la selección.
+    pub fn extend_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(NodeId::Commit(anchor)) = self.selected else {
+            self.select_relative(delta, cx);
+            return;
+        };
+        let cursor = match self.selection_cursor() {
+            Some(NodeId::Commit(oid)) => oid,
+            _ => anchor,
+        };
+        let is_commit = |item: &crate::GraphItem, oid: Oid| matches!(item, crate::GraphItem::Commit(c) if c.oid == oid);
+        let Some(mut row) = snapshot.items.iter().position(|i| is_commit(i, cursor)) else {
+            return;
+        };
+        loop {
+            let Some(next) = row
+                .checked_add_signed(delta)
+                .filter(|n| *n < snapshot.items.len())
+            else {
+                return;
+            };
+            row = next;
+            if let crate::GraphItem::Commit(c) = &snapshot.items[row] {
+                if c.oid == anchor {
+                    self.range_end = None;
+                    self.clear_compare(cx);
+                } else {
+                    self.select_range(c.oid, cx);
+                }
+                return;
+            }
+        }
     }
 
     /// Compara lo seleccionado: dos commits marcados uno a uno, entre sí;

@@ -802,6 +802,7 @@ impl Workspace {
                             dispatch_from(&focus, &crate::actions::SwitchRepository, window, cx);
                         }),
                 )
+                .children(self.render_worktree_selector(cx))
                 .when_some(branch, |this, branch| {
                     this.child(
                         Icon::new(IconName::ChevronRight)
@@ -1058,6 +1059,7 @@ impl Workspace {
             Some(tab) if !self.home.open => {
                 let (body, _) = tab.center(cx);
                 let center = center
+                    .children(self.render_lfs_filters_banner(cx))
                     .children(self.render_in_progress(cx))
                     .children(self.render_conflict_list(cx));
                 let terminal = tab
@@ -1504,6 +1506,15 @@ fn tab_menu(
                 let view = view.clone();
                 PopupMenuItem::new(t("tabs.menu.lfs")).on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| this.open_lfs(ix, window, cx));
+                })
+            })
+            .item({
+                let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.add_submodule")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.prompt_add_submodule(window, cx);
+                    });
                 })
             })
     }

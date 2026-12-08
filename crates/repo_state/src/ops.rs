@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
     CmdOutput, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli,
-    GitflowConfig, LocalChanges, MergeMode, Progress, ProgressKind, PullMode, PushOptions,
-    RebaseStep, RefState, ResetMode, Sequence, TaskMerge,
+    GitflowConfig, LfsFilters, LocalChanges, MergeMode, Progress, ProgressKind, PullMode,
+    PushOptions, RebaseStep, RefState, ResetMode, Sequence, TaskMerge,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -116,6 +116,13 @@ pub enum Operation {
         base: String,
         steps: Vec<RebaseStep>,
     },
+    /// Cambia de sitio `moved` commits arrastrándolos en el grafo (rebase
+    /// interactivo desde `base`).
+    ReorderCommits {
+        base: String,
+        steps: Vec<RebaseStep>,
+        moved: usize,
+    },
     CherryPick(Vec<Oid>),
     /// Cambia a `branch` y aplica `commits` encima (soltar commits sobre
     /// otra rama).
@@ -181,8 +188,38 @@ pub enum Operation {
         path: PathBuf,
         force: bool,
     },
+    /// Mueve o renombra un worktree.
+    MoveWorktree {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    LockWorktree {
+        path: PathBuf,
+        reason: Option<String>,
+    },
+    UnlockWorktree(PathBuf),
+    AddSubmodule {
+        url: String,
+        path: PathBuf,
+        branch: Option<String>,
+    },
+    /// Cambia la URL y la rama de un submódulo en `.gitmodules`.
+    EditSubmodule {
+        name: String,
+        path: PathBuf,
+        url: String,
+        branch: Option<String>,
+    },
+    RemoveSubmodule(PathBuf),
+    /// Actualizar los submódulos solos (`submodule.recurse`) o dejar de
+    /// hacerlo.
+    FollowSubmodules(bool),
     UpdateSubmodules,
     LfsPull,
+    /// Borra copias locales de archivos LFS antiguos.
+    LfsPrune,
+    /// Escribe o actualiza los filtros globales de LFS según su estado.
+    LfsInstall(LfsFilters),
     /// `git maintenance run`.
     Maintenance,
     /// Programa (`true`) o quita (`false`) el mantenimiento en segundo
@@ -394,6 +431,7 @@ impl Operation {
             Operation::Merge { target, .. } => one("ops.merge", target),
             Operation::Rebase { onto, .. } => one("ops.rebase", onto),
             Operation::RebaseInteractive { .. } => t("ops.rebase_interactive"),
+            Operation::ReorderCommits { moved, .. } => count_label("ops.reorder_commits", *moved),
             Operation::CherryPick(commits) => count_label("ops.cherry_pick", commits.len()),
             Operation::CherryPickOnto {
                 branch, commits, ..
@@ -430,8 +468,30 @@ impl Operation {
             Operation::ApplyPatchFile { .. } => t("ops.apply_patch_file"),
             Operation::AddWorktree { branch, .. } => one("ops.add_worktree", branch),
             Operation::RemoveWorktree { .. } => t("ops.remove_worktree"),
+            Operation::MoveWorktree { to, .. } => {
+                one("ops.move_worktree", &to.display().to_string())
+            }
+            Operation::LockWorktree { path, .. } => {
+                one("ops.lock_worktree", &path.display().to_string())
+            }
+            Operation::UnlockWorktree(path) => {
+                one("ops.unlock_worktree", &path.display().to_string())
+            }
+            Operation::AddSubmodule { path, .. } => {
+                one("ops.add_submodule", &path.display().to_string())
+            }
+            Operation::EditSubmodule { path, .. } => {
+                one("ops.edit_submodule", &path.display().to_string())
+            }
+            Operation::RemoveSubmodule(path) => {
+                one("ops.remove_submodule", &path.display().to_string())
+            }
+            Operation::FollowSubmodules(true) => t("ops.follow_submodules"),
+            Operation::FollowSubmodules(false) => t("ops.unfollow_submodules"),
             Operation::UpdateSubmodules => t("ops.update_submodules"),
             Operation::LfsPull => t("ops.lfs_pull"),
+            Operation::LfsPrune => t("ops.lfs_prune"),
+            Operation::LfsInstall(_) => t("ops.lfs_install"),
             Operation::Maintenance => t("ops.maintenance"),
             Operation::ScheduleMaintenance(true) => t("ops.schedule_maintenance"),
             Operation::ScheduleMaintenance(false) => t("ops.unschedule_maintenance"),
@@ -530,6 +590,7 @@ impl Operation {
             Operation::Merge { .. } => "merge",
             Operation::Rebase { .. } => "rebase",
             Operation::RebaseInteractive { .. } => "rebase_interactive",
+            Operation::ReorderCommits { .. } => "reorder_commits",
             Operation::CherryPick(_)
             | Operation::CherryPickOnto { .. }
             | Operation::CherryPickToNewBranch { .. } => "cherry_pick",
@@ -549,6 +610,15 @@ impl Operation {
             Operation::RemoveWorktree { .. } => "remove_worktree",
             Operation::UpdateSubmodules | Operation::UpdateSubmodule(_) => "update_submodules",
             Operation::LfsPull => "lfs_pull",
+            Operation::MoveWorktree { .. } => "move_worktree",
+            Operation::LockWorktree { .. } => "lock_worktree",
+            Operation::UnlockWorktree(_) => "unlock_worktree",
+            Operation::AddSubmodule { .. } => "add_submodule",
+            Operation::EditSubmodule { .. } => "edit_submodule",
+            Operation::RemoveSubmodule(_) => "remove_submodule",
+            Operation::FollowSubmodules(_) => "follow_submodules",
+            Operation::LfsPrune => "lfs_prune",
+            Operation::LfsInstall(_) => "lfs_install",
             Operation::Maintenance => "maintenance",
             Operation::ScheduleMaintenance(_) => "schedule_maintenance",
             Operation::WriteCommitGraph => "write_commit_graph",
@@ -603,6 +673,7 @@ impl Operation {
                 | Operation::Merge { .. }
                 | Operation::Rebase { .. }
                 | Operation::RebaseInteractive { .. }
+                | Operation::ReorderCommits { .. }
                 | Operation::CherryPick(_)
                 | Operation::CherryPickOnto { .. }
                 | Operation::FastForward { .. }
@@ -671,6 +742,7 @@ impl Operation {
                 | Operation::PushTag { .. }
                 | Operation::UpdateSubmodules
                 | Operation::LfsPull
+                | Operation::AddSubmodule { .. }
                 | Operation::Maintenance
                 | Operation::WriteCommitGraph
                 | Operation::FetchRefspec { .. }
@@ -786,7 +858,8 @@ impl Operation {
             Operation::Merge { target, mode } => git.merge(target, *mode, None),
             Operation::Rebase { onto, branch } => git.rebase(onto, branch.as_deref()),
             Operation::RebaseInteractive { base, steps }
-            | Operation::SquashCommits { base, steps } => git.rebase_interactive(base, steps),
+            | Operation::SquashCommits { base, steps }
+            | Operation::ReorderCommits { base, steps, .. } => git.rebase_interactive(base, steps),
             Operation::CherryPick(commits) => git.cherry_pick(commits),
             Operation::CherryPickOnto {
                 branch,
@@ -825,6 +898,22 @@ impl Operation {
             Operation::RemoveWorktree { path, force } => git.worktree_remove(path, *force),
             Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
+            Operation::MoveWorktree { from, to } => git.worktree_move(from, to),
+            Operation::LockWorktree { path, reason } => git.worktree_lock(path, reason.as_deref()),
+            Operation::UnlockWorktree(path) => git.worktree_unlock(path),
+            Operation::AddSubmodule { url, path, branch } => {
+                git.submodule_add(url, path, branch.as_deref(), cancel, on_progress)
+            }
+            Operation::EditSubmodule {
+                name,
+                path,
+                url,
+                branch,
+            } => git.submodule_edit(name, path, url, branch.as_deref()),
+            Operation::RemoveSubmodule(path) => git.submodule_remove(path),
+            Operation::FollowSubmodules(follow) => git.set_submodules_follow(*follow),
+            Operation::LfsPrune => git.lfs_prune(),
+            Operation::LfsInstall(state) => git.lfs_install(*state),
             Operation::Maintenance => git.maintenance(cancel, on_progress),
             Operation::ScheduleMaintenance(enable) => git.schedule_maintenance(*enable),
             Operation::WriteCommitGraph => git.write_commit_graph(cancel, on_progress),

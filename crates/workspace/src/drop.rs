@@ -1,14 +1,17 @@
 //! Arrastrar y soltar en el panel izquierdo y en el grafo (OP-11, OP-17):
 //! una rama sobre otra rama, una remota o un commit (fusionar, rebase,
 //! rebase interactivo, avance rápido, reset, publicar, fijar upstream y
-//! crear un PR) y un commit sobre una rama (cherry-pick).
+//! crear un PR), y uno o varios commits sobre una rama (cherry-pick) o
+//! sobre otro commit (cambiarlos de sitio con un rebase interactivo).
 
 use freekraken_git::Oid;
 use freekraken_graph_view::{DraggedCommit, DraggedRef, DropTarget};
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{MergeMode, Operation, RepoSnapshot, ResetMode};
+use freekraken_repo_state::{
+    GraphItem, MergeMode, Operation, RebaseStep, RepoSnapshot, ResetMode, reorder_steps,
+};
 use gpui::component::button::{Button, ButtonVariants};
-use gpui::component::{WindowExt as _, h_flex, v_flex};
+use gpui::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div, px};
 
@@ -34,6 +37,53 @@ pub(crate) struct DropContext {
     pub pull_bases: Vec<String>,
     /// La rama que se movería puede avanzar sin fusionar.
     pub fast_forward: bool,
+    /// Commits arrastrados que ya están en la rama actual (no se vuelven a
+    /// aplicar al soltarlos sobre ella).
+    pub in_head: Vec<Oid>,
+    /// Cómo cambiar de sitio los commits arrastrados, si se puede.
+    pub reorder: Option<Reorder>,
+}
+
+/// Rebase interactivo que deja los commits arrastrados justo encima del
+/// commit sobre el que se soltaron.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reorder {
+    pub base: Oid,
+    pub steps: Vec<RebaseStep>,
+    /// Commits de la cadena que ya están publicados (se reescriben).
+    pub published: usize,
+}
+
+/// Primer padre de `oid` según el grafo.
+fn first_parent(snapshot: &RepoSnapshot, oid: Oid) -> Option<Oid> {
+    snapshot.items.iter().find_map(|item| match item {
+        GraphItem::Commit(c) if c.oid == oid => c.parents.first().copied(),
+        _ => None,
+    })
+}
+
+/// Cómo dejar `moved` justo encima de `onto` con un rebase interactivo.
+/// Todos deben estar en la historia de primeros padres de HEAD sin merges
+/// desde el más antiguo; si `onto` es más antiguo que todos, él es la base.
+pub(crate) fn reorder_plan(snapshot: &RepoSnapshot, moved: &[Oid], onto: Oid) -> Option<Reorder> {
+    let row = |oid: Oid| snapshot.items.iter().position(|i| i.oid() == Some(oid));
+    let oldest_moved = moved.iter().copied().max_by_key(|oid| row(*oid))?;
+    let base = if row(onto)? > row(oldest_moved)? {
+        onto
+    } else {
+        first_parent(snapshot, oldest_moved)?
+    };
+    let chain: Vec<Oid> = crate::rebase::commits_since(snapshot, base)
+        .ok()?
+        .into_iter()
+        .map(|(oid, _)| oid)
+        .collect();
+    let steps = reorder_steps(&chain, moved, onto)?;
+    Some(Reorder {
+        base,
+        published: crate::rebase::published_commits(snapshot, chain.len()),
+        steps,
+    })
 }
 
 /// Lo que se ofrece al soltar.
@@ -81,12 +131,19 @@ pub(crate) enum DropChoice {
     },
     /// Fijar `upstream` (`origin/tema`) como rama remota de `branch`.
     SetUpstream { branch: String, upstream: String },
-    /// Aplicar el commit en `branch` (cambiando a ella si no es la actual).
+    /// Aplicar los commits (del más antiguo al más nuevo) en `branch`
+    /// (cambiando a ella si no es la actual).
     CherryPick {
-        commit: Oid,
+        commits: Vec<Oid>,
         shown: String,
         branch: String,
         current: bool,
+    },
+    /// Dejar los commits arrastrados justo encima del commit `onto_shown`.
+    Reorder {
+        reorder: Reorder,
+        moved: usize,
+        onto_shown: String,
     },
 }
 
@@ -149,6 +206,20 @@ impl DropChoice {
                 &[("branch", branch), ("upstream", upstream)],
             ),
             DropChoice::CherryPick {
+                commits,
+                shown,
+                branch,
+                current,
+            } if commits.len() > 1 => freekraken_i18n::t_count(
+                if *current {
+                    "drop.pick_many"
+                } else {
+                    "drop.pick_many_switch"
+                },
+                commits.len(),
+                &[("branch", branch), ("commit", shown)],
+            ),
+            DropChoice::CherryPick {
                 shown,
                 branch,
                 current,
@@ -161,6 +232,9 @@ impl DropChoice {
                 },
                 &[("commit", shown), ("branch", branch)],
             ),
+            DropChoice::Reorder {
+                moved, onto_shown, ..
+            } => freekraken_i18n::t_count("drop.reorder", *moved, &[("commit", onto_shown)]),
         }
     }
 
@@ -202,15 +276,39 @@ pub(crate) fn drop_choices(
     ctx: &DropContext,
 ) -> Vec<DropChoice> {
     match dragged {
-        Dragged::Commit(commit) => match target {
-            DropTarget::Branch { name, current } => vec![DropChoice::CherryPick {
-                commit: commit.oid,
-                shown: commit.oid.short(7),
-                branch: name.clone(),
-                current: *current,
-            }],
-            _ => Vec::new(),
-        },
+        Dragged::Commit(commit) => {
+            let mut choices = Vec::new();
+            if let DropTarget::Branch { name, current } = target {
+                // En la rama actual no se aplica lo que ya tiene.
+                let commits: Vec<Oid> = commit
+                    .commits
+                    .iter()
+                    .copied()
+                    .filter(|c| !*current || !ctx.in_head.contains(c))
+                    .collect();
+                if !commits.is_empty() {
+                    choices.push(DropChoice::CherryPick {
+                        shown: commit.oid.short(7),
+                        commits,
+                        branch: name.clone(),
+                        current: *current,
+                    });
+                }
+            }
+            if let Some(reorder) = &ctx.reorder {
+                choices.push(DropChoice::Reorder {
+                    reorder: reorder.clone(),
+                    moved: commit.commits.len(),
+                    onto_shown: match target {
+                        DropTarget::Branch { name, .. } | DropTarget::RemoteBranch { name, .. } => {
+                            name.clone()
+                        }
+                        DropTarget::Commit(oid) => oid.short(7),
+                    },
+                });
+            }
+            choices
+        }
         Dragged::Branch(source) => branch_choices(source, target, ctx),
     }
 }
@@ -390,6 +488,8 @@ impl Workspace {
             pull_remote,
             pull_bases,
             fast_forward: false,
+            in_head: Vec::new(),
+            reorder: None,
         })
     }
 
@@ -429,18 +529,33 @@ impl Workspace {
         .detach();
     }
 
-    /// Un commit del grafo soltado sobre una rama: cherry-pick.
+    /// Uno o varios commits del grafo soltados sobre una rama o sobre la
+    /// fila del grafo de `onto`: cherry-pick si es una rama local y, en el
+    /// grafo, cambiarlos de sitio.
     pub(crate) fn on_commit_dropped(
         &mut self,
         commit: &DraggedCommit,
         target: &DropTarget,
+        onto: Option<Oid>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ctx) = self.drop_context(target, cx) {
-            let dragged = Dragged::Commit(commit.clone());
-            self.show_drop_choices(&dragged, target, &ctx, window, cx);
+        let Some(mut ctx) = self.drop_context(target, cx) else {
+            return;
+        };
+        if let Some(snapshot) = self.active_snapshot(cx) {
+            ctx.in_head = commit
+                .commits
+                .iter()
+                .copied()
+                .filter(|c| snapshot.head_contains(*c) == Some(true))
+                .collect();
+            if snapshot.in_progress.is_none() {
+                ctx.reorder = onto.and_then(|onto| reorder_plan(&snapshot, &commit.commits, onto));
+            }
         }
+        let dragged = Dragged::Commit(commit.clone());
+        self.show_drop_choices(&dragged, target, &ctx, window, cx);
     }
 
     #[allow(
@@ -459,18 +574,29 @@ impl Workspace {
         if choices.is_empty() || window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
+        // Cambiar de sitio commits publicados reescribe historia ajena.
+        let published = choices.iter().find_map(|c| match c {
+            DropChoice::Reorder { reorder, .. } if reorder.published > 0 => Some(reorder.published),
+            _ => None,
+        });
         let this = cx.entity().downgrade();
         let body = match (dragged, target) {
-            (Dragged::Commit(commit), _) => t_with(
+            (Dragged::Commit(commit), DropTarget::Branch { .. }) if commit.commits.len() > 1 => {
+                freekraken_i18n::t_count("drop.body_commits_on_branch", commit.commits.len(), &[])
+            }
+            (Dragged::Commit(commit), DropTarget::Branch { .. }) => t_with(
                 "drop.body_commit_on_branch",
                 &[("summary", &commit.summary)],
             ),
+            (Dragged::Commit(commit), _) => {
+                freekraken_i18n::t_count("drop.body_reorder", commit.commits.len(), &[])
+            }
             (_, DropTarget::Branch { current: true, .. }) => t("menu.drop_body"),
             (_, DropTarget::Branch { .. }) => t("menu.drop_body_other"),
             (_, DropTarget::RemoteBranch { .. }) => t("drop.body_remote"),
             (_, DropTarget::Commit(_)) => t("menu.drop_body_commit"),
         };
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let buttons = choices.iter().enumerate().map(|(ix, choice)| {
                 let (this, choice) = (this.clone(), choice.clone());
                 Button::new(("drop-choice", ix))
@@ -491,6 +617,11 @@ impl Workspace {
                     v_flex()
                         .gap_2()
                         .child(div().text_sm().child(body.clone()))
+                        .when_some(published, |this, count| {
+                            this.child(div().text_sm().text_color(cx.theme().warning).child(
+                                freekraken_i18n::t_count("drop.reorder_published", count, &[]),
+                            ))
+                        })
                         .child(v_flex().gap_1().children(buttons)),
                 )
                 .footer(
@@ -568,12 +699,12 @@ impl Workspace {
                 cx,
             ),
             DropChoice::CherryPick {
-                commit,
+                commits,
                 current: true,
                 ..
-            } => self.run_operation(Operation::CherryPick(vec![commit]), cx),
+            } => self.run_operation(Operation::CherryPick(commits), cx),
             DropChoice::CherryPick {
-                commit,
+                commits,
                 branch,
                 current: false,
                 ..
@@ -582,13 +713,21 @@ impl Workspace {
                     this.run_operation(
                         Operation::CherryPickOnto {
                             branch: branch.clone(),
-                            commits: vec![commit],
+                            commits: commits.clone(),
                             changes,
                         },
                         cx,
                     );
                 });
             }
+            DropChoice::Reorder { reorder, moved, .. } => self.run_operation(
+                Operation::ReorderCommits {
+                    base: reorder.base.to_string(),
+                    steps: reorder.steps,
+                    moved,
+                },
+                cx,
+            ),
         }
     }
 }
@@ -627,6 +766,7 @@ mod tests {
                 DropChoice::Push { .. } => "push",
                 DropChoice::SetUpstream { .. } => "upstream",
                 DropChoice::CherryPick { .. } => "cherry-pick",
+                DropChoice::Reorder { .. } => "reorder",
             })
             .collect()
     }
@@ -773,10 +913,7 @@ mod tests {
     #[test]
     fn dropping_a_commit_on_a_branch_cherry_picks_it() {
         let oid: Oid = "4444444444444444444444444444444444444444".parse().unwrap();
-        let commit = Dragged::Commit(DraggedCommit {
-            oid,
-            summary: "Arreglo".into(),
-        });
+        let commit = Dragged::Commit(DraggedCommit::single(oid, "Arreglo".into()));
         let target = DropTarget::Branch {
             name: "tema".into(),
             current: false,
@@ -784,7 +921,7 @@ mod tests {
         assert_eq!(
             drop_choices(&commit, &target, &ctx("main")),
             [DropChoice::CherryPick {
-                commit: oid,
+                commits: vec![oid],
                 shown: oid.short(7),
                 branch: "tema".into(),
                 current: false
@@ -817,5 +954,92 @@ mod tests {
             local: false,
         };
         assert_eq!(fast_forward_pair(&remote, &DropTarget::Commit(oid)), None);
+    }
+
+    #[test]
+    fn dropping_several_commits_skips_the_ones_already_in_head() {
+        let [a, b] = [1u8, 2].map(|n| Oid::from_bytes(&[n; 20]).unwrap());
+        let commit = Dragged::Commit(DraggedCommit {
+            oid: b,
+            summary: "Dos".into(),
+            commits: vec![a, b],
+        });
+        let current = DropTarget::Branch {
+            name: "main".into(),
+            current: true,
+        };
+        let ctx = DropContext {
+            in_head: vec![a],
+            ..ctx("main")
+        };
+        let choices = drop_choices(&commit, &current, &ctx);
+        assert!(matches!(
+            choices.as_slice(),
+            [DropChoice::CherryPick { commits, .. }] if *commits == [b]
+        ));
+        // En otra rama van todos, del más antiguo al más nuevo.
+        let other = DropTarget::Branch {
+            name: "tema".into(),
+            current: false,
+        };
+        assert!(matches!(
+            drop_choices(&commit, &other, &ctx).as_slice(),
+            [DropChoice::CherryPick { commits, .. }] if *commits == [a, b]
+        ));
+        // Todos ya en la rama actual: nada que aplicar.
+        let ctx = DropContext {
+            in_head: vec![a, b],
+            ..ctx
+        };
+        assert!(drop_choices(&commit, &current, &ctx).is_empty());
+    }
+
+    #[test]
+    fn reorder_plan_moves_commits_within_the_head_history() {
+        use std::sync::atomic::AtomicBool;
+
+        use freekraken_repo_state::{Repository, SnapshotOptions, build_exact_snapshot};
+        use freekraken_test_support::TestRepo;
+
+        let repo = TestRepo::new();
+        let oid = |sha: String| -> Oid { sha.parse().unwrap() };
+        let base = oid(repo.commit("a.txt", "a\n", "Base"));
+        let one = oid(repo.commit("b.txt", "b\n", "Uno"));
+        let two = oid(repo.commit("c.txt", "c\n", "Dos"));
+        let three = oid(repo.commit("d.txt", "d\n", "Tres"));
+        let reader = Repository::open(repo.path()).unwrap();
+        let snapshot = build_exact_snapshot(
+            reader.as_ref(),
+            &SnapshotOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let order = |plan: &Reorder| plan.steps.iter().map(|s| s.commit).collect::<Vec<_>>();
+
+        // Soltar «Tres» sobre la base: la base no se reescribe.
+        let plan = reorder_plan(&snapshot, &[three], base).unwrap();
+        assert_eq!(plan.base, base);
+        assert_eq!(order(&plan), [three, one, two]);
+        // Soltar «Uno» sobre «Tres»: desde el padre de «Uno».
+        let plan = reorder_plan(&snapshot, &[one], three).unwrap();
+        assert_eq!(plan.base, base);
+        assert_eq!(order(&plan), [two, three, one]);
+        // Varios a la vez conservan su orden.
+        let plan = reorder_plan(&snapshot, &[one, two], three).unwrap();
+        assert_eq!(order(&plan), [three, one, two]);
+        // Sin cambios o sobre sí mismo: nada.
+        assert!(reorder_plan(&snapshot, &[two], one).is_none());
+        assert!(reorder_plan(&snapshot, &[two], two).is_none());
+
+        // El diálogo lo ofrece al soltar sobre un commit.
+        let commit = Dragged::Commit(DraggedCommit::single(three, "Tres".into()));
+        let ctx = DropContext {
+            reorder: Some(plan),
+            ..ctx("main")
+        };
+        assert_eq!(
+            labels(&drop_choices(&commit, &DropTarget::Commit(base), &ctx)),
+            ["reorder"]
+        );
     }
 }

@@ -61,7 +61,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | GRAPH-14 | Carga perezosa: N commits iniciales (por defecto 2 000, mínimo 500) y «mostrar todos» | 1 |
 | GRAPH-15 | Búsqueda (Ctrl+F) por mensaje, SHA y autor, con resaltado; Enter va a la siguiente coincidencia y Esc limpia | 1 |
 | GRAPH-16 | Filtro de autor (persona o grupo de emails) | 1 |
-| GRAPH-17 | Multiselección: Ctrl+clic suma o quita commits (dos → diff entre ellos; más → diff combinado); Mayús+clic selecciona un tramo → diff combinado de N commits; WIP + commit → diff contra el árbol de trabajo | 1 |
+| GRAPH-17 | Multiselección: Ctrl+clic suma o quita commits (dos → diff entre ellos; más → diff combinado); Mayús+clic selecciona un tramo → diff combinado de N commits (Mayús+↑/↓ lo amplía o lo encoge); WIP + commit → diff contra el árbol de trabajo | 1 |
 | GRAPH-18 | Indicadores de commits y tags sin publicar | 2 |
 | GRAPH-19 | Insignia de firma (verificada, no verificada, desconocida) con detalle al hover | 3 |
 | GRAPH-20 | Atribución de co-autores y bots en el nodo y el detalle; pendiente: bots y co-autores en el nodo del grafo | 2 |
@@ -87,7 +87,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| STAGE-01 | Listas de archivos sin stagear y stageados, con icono de estado (modificado, nuevo, borrado, renombrado, conflicto), etiqueta LFS y submódulos; pendiente: etiqueta LFS y submódulos | 2 |
+| STAGE-01 | Listas de archivos sin stagear y stageados, con icono de estado (modificado, nuevo, borrado, renombrado, conflicto), etiqueta LFS y submódulos; pendiente: submódulos | 2 |
 | STAGE-02 | Vista por ruta o por árbol; «ver todos los archivos» con filtro; pendiente: «ver todos los archivos» | 2 |
 | STAGE-03 | Stagear o quitar del stage por archivo (hover, tecla S/U), todo (Ctrl+Shift+S / Ctrl+Shift+U) o por selección múltiple | 2 |
 | STAGE-04 | Stagear, quitar del stage o descartar por **hunk** y por **línea** (clic, arrastrar rango, asa de hunk en el margen); pendiente: descartar desde el asa del hunk | 2 |
@@ -161,16 +161,16 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | OP-04 | Rebase de la rama actual sobre otra (Ctrl+Shift+E), con vista previa de N commits y aviso de force-push | 3 |
 | OP-05 | Rebase sobre un commit; «rebasear N commits seleccionados sobre <rama>» | 3 |
 | OP-06 | **Rebase interactivo visual**: pick, reword, squash, fixup, drop, edit; reordenar arrastrando; teclas P, R, S, F, D, E; restablecer, cancelar, iniciar | 3 |
-| OP-07 | Cherry-pick de un commit o de varios seleccionados en el grafo, de merges (`-m 1`), hacia otra rama (soltando el commit sobre ella) o hacia una rama nueva; pendiente: arrastrar varios commits a la vez | 3 |
+| OP-07 | Cherry-pick de un commit o de varios seleccionados en el grafo, de merges (`-m 1`), hacia otra rama (soltando el commit, o la selección entera, sobre ella) o hacia una rama nueva | 3 |
 | OP-08 | Revert de un commit (también de merges) | 3 |
 | OP-09 | Reset de la rama a un commit: soft, mixed o hard (con aviso) | 3 |
-| OP-10 | Squash de N commits seleccionados con mensaje editable (se juntan tras el más antiguo); revert de varios a la vez; reordenar commits arrastrándolos en el grafo, pendiente | 3 |
+| OP-10 | Squash de N commits seleccionados con mensaje editable (se juntan tras el más antiguo); revert de varios a la vez; reordenar commits arrastrándolos en el grafo (soltarlos sobre otro commit los deja justo encima) | 3 |
 | OP-11 | **Arrastrar y soltar** en el panel izquierdo y en el grafo: rama sobre rama o sobre un commit (merge, rebase) | 3 |
 | OP-12 | Banner de operación en curso con continuar, abortar y saltar; banners de éxito con «Deshacer» | 3 |
 | OP-13 | **Deshacer / rehacer** de varios niveles para commit, amend, checkout, reset, merge, rebase, cherry-pick, revert, squash, borrar rama o remoto, y descartar (Ctrl+Z / Ctrl+Y); pendiente: descartar, borrar una rama remota, quitar un remoto y borrar un stash | 2 |
 | OP-14 | Detección de conflictos con una rama objetivo: indicador en la barra con acción de merge o rebase | 3 |
 | OP-15 | Gitflow sin la extensión, con comandos `git`: inicializar (nombres, prefijo de tag), iniciar y terminar feature, release y hotfix (borra la rama o la conserva en features, rebase sobre develop en features, mensaje del tag; si se detiene por conflictos, termina al continuar el merge) | 3 |
-| OP-16 | Parches: crear desde un commit, varios commits (uno tras otro en un solo archivo) o archivos; aplicar un `.patch` como commits o solo en el árbol de trabajo (de archivos, pendiente) | 3 |
+| OP-16 | Parches: crear desde un commit, varios commits (uno tras otro en un solo archivo) o archivos (un archivo de un commit, o sus cambios del árbol de trabajo); aplicar un `.patch` como commits o solo en el árbol de trabajo; pendiente: parche de varios archivos elegidos a la vez | 3 |
 | OP-17 | Más acciones al soltar: rebase interactivo, fast-forward, reset, crear PR; rama local sobre remota (push, upstream, push + PR); commits sobre rama (cherry-pick) | 3 |
 
 ## 9. Conflictos
@@ -238,12 +238,12 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| SUB-01 | Lista de submódulos con su estado (sin inicializar, desincronizado, en conflicto): añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar; pendiente: añadir, editar, borrar y «cerrar submódulo» | 3 |
-| SUB-02 | Submódulos desincronizados: commitear (registrar el commit actual) o descartar (volver al registrado); opción de mantenerlos siempre actualizados, pendiente | 3 |
-| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar la rama local o remota) | 3 |
+| SUB-01 | Lista de submódulos con su estado (sin inicializar, desincronizado, en conflicto): añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar; pendiente: «cerrar submódulo» | 3 |
+| SUB-02 | Submódulos desincronizados: commitear (registrar el commit actual) o descartar (volver al registrado); opción de mantenerlos siempre actualizados (`submodule.recurse`) | 3 |
+| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar la rama local o remota); pendiente: crear desde un commit y borrar la rama al quitarlo | 3 |
 | WT-02 | Selector de worktrees en la barra; estado WIP y ahead/behind por worktree | 3 |
 | LFS-01 | Detectar LFS, inicializarlo (instalar hooks) y actualizar filtros globales desactualizados | 3 |
-| LFS-02 | Seguir un patrón (menú contextual → .gitattributes, o el diálogo Git LFS de la pestaña, que también deja de seguirlos); bloquear y desbloquear archivos (también forzando); pull y prune; etiqueta LFS en archivos; progreso de LFS; pendiente: prune y etiqueta LFS en la lista de cambios | 3 |
+| LFS-02 | Seguir un patrón (menú contextual → .gitattributes, o el diálogo Git LFS de la pestaña, que también deja de seguirlos); bloquear y desbloquear archivos (también forzando); pull y prune; etiqueta LFS en archivos; progreso de LFS | 3 |
 | LFS-03 | Aviso de archivos que deberían estar en LFS | 3 |
 | HOOK-01 | Ejecutar hooks (pre-commit, prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-push) con el entorno del shell de login del usuario (opcionalmente cacheado) | 2 |
 | HOOK-02 | Progreso en vivo del hook con botón de abortar; diálogo de fallo (abortar o ignorar); salida en el Activity Log; hecho: abortar el commit desde la barra de estado y diálogo de fallo con la salida y «Commit sin hooks»; pendiente: salida del hook en vivo | 2 |
