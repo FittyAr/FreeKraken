@@ -244,6 +244,7 @@ impl Workspace {
         this.apply_profile_identity(cx);
         this.init_git_env(cx);
         this.init_daily(cx);
+        this.check_git_installed(window, cx);
         this.reload_repos(cx);
         this.left_sections = crate::left_sections::SectionLayout::load(&this.services.db);
         this.load_accounts();

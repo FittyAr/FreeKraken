@@ -11,9 +11,12 @@
 //!
 //! Si el usuario tiene un credential helper configurado, git le pasa la
 //! credencial aprobada. Si no, la app puede guardar las respuestas en el
-//! llavero del sistema con [`SavedCredentials`].
+//! llavero del sistema con [`SavedCredentials`]. El mismo ejecutable hace
+//! también de credential helper ([`helper`]): da a git lo que la app ya
+//! sabe sin preguntar y le hace olvidar lo que el servidor rechaza.
 
 mod certificate;
+pub mod helper;
 mod saved;
 
 pub use certificate::{
@@ -76,11 +79,47 @@ fn asks_https_username(prompt: &str) -> bool {
     !after.split('/').next().unwrap_or_default().contains('@')
 }
 
+/// Para qué se hace una pregunta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Purpose {
+    /// De git o ssh (askpass): con lo guardado o, si no, con un diálogo.
+    #[default]
+    Ask,
+    /// Del credential helper (`get`): solo lo que ya se sabe, nunca un
+    /// diálogo.
+    Lookup,
+    /// Del credential helper (`erase`): el servidor rechazó esta respuesta
+    /// y hay que olvidarla.
+    Reject,
+}
+
+impl Purpose {
+    /// Marca al principio del mensaje (las preguntas de askpass no llevan).
+    fn marker(self) -> Option<&'static str> {
+        match self {
+            Purpose::Ask => None,
+            Purpose::Lookup => Some("\u{1}lookup\n"),
+            Purpose::Reject => Some("\u{1}reject\n"),
+        }
+    }
+
+    /// Separa la marca del resto de la pregunta.
+    fn split(message: &str) -> (Self, &str) {
+        for purpose in [Purpose::Lookup, Purpose::Reject] {
+            if let Some(rest) = purpose.marker().and_then(|m| message.strip_prefix(m)) {
+                return (purpose, rest);
+            }
+        }
+        (Purpose::Ask, message)
+    }
+}
+
 /// Pregunta pendiente. Se responde con `Some(texto)` o se cancela con `None`.
 #[derive(Debug)]
 pub struct Request {
     pub prompt: String,
     pub kind: PromptKind,
+    pub purpose: Purpose,
     reply: SyncSender<Option<String>>,
 }
 
@@ -96,8 +135,21 @@ impl Request {
         let request = Self {
             prompt: prompt.into(),
             kind,
+            purpose: Purpose::Ask,
             reply,
         };
+        (request, rx)
+    }
+
+    /// Como [`Request::detached`], con otro propósito.
+    #[doc(hidden)]
+    pub fn detached_for(
+        purpose: Purpose,
+        prompt: impl Into<String>,
+    ) -> (Self, std::sync::mpsc::Receiver<Option<String>>) {
+        let prompt = prompt.into();
+        let (mut request, rx) = Self::detached(prompt.clone(), PromptKind::of(&prompt));
+        request.purpose = purpose;
         (request, rx)
     }
 
@@ -184,16 +236,18 @@ fn serve(
     (&mut stream)
         .take(MAX_MESSAGE)
         .read_to_string(&mut message)?;
-    let Some((token, prompt)) = message.split_once('\n') else {
+    let Some((token, message)) = message.split_once('\n') else {
         return Err(std::io::Error::other("mensaje sin token"));
     };
     if !constant_time_eq(token.as_bytes(), expected.as_bytes()) {
         return Err(std::io::Error::other("token no válido"));
     }
+    let (purpose, prompt) = Purpose::split(message);
     let (reply, answer) = sync_channel(1);
     on_request(Request {
         prompt: prompt.to_owned(),
         kind: PromptKind::of(prompt),
+        purpose,
         reply,
     });
     let response = wait(&answer);
@@ -226,9 +280,22 @@ fn decode(bytes: &[u8]) -> Option<String> {
 
 /// Pregunta al servidor de `addr` y devuelve la respuesta.
 pub fn ask(addr: &str, token: &str, prompt: &str) -> std::io::Result<Option<String>> {
+    ask_with(addr, token, Purpose::Ask, prompt)
+}
+
+/// Como [`ask`], con un propósito (consultas del credential helper).
+pub fn ask_with(
+    addr: &str,
+    token: &str,
+    purpose: Purpose,
+    prompt: &str,
+) -> std::io::Result<Option<String>> {
     let mut stream = TcpStream::connect(addr)?;
     stream.write_all(token.as_bytes())?;
     stream.write_all(b"\n")?;
+    if let Some(marker) = purpose.marker() {
+        stream.write_all(marker.as_bytes())?;
+    }
     stream.write_all(prompt.as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut response = Vec::new();
@@ -241,7 +308,17 @@ pub fn ask(addr: &str, token: &str, prompt: &str) -> std::io::Result<Option<Stri
 pub fn client_main() -> Option<i32> {
     let addr = std::env::var(ENV_ADDR).ok()?;
     let token = std::env::var(ENV_TOKEN).unwrap_or_default();
-    let prompt = std::env::args().nth(1).unwrap_or_default();
+    let mut args = std::env::args().skip(1);
+    let prompt = args.next().unwrap_or_default();
+    // Lanzado como credential helper (`… --git-credential get`).
+    if prompt == helper::HELPER_ARG {
+        return Some(
+            match args.next().as_deref().and_then(helper::HelperAction::parse) {
+                Some(action) => helper::run(&addr, &token, action),
+                None => 0,
+            },
+        );
+    }
     match ask(&addr, &token, &prompt) {
         Ok(Some(answer)) => {
             let mut out = std::io::stdout().lock();
@@ -282,6 +359,34 @@ mod tests {
             Some("s3creto".to_owned())
         );
         assert_eq!(ask(addr, "otro", "Password: ").unwrap(), None);
+    }
+
+    #[test]
+    fn helper_queries_carry_their_purpose() {
+        let server = AskpassServer::start("freekraken".into(), |request| {
+            let answer = match request.purpose {
+                Purpose::Lookup => Some(format!("guardado: {}", request.prompt)),
+                Purpose::Reject => None,
+                Purpose::Ask => Some("diálogo".to_owned()),
+            };
+            request.answer(answer);
+        })
+        .unwrap();
+        let env = server.env();
+        let (addr, token) = (var(&env, ENV_ADDR), var(&env, ENV_TOKEN));
+        let prompt = "Username for 'https://git.test': ";
+        assert_eq!(
+            ask_with(addr, token, Purpose::Lookup, prompt).unwrap(),
+            Some(format!("guardado: {prompt}"))
+        );
+        assert_eq!(
+            ask_with(addr, token, Purpose::Reject, prompt).unwrap(),
+            None
+        );
+        assert_eq!(
+            ask(addr, token, prompt).unwrap().as_deref(),
+            Some("diálogo")
+        );
     }
 
     #[test]

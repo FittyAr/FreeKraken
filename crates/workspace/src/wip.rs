@@ -20,7 +20,8 @@ use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState, TextareaState};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -466,6 +467,12 @@ impl Workspace {
             crate::view::notify_error(window, t("wip.empty_message"), cx);
             return;
         }
+        // Un merge a medias sin conflictos se termina con este mensaje.
+        if self.merge_ready(cx) {
+            self.commit_and_merge(stage_all, window, cx);
+            return;
+        }
+        let Some(tab) = self.active_tab() else { return };
         let amend = tab.commit.amend;
         let allow_empty = tab.commit.allow_empty;
         let status = working(tab.repo.read(cx));
@@ -498,6 +505,64 @@ impl Workspace {
         // Después, los hooks de los plugins antes del commit.
         let run: crate::ref_menu::MenuAction = std::rc::Rc::new(move |this, window, cx| {
             this.commit_through_plugins(options.clone(), stage_all, window, cx);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let files = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if files.is_empty() {
+                    run(this, window, cx);
+                    return;
+                }
+                let names = files
+                    .iter()
+                    .map(|f| f.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                this.confirm(
+                    t("wip.markers_title"),
+                    freekraken_i18n::t_count("wip.markers_body", files.len(), &[("files", &names)]),
+                    t("wip.markers_ok"),
+                    true,
+                    run,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    /// «Commit y merge» (COMMIT-06): con un merge a medias y sin
+    /// conflictos, el commit lo termina con el mensaje de la caja. Lo que
+    /// quede sin stagear va al commit si se pidió stagear todo.
+    fn commit_and_merge(&mut self, stage_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.clone();
+        let message = tab.commit.full_message(cx);
+        let git = repo.read(cx).git().clone();
+        let check = cx.background_spawn(async move {
+            let mut files = git.conflict_markers(true).unwrap_or_default();
+            if stage_all {
+                for file in git.conflict_markers(false).unwrap_or_default() {
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+            files
+        });
+        let run: crate::ref_menu::MenuAction = Rc::new(move |this, _, cx| {
+            if stage_all {
+                this.run_on(&repo, Operation::StageAll, cx);
+            }
+            this.daily.merge_commit = Some(repo.entity_id());
+            this.run_on(
+                &repo,
+                Operation::ContinueMerge {
+                    message: message.clone(),
+                },
+                cx,
+            );
         });
         cx.spawn_in(window, async move |this, cx| {
             let files = check.await;
@@ -604,6 +669,11 @@ impl Workspace {
         {
             self.run_on(repo, Operation::PruneGoneBranches, cx);
         }
+        // Tras sincronizar, los tags del remoto pueden haber cambiado (TAG-02).
+        if outcome.result.is_ok() && matches!(outcome.kind, "fetch" | "pull" | "push" | "push_tag")
+        {
+            self.refresh_remote_tags(repo, true, cx);
+        }
         let background = matches!(outcome.kind, "fetch" | "fast_forward_tracking")
             && self.background_ops.remove(&repo.entity_id());
         if outcome.kind == "fetch" {
@@ -656,7 +726,10 @@ impl Workspace {
                     tracing::info!(target: ACTIVITY_TARGET,
                     repo_id, "{output}");
                 }
-                if outcome.kind == "commit" {
+                // «Commit y merge» desde la caja cuenta como un commit.
+                let merge_commit = outcome.kind == "continue_merge"
+                    && self.daily.merge_commit.take() == Some(repo.entity_id());
+                if outcome.kind == "commit" || merge_commit {
                     self.clear_commit_draft(repo, cx);
                     // Push tras el commit, si el repo lo tiene activado.
                     self.after_commit(repo, window, cx);
@@ -709,6 +782,9 @@ impl Workspace {
                 let handled = remedy.is_some_and(|r| self.offer_remedy(r, repo, window, cx));
                 match &outcome.op {
                     _ if handled => {}
+                    _ if freekraken_git_cli::git_not_found(err) => {
+                        self.offer_git_missing(window, cx);
+                    }
                     Some(op) if certificate.is_some() => {
                         let server = certificate.unwrap_or_default();
                         crate::view::notify_error(window, format!("{title}\n{err}"), cx);
@@ -956,7 +1032,10 @@ impl Workspace {
             .and_then(|t| Some((t.wip?, t.path.clone())));
         let theme = cx.theme().clone();
         let staged_count = working.staged.len();
-        let can_commit = (staged_count > 0 || tab.commit.amend || tab.commit.allow_empty) && !busy;
+        // Merge a medias sin conflictos: el botón lo termina (COMMIT-06).
+        let merging = self.merge_ready(cx);
+        let can_commit =
+            (staged_count > 0 || merging || tab.commit.amend || tab.commit.allow_empty) && !busy;
         let (unstaged, staged) = tab.commit.rows(&working, cx);
 
         let unstaged_header = h_flex()
@@ -1142,7 +1221,9 @@ impl Workspace {
                     .small()
                     .w_full()
                     .icon(Icon::new(IconName::GitCommitHorizontal))
-                    .label(match (commit.amend, push_after) {
+                    .label(match (commit.amend && !merging, push_after) {
+                        _ if merging && push_after => t("wip.commit_merge_push_button"),
+                        _ if merging => t("wip.commit_merge_button"),
                         (true, false) => t("wip.amend_button"),
                         (true, true) => t("wip.amend_push_button"),
                         (false, false) => {
@@ -1157,6 +1238,7 @@ impl Workspace {
             );
 
         let no_changes = working.unstaged.is_empty() && staged_count == 0;
+        let all_filter = tab.commit.filter.read(cx).value().to_string();
         let tree = self.daily.tree_view;
         let files = v_flex()
             .key_context(crate::daily::WIP_FILES_CONTEXT)
@@ -1212,6 +1294,19 @@ impl Workspace {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(t("right.wip_title")),
                     )
+                    .child(
+                        Button::new("wip-all-files")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::FolderSearch))
+                            .selected(self.daily.all_files)
+                            .hint(t(if self.daily.all_files {
+                                "wip.hide_all_files"
+                            } else {
+                                "wip.show_all_files"
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_files(cx))),
+                    )
                     .when(!no_changes, |this| {
                         this.child(
                             Button::new("wip-tree-toggle")
@@ -1231,20 +1326,26 @@ impl Workspace {
                         )
                     }),
             )
-            .when(working.unstaged.len() + staged_count > 1, |this| {
-                this.child(
-                    Input::new(&tab.commit.filter)
-                        .small()
-                        .prefix(Icon::new(IconName::Search).xsmall())
-                        .cleanable(true),
-                )
-            })
+            .when(
+                working.unstaged.len() + staged_count > 1 || self.daily.all_files,
+                |this| {
+                    this.child(
+                        Input::new(&tab.commit.filter)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).xsmall())
+                            .cleanable(true),
+                    )
+                },
+            )
             .map(|this| {
                 if no_changes {
                     this.child(self.render_no_changes(cx))
                 } else {
                     this.child(files)
                 }
+            })
+            .when(self.daily.all_files, |this| {
+                this.child(self.render_all_files(&all_filter, cx))
             })
             .child(commit_box)
             .into_any_element()

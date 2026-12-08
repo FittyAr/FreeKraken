@@ -11,6 +11,20 @@ pub struct Progress {
     pub stage: String,
     /// Porcentaje de la etapa, si git lo da.
     pub percent: Option<u8>,
+    /// Una línea de salida que no es progreso (la de un hook, un mensaje
+    /// del remoto…) en lugar de una etapa (HOOK-02).
+    pub output: Option<String>,
+}
+
+impl Progress {
+    /// Línea de salida en vivo.
+    pub fn output(line: impl Into<String>) -> Self {
+        Self {
+            stage: String::new(),
+            percent: None,
+            output: Some(line.into()),
+        }
+    }
 }
 
 /// Separa el stderr de git en líneas de progreso y mensajes.
@@ -18,6 +32,8 @@ pub struct Progress {
 pub struct ProgressParser {
     line: Vec<u8>,
     messages: String,
+    /// Bytes de `messages` ya entregados por [`Self::take_lines`].
+    taken: usize,
 }
 
 impl ProgressParser {
@@ -41,6 +57,14 @@ impl ProgressParser {
             }
         }
         out
+    }
+
+    /// Líneas de mensajes completas desde la última llamada, para
+    /// mostrarlas mientras el comando sigue (HOOK-02).
+    pub fn take_lines(&mut self) -> Vec<String> {
+        let fresh = &self.messages[self.taken..];
+        self.taken = self.messages.len();
+        fresh.lines().map(str::to_owned).collect()
     }
 
     /// Mensajes que no eran progreso (errores, avisos, salida de hooks).
@@ -184,6 +208,7 @@ fn parse(line: &str) -> Option<Progress> {
     Some(Progress {
         stage: stage.trim().to_owned(),
         percent,
+        output: None,
     })
 }
 
@@ -205,15 +230,18 @@ mod tests {
             [
                 Progress {
                     stage: "Enumerating objects".into(),
-                    percent: None
+                    percent: None,
+                    output: None,
                 },
                 Progress {
                     stage: "Receiving objects".into(),
-                    percent: Some(40)
+                    percent: Some(40),
+                    output: None,
                 },
                 Progress {
                     stage: "Receiving objects".into(),
-                    percent: Some(100)
+                    percent: Some(100),
+                    output: None,
                 },
             ]
         );
@@ -224,10 +252,22 @@ mod tests {
     }
 
     #[test]
+    fn message_lines_are_taken_as_they_arrive() {
+        let mut parser = ProgressParser::default();
+        parser.feed(b"lint: revisando\nlint: 2 avis");
+        assert_eq!(parser.take_lines(), ["lint: revisando"]);
+        assert!(parser.take_lines().is_empty());
+        parser.feed(b"os\nCounting objects: 50% (1/2)\r");
+        assert_eq!(parser.take_lines(), ["lint: 2 avisos"]);
+        assert_eq!(parser.finish(), "lint: revisando\nlint: 2 avisos\n");
+    }
+
+    #[test]
     fn overall_progress_weights_the_stages() {
         let stage = |stage: &str, percent| Progress {
             stage: stage.into(),
             percent,
+            output: None,
         };
         let mut overall = OverallProgress::new(ProgressKind::Fetch);
         assert_eq!(overall.update(&stage("Enumerating objects", None)), 0);

@@ -7,6 +7,22 @@ use std::sync::atomic::AtomicBool;
 use freekraken_git::{GitError, Oid, Result};
 
 use crate::progress::Progress;
+
+/// Comienzo del mensaje de error cuando no se pudo mover algo a la
+/// papelera (ERR-01): la UI ofrece reintentar o borrar definitivamente.
+const TRASH_FAILED: &str = "no se pudo mover a la papelera: ";
+
+/// Si el error vino de la papelera del sistema (no del borrado en sí).
+pub fn trash_failed(err: &GitError) -> bool {
+    matches!(err, GitError::Backend(message) if message.starts_with(TRASH_FAILED))
+}
+
+/// Si el error es que no se encontró el binario `git`, también con el
+/// texto ya convertido en mensaje (ERR-01).
+pub fn git_not_found(error: &str) -> bool {
+    let sample = GitError::GitNotFound(String::new()).to_string();
+    error.contains(sample.trim_end_matches(": ").trim_end())
+}
 use crate::runner::{CmdOutput, GitCli};
 
 /// Opciones de un commit.
@@ -329,7 +345,7 @@ impl GitCli {
 
     fn remove(&self, path: &Path) -> Result<()> {
         if self.use_trash {
-            trash::delete(path).map_err(|err| GitError::Backend(err.to_string()))
+            trash::delete(path).map_err(|err| GitError::Backend(format!("{TRASH_FAILED}{err}")))
         } else if path.is_dir() {
             std::fs::remove_dir_all(path).map_err(Into::into)
         } else {
@@ -698,7 +714,8 @@ impl GitCli {
             options.remote.clone(),
             format!("refs/heads/{}:refs/heads/{remote_branch}", options.branch),
         ]);
-        self.run_with_progress(&args, cancel, on_progress)
+        // La salida del `pre-push` y los avisos del remoto, en vivo.
+        self.run_with_output(&args, cancel, on_progress)
     }
 
     /// Borra una rama del remoto.

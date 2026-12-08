@@ -16,7 +16,7 @@ use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_fl
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, Window, div,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::Workspace;
@@ -49,6 +49,20 @@ impl GitCredentials {
     /// recordado deja de usarse (y se borra del llavero) y el token de la
     /// cuenta deja de ofrecerse para esas preguntas, así el usuario puede
     /// corregirlo.
+    /// Git avisó (por el credential helper) de que el servidor rechazó la
+    /// respuesta a `key`: deja de usarse y se borra del llavero.
+    pub(crate) fn reject(&mut self, key: &str, saved: &freekraken_askpass::SavedCredentials) {
+        if self.remembered.remove(key).is_none() {
+            self.rejected.insert(key.to_owned());
+        }
+        self.answered.retain(|k| k != key);
+        self.from_keyring.retain(|k| k != key);
+        self.to_save.retain(|(k, _)| k != key);
+        if let Err(err) = saved.forget(key) {
+            tracing::warn!(%err, "no se pudo actualizar el llavero");
+        }
+    }
+
     pub(crate) fn operation_finished(
         &mut self,
         auth_failed: bool,
@@ -463,6 +477,25 @@ impl Workspace {
         use freekraken_askpass::PromptKind;
 
         let key = request.prompt.trim().to_owned();
+        // Consultas del credential helper propio (AUTH-01): nunca abren un
+        // diálogo.
+        match request.purpose {
+            freekraken_askpass::Purpose::Lookup => {
+                let answer = self.automatic_answer(&key);
+                if answer.is_some() {
+                    self.credentials.answered.push(key);
+                }
+                request.answer(answer);
+                return;
+            }
+            freekraken_askpass::Purpose::Reject => {
+                self.credentials
+                    .reject(&key, &self.services.git_credentials);
+                request.answer(None);
+                return;
+            }
+            freekraken_askpass::Purpose::Ask => {}
+        }
         if let Some(answer) = self.automatic_answer(&key) {
             self.credentials.answered.push(key);
             request.answer(Some(answer));
@@ -487,9 +520,15 @@ impl Workspace {
         // helper que lo haga (las passphrases, siempre).
         let can_save = can_remember
             && saved_kind.as_ref().is_some_and(|saved| {
-                saved
-                    .https_url()
-                    .is_none_or(|url| self.git_for_config(cx).credential_helper(&url).is_none())
+                // Sin contar el helper propio, que solo reenvía a la app.
+                saved.https_url().is_none_or(|url| {
+                    !self.settings.git.credential_manager
+                        && self
+                            .git_for_config(cx)
+                            .without_env("GIT_CONFIG_COUNT")
+                            .credential_helper(&url)
+                            .is_none_or(|helper| freekraken_askpass::helper::is_own_helper(&helper))
+                })
             });
         let save = Rc::new(std::cell::Cell::new(false));
         let prompt = match &parsed {
@@ -721,6 +760,13 @@ impl Workspace {
                 let _ = write!(text, " {percent} %");
             }
         }
+        // Última línea de los hooks o del remoto, en vivo (HOOK-02).
+        let last_line = running
+            .output
+            .last()
+            .map(|line| line.trim().to_owned())
+            .filter(|line| !line.is_empty());
+        let has_output = !running.output.is_empty();
         let queued = repo.queued();
         // Cancelable: las de red y el commit con hooks (SYNC-05, HOOK-02).
         let cancelable = running.cancelable;
@@ -731,7 +777,29 @@ impl Workspace {
             h_flex()
                 .gap_2()
                 .child(Icon::new(IconName::LoaderCircle).xsmall())
-                .child(div().child(text))
+                .child(div().flex_shrink_0().child(text))
+                .when_some(last_line, |this, line| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .max_w(gpui::px(360.))
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(line),
+                    )
+                })
+                .when(has_output, |this| {
+                    let repo = repo.clone();
+                    this.child(
+                        Button::new("op-output")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::FileText))
+                            .hint(t("ops.output"))
+                            .on_click(move |_, window, cx| show_live_output(&repo, window, cx)),
+                    )
+                })
                 .when_some(overall, |this, overall| {
                     this.child(
                         gpui::component::progress::Progress::new("op-progress")
@@ -759,6 +827,69 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// Diálogo con la salida en vivo de la operación en curso (HOOK-02). Se
+/// vuelve a pintar con cada línea nueva; al terminar, queda la última.
+fn show_live_output(
+    repo: &Entity<freekraken_repo_state::Repository>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.root::<gpui::base::Root>().flatten().is_none() {
+        return;
+    }
+    let repo = repo.clone();
+    let last = Rc::new(std::cell::RefCell::new((
+        String::new(),
+        Vec::<String>::new(),
+    )));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme().clone();
+        let mut last = last.borrow_mut();
+        if let Some(running) = repo.read(cx).running() {
+            *last = (running.label.clone(), running.output.clone());
+        }
+        let (label, lines) = &*last;
+        let text = lines.join("\n");
+        let copy = text.clone();
+        dialog
+            .title(t_with("ops.output_title", &[("name", label)]))
+            .w(gpui::px(640.))
+            .child(
+                div()
+                    .id("op-output-text")
+                    .max_h(gpui::px(360.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .children(lines.iter().map(|line| div().child(line.clone()))),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("op-output-copy")
+                            .label(t("errors.copy_output"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy.clone(),
+                                ));
+                            }),
+                    )
+                    .child(
+                        Button::new("op-output-close")
+                            .primary()
+                            .label(t("ops.output_close"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    });
 }
 
 #[cfg(test)]

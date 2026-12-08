@@ -463,6 +463,13 @@ impl Workspace {
 
     // ── Operación a medias ────────────────────────────────────────────────
 
+    /// Hay un merge a medias sin conflictos: el commit lo termina
+    /// («Commit y merge», COMMIT-06).
+    pub(crate) fn merge_ready(&self, cx: &App) -> bool {
+        self.in_progress(cx)
+            .is_some_and(|(state, conflicts)| state.kind == InProgressKind::Merge && conflicts == 0)
+    }
+
     fn in_progress(&self, cx: &App) -> Option<(InProgress, usize)> {
         let tab = self.active_tab()?;
         let snapshot = tab.repo.read(cx).snapshot()?.clone();

@@ -70,6 +70,14 @@ impl GitCli {
         self
     }
 
+    /// Otro binario en lugar de `git` (tests de git ausente).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = program.into();
+        self
+    }
+
     /// Descartar borra los archivos en lugar de enviarlos a la papelera (tests).
     #[must_use]
     pub fn without_trash(mut self) -> Self {
@@ -229,6 +237,28 @@ impl GitCli {
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<CmdOutput> {
+        self.run_streaming(args, cancel, false, on_progress)
+    }
+
+    /// Como [`Self::run_with_progress`], y además entrega cada línea de
+    /// mensajes (salida de hooks, avisos del remoto) en cuanto llega, como
+    /// [`Progress::output`] (HOOK-02).
+    pub fn run_with_output<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
+        self.run_streaming(args, cancel, true, on_progress)
+    }
+
+    fn run_streaming<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        cancel: &AtomicBool,
+        lines: bool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<CmdOutput> {
         let name = subcommand(args);
         tracing::debug!(command = %name, "git con progreso");
         let mut child = self.spawn(args, false)?;
@@ -255,6 +285,11 @@ impl GitCli {
                     Ok(n) => {
                         for progress in parser.feed(&chunk[..n]) {
                             let _ = tx.send(progress);
+                        }
+                        if lines {
+                            for line in parser.take_lines() {
+                                let _ = tx.send(Progress::output(line));
+                            }
                         }
                     }
                 }

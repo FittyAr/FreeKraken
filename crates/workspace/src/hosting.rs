@@ -98,7 +98,7 @@ pub(crate) struct RepoHosting {
 }
 
 /// Cuentas que sirven para un repo (con su id) y la que usa.
-type AccountChoice = (Vec<(i32, Account)>, Option<Account>);
+pub(crate) type AccountChoice = (Vec<(i32, Account)>, Option<Account>);
 
 /// Si el error pide volver a conectar la cuenta.
 pub(crate) fn needs_reauth(err: &HostError) -> bool {
@@ -1197,7 +1197,7 @@ impl Workspace {
     }
 
     /// Cuentas que sirven para el repo activo, con la que se usa.
-    fn matching_accounts(&self) -> Option<AccountChoice> {
+    pub(crate) fn matching_accounts(&self) -> Option<AccountChoice> {
         let hosting = self.active_hosting()?;
         let matching = self
             .hosting
@@ -1256,12 +1256,18 @@ impl Workspace {
 
     /// Usa la cuenta `id` para el repo activo (se recuerda por repo).
     pub(crate) fn assign_account(&mut self, id: i32, cx: &mut Context<Self>) {
+        self.assign_account_choice(Some(id), cx);
+    }
+
+    /// Usa la cuenta `id` para el repo activo, o con `None` la que sirva
+    /// (la primera de ese proveedor).
+    pub(crate) fn assign_account_choice(&mut self, id: Option<i32>, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else {
             return;
         };
         let (repo, db_id) = (tab.repo.clone(), tab.db_id);
         if let Some(db_id) = db_id
-            && let Err(err) = freekraken_db::accounts::assign(&self.services.db, db_id, Some(id))
+            && let Err(err) = freekraken_db::accounts::assign(&self.services.db, db_id, id)
         {
             tracing::warn!(%err, "no se pudo asignar la cuenta al repo");
         }

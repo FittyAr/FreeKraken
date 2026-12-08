@@ -726,7 +726,7 @@ impl Operation {
             } => git.apply_patch(patch, *cached, *reverse),
             Operation::Discard { tracked, untracked } => done(git.discard(tracked, untracked)),
             Operation::Ignore { pattern, untrack } => git.ignore(pattern, untrack),
-            Operation::Commit(options) => git.commit_cancelable(options, cancel),
+            Operation::Commit(options) => git.commit_cancelable(options, cancel, on_progress),
             Operation::ComposeCommits { groups, options } => git
                 .commit_staged_in_groups(groups, options)
                 .map(|_| CmdOutput::default()),
@@ -984,6 +984,8 @@ pub struct RunningOp {
     pub cancelable: bool,
     /// Avance total ponderado por etapas, en porcentaje (SYNC-05).
     pub overall: Option<u8>,
+    /// Últimas líneas de salida en vivo (hooks, avisos del remoto; HOOK-02).
+    pub output: Vec<String>,
 }
 
 /// Lo que se ejecuta en segundo plano.

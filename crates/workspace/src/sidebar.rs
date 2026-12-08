@@ -25,6 +25,7 @@ use gpui::{
 use crate::Workspace;
 use crate::left_sections::PanelRows;
 use crate::ref_menu::{GitflowItem, RefMenu, ref_menu};
+use crate::ref_selection::RefSection;
 use crate::tree::{TreeRow, flatten};
 use freekraken_graph_view::{DraggedCommit, DraggedRef, DropTarget};
 use freekraken_repo_state::FlowKind;
@@ -284,6 +285,7 @@ impl Workspace {
                 .map(|s| Leaf {
                     menu: Some(RefMenu::Stash(s.index)),
                     dimmed: hidden(s.oid),
+                    selected: self.is_ref_selected(RefSection::Stash, &s.oid.to_string()),
                     ..Leaf::plain(
                         IconName::Archive,
                         s.message.clone(),
@@ -661,15 +663,20 @@ impl Workspace {
                         click_menu,
                         Some(RefMenu::Gitflow(GitflowItem::Init | GitflowItem::Start(_)))
                     );
-                    // Ctrl o Mayús sobre una rama local: selección múltiple.
+                    // Ctrl o Mayús sobre una rama, un tag o un stash:
+                    // selección múltiple (LEFT-07).
                     let modifiers = event.modifiers();
-                    if let Some(RefMenu::Local { name, current, .. }) = &click_menu
-                        && (modifiers.secondary(cx) || modifiers.shift)
-                    {
-                        if !current {
-                            this.toggle_branch_selected(name, modifiers.shift, cx);
+                    if modifiers.secondary(cx) || modifiers.shift {
+                        let chosen = click_menu
+                            .as_ref()
+                            .and_then(|menu| RefSection::of(menu, target));
+                        if let Some((section, key)) = chosen {
+                            this.toggle_ref_selected(section, &key, modifiers.shift, cx);
+                            return;
                         }
-                        return;
+                        if matches!(click_menu, Some(RefMenu::Local { .. })) {
+                            return;
+                        }
                     }
                     if event.click_count() >= 2 || action {
                         if let Some(menu) = &click_menu {
@@ -794,7 +801,7 @@ impl Workspace {
                 header
             },
         );
-        if let Some(bar) = self.render_branch_selection(cx) {
+        if let Some(bar) = self.render_ref_selection(RefSection::Local, cx) {
             rows.push(bar);
         }
         if !expanded {
@@ -818,7 +825,7 @@ impl Workspace {
                 });
                 Leaf {
                     current: b.is_head,
-                    selected: self.daily.branches.contains(&b.name),
+                    selected: self.is_ref_selected(RefSection::Local, &b.name),
                     link: self.branch_issue(&b.name).cloned(),
                     filter_key: Some(RefKey::Local(b.name.clone())),
                     label: Some(b.name.clone()),
@@ -862,6 +869,9 @@ impl Workspace {
         let (expanded, header) =
             self.section_header("remote", "left.remote", remote_branches.len(), cx);
         rows.header("remote", header);
+        if let Some(bar) = self.render_ref_selection(RefSection::Remote, cx) {
+            rows.push(bar);
+        }
         if !expanded {
             return;
         }
@@ -918,6 +928,10 @@ impl Workspace {
                 tree,
                 1,
                 |index, name| Leaf {
+                    selected: self.is_ref_selected(
+                        RefSection::Remote,
+                        &format!("{}/{}", own[index].remote, own[index].name),
+                    ),
                     filter_key: Some(RefKey::Remote(
                         own[index].remote.clone(),
                         own[index].name.clone(),
@@ -952,25 +966,35 @@ impl Workspace {
         let names: Vec<&str> = items.iter().map(|(n, _)| *n).collect();
         let tree = flatten(&names, &self.collapsed, id, filter);
         let unpublished = self.unpublished_commits();
+        // Tags que faltan en el remoto aunque su commit esté publicado.
+        let remote_tags = self.active_remote_tags();
+        let missing = |name: &str| remote_tags.as_ref().is_some_and(|set| !set.contains(name));
         if !filter.is_empty() && tree.is_empty() {
             return;
         }
         let (expanded, header) = self.section_header(id, label_key, items.len(), cx);
         rows.header(id, header);
+        if id == "tags"
+            && let Some(bar) = self.render_ref_selection(RefSection::Tag, cx)
+        {
+            rows.push(bar);
+        }
         if expanded {
             self.push_tree(
                 id,
                 tree,
                 0,
                 |index, name| Leaf {
+                    selected: id == "tags" && self.is_ref_selected(RefSection::Tag, items[index].0),
                     filter_key: (id == "tags").then(|| RefKey::Tag(items[index].0.to_owned())),
                     label: Some(items[index].0.to_owned()),
                     menu: (id == "tags").then(|| RefMenu::Tag(items[index].0.to_owned())),
                     ..Leaf::plain(
                         icon,
                         name,
-                        (id == "tags" && unpublished.contains(&items[index].1))
-                            .then(|| "↑".to_owned()),
+                        (id == "tags"
+                            && (unpublished.contains(&items[index].1) || missing(items[index].0)))
+                        .then(|| "↑".to_owned()),
                         Some(items[index].1),
                     )
                 },
@@ -1003,6 +1027,11 @@ impl Workspace {
         }
         let (expanded, header) = self.section_header(id, label_key, total, cx);
         rows.header(id, header);
+        if id == "stashes"
+            && let Some(bar) = self.render_ref_selection(RefSection::Stash, cx)
+        {
+            rows.push(bar);
+        }
         if expanded {
             for (ix, leaf) in items.into_iter().enumerate() {
                 let row_id = SharedString::from(format!("{id}-{ix}"));

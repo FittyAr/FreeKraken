@@ -147,6 +147,10 @@ impl WipSelection {
 
 /// Estado de la lista de cambios y la caja de commit de esta tanda.
 #[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "interruptores independientes de la vista"
+)]
 pub(crate) struct DailyState {
     pub selection: WipSelection,
     /// Lista de cambios en árbol de carpetas en lugar de rutas.
@@ -167,11 +171,22 @@ pub(crate) struct DailyState {
     /// Commits sin publicar por repo, con la firma de las ramas para la
     /// que se calcularon (GRAPH-18, TAG-02).
     pub unpublished: HashMap<EntityId, (u64, Arc<HashSet<Oid>>)>,
-    /// Ramas locales elegidas con Ctrl/Mayús en el panel izquierdo.
-    pub branches: BTreeSet<String>,
-    pub branch_anchor: Option<String>,
+    /// Refs elegidas con Ctrl/Mayús en el panel izquierdo (LEFT-07).
+    pub refs: crate::ref_selection::RefSelection,
     /// Corrector ortográfico.
     pub spell: crate::spelling::SpellState,
+    /// El diálogo de git no encontrado está abierto (ERR-01).
+    pub git_missing_shown: bool,
+    /// Repo cuyo merge se está terminando desde la caja de commit
+    /// («Commit y merge», COMMIT-06): al acabar, se trata como un commit.
+    pub merge_commit: Option<EntityId>,
+    /// «Ver todos los archivos» bajo la lista de cambios (STAGE-02).
+    pub all_files: bool,
+    /// Archivos de `HEAD` por repo, para esa lista.
+    pub tracked: HashMap<EntityId, crate::all_files::TrackedFiles>,
+    /// Tags del remoto por defecto, por repo (TAG-02). `None` mientras se
+    /// leen o si no se pudieron leer (sin conexión, credenciales…).
+    pub remote_tags: HashMap<EntityId, Option<Arc<BTreeSet<String>>>>,
 }
 
 impl Workspace {
@@ -226,6 +241,9 @@ impl Workspace {
         self.refresh_whitespace(repo, cx);
         self.ensure_speller(cx);
         self.refresh_unpublished(repo, cx);
+        self.refresh_tracked_files(repo, cx);
+        self.refresh_remote_tags(repo, false, cx);
+        self.refresh_pac(cx);
     }
 
     // ── Selección múltiple ───────────────────────────────────────────────
@@ -805,161 +823,72 @@ impl Workspace {
         .detach();
     }
 
+    /// Lee en segundo plano los tags del remoto por defecto (`origin` o el
+    /// primero) con `git ls-remote`, sin preguntar credenciales (TAG-02).
+    /// Sin `force`, solo la primera vez para cada repo.
+    pub(crate) fn refresh_remote_tags(
+        &mut self,
+        repo: &Entity<Repository>,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // En los tests (sin vigilancia de archivos) no se usa la red.
+        if !self.services.watch_files {
+            return;
+        }
+        let id = repo.entity_id();
+        if !force && self.daily.remote_tags.contains_key(&id) {
+            return;
+        }
+        let Some(snapshot) = repo.read(cx).snapshot() else {
+            return;
+        };
+        if snapshot.refs.tags.is_empty() {
+            return;
+        }
+        let Some(remote) = snapshot
+            .refs
+            .remotes
+            .iter()
+            .find(|r| r.name == "origin")
+            .or_else(|| snapshot.refs.remotes.first())
+            .map(|r| r.name.clone())
+        else {
+            return;
+        };
+        self.daily.remote_tags.entry(id).or_insert(None);
+        let git = repo.read(cx).git().clone();
+        let task = cx.background_spawn(async move {
+            git.remote_tags(&remote, std::time::Duration::from_secs(20))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let tags = match result {
+                    Ok(tags) => Some(Arc::new(tags)),
+                    Err(err) => {
+                        tracing::debug!(%err, "no se pudieron leer los tags del remoto");
+                        None
+                    }
+                };
+                this.daily.remote_tags.insert(id, tags);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Tags del remoto del repo activo, si se conocen.
+    pub(crate) fn active_remote_tags(&self) -> Option<Arc<BTreeSet<String>>> {
+        let repo = self.active_repo()?;
+        self.daily.remote_tags.get(&repo.entity_id())?.clone()
+    }
+
     /// Commits sin publicar del repo activo (para marcar los tags).
     pub(crate) fn unpublished_commits(&self) -> Arc<HashSet<Oid>> {
         self.active_repo()
             .and_then(|repo| self.daily.unpublished.get(&repo.entity_id()))
             .map_or_else(Arc::default, |(_, set)| set.clone())
-    }
-
-    // ── Varias ramas elegidas (LEFT-07) ──────────────────────────────────
-
-    /// Añade o quita una rama de la selección; con Mayús elige el tramo
-    /// desde la última elegida.
-    pub(crate) fn toggle_branch_selected(
-        &mut self,
-        name: &str,
-        range: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let names: Vec<String> = self
-            .active_repo()
-            .and_then(|repo| {
-                let snapshot = repo.read(cx).snapshot()?;
-                Some(
-                    snapshot
-                        .refs
-                        .branches
-                        .iter()
-                        .filter(|b| !b.is_head)
-                        .map(|b| b.name.clone())
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
-        let anchor = self
-            .daily
-            .branch_anchor
-            .as_ref()
-            .and_then(|a| names.iter().position(|n| n == a));
-        let here = names.iter().position(|n| n == name);
-        if range && let (Some(a), Some(h)) = (anchor, here) {
-            let (from, to) = if a <= h { (a, h) } else { (h, a) };
-            self.daily.branches.extend(names[from..=to].iter().cloned());
-        } else {
-            if !self.daily.branches.remove(name) {
-                self.daily.branches.insert(name.to_owned());
-            }
-            self.daily.branch_anchor = Some(name.to_owned());
-        }
-        self.daily.branches.retain(|b| names.contains(b));
-        cx.notify();
-    }
-
-    /// Barra de las ramas elegidas: borrarlas todas o limpiar.
-    pub(crate) fn render_branch_selection(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.daily.branches.len();
-        if count == 0 {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        Some(
-            h_flex()
-                .gap_1()
-                .px_2()
-                .py_0p5()
-                .text_xs()
-                .bg(theme.list_active)
-                .child(div().flex_1().child(t_with(
-                    "left.branches_selected",
-                    &[("count", &count.to_string())],
-                )))
-                .child(
-                    Button::new("left-delete-branches")
-                        .xsmall()
-                        .danger()
-                        .icon(Icon::new(IconName::Trash))
-                        .label(t("left.delete_branches"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.delete_selected_branches(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("left-clear-branches")
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(IconName::X))
-                        .hint(t("wip.clear_selection"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.daily.branches.clear();
-                            this.daily.branch_anchor = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Borra las ramas elegidas tras confirmar; las que no están en la rama
-    /// actual se fuerzan solo si el aviso lo dice.
-    fn delete_selected_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.active_repo() else {
-            return;
-        };
-        let Some(snapshot) = repo.read(cx).snapshot().cloned() else {
-            return;
-        };
-        let branches: Vec<(String, bool)> = snapshot
-            .refs
-            .branches
-            .iter()
-            .filter(|b| !b.is_head && self.daily.branches.contains(&b.name))
-            .map(|b| {
-                // Si no se sabe (commit sin cargar), no se fuerza: Git
-                // rechaza el borrado si se perderían commits.
-                let merged = snapshot.head_contains(b.target) != Some(false);
-                (b.name.clone(), merged)
-            })
-            .collect();
-        if branches.is_empty() {
-            return;
-        }
-        let unmerged = branches.iter().filter(|(_, merged)| !merged).count();
-        let list = branches
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut body = t_with("left.delete_branches_body", &[("branches", &list)]);
-        if unmerged > 0 {
-            body.push_str("\n\n");
-            body.push_str(&t_with(
-                "left.delete_branches_unmerged",
-                &[("count", &unmerged.to_string())],
-            ));
-        }
-        self.confirm(
-            t("left.delete_branches"),
-            body,
-            t("left.delete_branches"),
-            true,
-            std::rc::Rc::new(move |this, _, cx| {
-                for (name, merged) in &branches {
-                    this.run_operation(
-                        Operation::DeleteBranch {
-                            name: name.clone(),
-                            force: !merged,
-                        },
-                        cx,
-                    );
-                }
-                this.daily.branches.clear();
-                this.daily.branch_anchor = None;
-                cx.notify();
-            }),
-            window,
-            cx,
-        );
     }
 
     // ── Stashes ocultos ──────────────────────────────────────────────────

@@ -20,6 +20,9 @@ use crate::snapshot::{
 };
 use crate::watch::{Change, RepoWatcher};
 
+/// Líneas de salida en vivo que se guardan de la operación en curso.
+const MAX_OUTPUT_LINES: usize = 200;
+
 /// Estado de la carga del snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadState {
@@ -793,6 +796,7 @@ impl Repository {
             network: job.is_network(),
             cancelable: job.is_cancelable(),
             overall: None,
+            output: Vec::new(),
         });
         let mut overall = freekraken_git_cli::OverallProgress::new(job.progress_kind());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -814,8 +818,16 @@ impl Repository {
             while let Some(progress) = rx.next().await {
                 let alive = this.update(cx, |this, cx| {
                     if let Some(running) = &mut this.running {
-                        running.overall = Some(overall.update(&progress));
-                        running.progress = Some(progress);
+                        if let Some(line) = progress.output {
+                            // Salida en vivo: se guardan las últimas líneas.
+                            if running.output.len() >= MAX_OUTPUT_LINES {
+                                running.output.remove(0);
+                            }
+                            running.output.push(line);
+                        } else {
+                            running.overall = Some(overall.update(&progress));
+                            running.progress = Some(progress);
+                        }
                         cx.emit(RepoEvent::OperationProgress);
                         cx.notify();
                     }

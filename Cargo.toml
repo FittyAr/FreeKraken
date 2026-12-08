@@ -104,6 +104,9 @@ nucleo-matcher = "0.3"
 # Emoji con sus códigos cortos (`:tada:`) para el autocompletado.
 emojis = "0.9"
 trash = "5"
+# Proxy automático del sistema (PAC/WPAD) para git (AUTH-06). Sin `quickjs`:
+# los PAC los evalúa el motor JavaScript del sistema, cargado al usarse.
+proxyres = { version = "1.5", default-features = false }
 sys-locale = "0.3"
 futures = "0.3"
 serde_norway = "0.9"

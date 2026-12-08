@@ -1,6 +1,8 @@
 //! Ajustes del repo (REPO-13): identidad local, ruta de hooks (HOOK-03),
-//! URL de los remotos y acceso al `.gitignore`. Se guardan en la
-//! configuración local del repo con `git config`.
+//! URL de los remotos y acceso al `.gitignore`, que se guardan en la
+//! configuración local del repo con `git config`; y la cuenta del
+//! proveedor y el uso del fork, que se guardan en la base de la app al
+//! elegirlos.
 
 use std::path::Path;
 
@@ -8,9 +10,11 @@ use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Operation;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui::{
-    App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
+    Styled as _, WeakEntity, Window, div, px,
 };
 
 use crate::Workspace;
@@ -148,7 +152,7 @@ impl Workspace {
             }
         };
         let theme = cx.theme().clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let label = |key: &str| {
                 div()
                     .text_xs()
@@ -188,6 +192,9 @@ impl Workspace {
                         .child(Input::new(input).small());
                 }
             }
+            if let Some(provider) = provider_section(&this, cx) {
+                body = body.child(provider);
+            }
             let save = save.clone();
             let this = this.clone();
             dialog
@@ -224,4 +231,101 @@ impl Workspace {
                 )
         });
     }
+}
+
+/// Cuenta del proveedor y uso del fork del repo activo (REPO-13). Se lee
+/// en cada pintado: lo elegido se aplica en el momento, como en el panel
+/// del proveedor.
+fn provider_section(view: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElement> {
+    let entity = view.upgrade()?;
+    let workspace = entity.read(cx);
+    let theme = cx.theme();
+    let (matching, current) = workspace.matching_accounts()?;
+    let hosting = workspace.active_hosting()?;
+    let db_id = workspace.active_tab().and_then(|tab| tab.db_id);
+    let fork = hosting.has_fork_pair.then(|| workspace.fork_mode(db_id));
+    let label = |key: &str| {
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(t(key))
+    };
+    let mut section = v_flex().gap_1().child(
+        div()
+            .pt_2()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(t("repo_settings.provider")),
+    );
+    section = section.child(label("repo_settings.account"));
+    if matching.is_empty() {
+        section = section.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t("repo_settings.no_account")),
+        );
+    } else {
+        let current_label = current.as_ref().map_or_else(
+            || t("repo_settings.account_auto"),
+            |a| format!("{} · {}", a.username, a.host),
+        );
+        let view = entity.clone();
+        section = section.child(
+            Button::new("repo-settings-account")
+                .small()
+                .outline()
+                .label(current_label)
+                .dropdown_menu(move |mut menu, _, _| {
+                    let auto = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("repo_settings.account_auto")).on_click(
+                            move |_, _, cx| {
+                                auto.update(cx, |this, cx| this.assign_account_choice(None, cx));
+                            },
+                        ),
+                    );
+                    for (id, account) in &matching {
+                        let (id, view) = (*id, view.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("{} · {}", account.username, account.host))
+                                .checked(current.as_ref() == Some(account))
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| this.assign_account(id, cx));
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        );
+    }
+    if let Some(mode) = fork {
+        use crate::fork_mode::ForkMode;
+        let view = entity.clone();
+        section = section.child(label("fork.label")).child(
+            Button::new("repo-settings-fork")
+                .small()
+                .outline()
+                .label(t(mode.label_key()))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in [ForkMode::Contribute, ForkMode::Own] {
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(t(choice.label_key()))
+                                .checked(choice == mode)
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| this.set_fork_mode(choice, cx));
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        );
+        section = section.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t("repo_settings.fork_hint")),
+        );
+    }
+    Some(section.into_any_element())
 }
