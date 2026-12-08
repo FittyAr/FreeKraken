@@ -431,6 +431,17 @@ impl Workspace {
                     this.open_tracker_form(window, cx);
                 }))
         });
+        let add_tracker_issue = (id == "tracker").then(|| {
+            Button::new("tracker-new")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus))
+                .hint(t("trackers.new"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_tracker_issue_form(window, cx);
+                }))
+        });
         let add_remote = (id == "remote").then(|| {
             Button::new("remote-add")
                 .ghost()
@@ -489,6 +500,7 @@ impl Workspace {
             .child(div().flex_1().child(t(label_key).to_uppercase()))
             .children(buttons)
             .children(add_issue)
+            .children(add_tracker_issue)
             .children(edit_tracker)
             .children(add_remote)
             .children(self.restore_button(id, cx))

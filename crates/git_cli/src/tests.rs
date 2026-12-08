@@ -1954,3 +1954,86 @@ fn files_are_created_and_deleted_inside_the_repo_only() {
         "{unstaged:?}"
     );
 }
+
+#[test]
+fn commit_only_some_paths_keeps_the_rest_staged() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.commit("b.txt", "b\n", "B");
+    repo.write("a.txt", "a2\n");
+    repo.write("b.txt", "b2\n");
+    repo.git(&["add", "b.txt"]);
+    let git = cli(&repo);
+    git.commit_paths(
+        &CommitOptions {
+            message: "Aplica sugerencias".into(),
+            ..CommitOptions::default()
+        },
+        &[PathBuf::from("a.txt")],
+    )
+    .unwrap();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%s"]).trim(),
+        "Aplica sugerencias"
+    );
+    assert_eq!(
+        repo.git(&["show", "--name-only", "--format=", "HEAD"])
+            .trim(),
+        "a.txt"
+    );
+    // b.txt sigue preparado.
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]).trim(),
+        "b.txt"
+    );
+    assert!(git.commit_paths(&CommitOptions::default(), &[]).is_err());
+}
+
+#[test]
+fn rebasing_a_stack_moves_every_branch_and_pushes_them() {
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("base.txt", "base\n", "Base");
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["branch", "uno"]);
+    repo.checkout("uno");
+    repo.commit("uno.txt", "1\n", "Uno");
+    repo.git(&["branch", "dos"]);
+    repo.checkout("dos");
+    repo.commit("dos.txt", "2\n", "Dos");
+    repo.git(&["push", "-q", "origin", "main", "uno", "dos"]);
+    // main avanza: la pila queda atrás.
+    repo.checkout("main");
+    repo.commit("main.txt", "m\n", "Main");
+    let git = cli(&repo);
+    let cancel = AtomicBool::new(false);
+    let branches = ["uno".to_owned(), "dos".to_owned()];
+    git.rebase_stack(
+        "main",
+        "dos",
+        Some(("origin", &branches)),
+        &cancel,
+        &mut no_progress,
+    )
+    .unwrap();
+    let main = repo.git(&["rev-parse", "main"]);
+    assert_eq!(repo.git(&["rev-parse", "uno~1"]), main);
+    assert_eq!(
+        repo.git(&["rev-parse", "dos~1"]),
+        repo.git(&["rev-parse", "uno"])
+    );
+    // Las ramas del remoto son las nuevas.
+    let remote_uno = std::process::Command::new("git")
+        .args(["rev-parse", "uno"])
+        .current_dir(remote.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&remote_uno.stdout).trim(),
+        repo.git(&["rev-parse", "uno"]).trim()
+    );
+    assert!(
+        git.rebase_stack("main", "-x", None, &cancel, &mut no_progress)
+            .is_err()
+    );
+}

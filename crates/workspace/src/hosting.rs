@@ -1348,6 +1348,7 @@ pub(crate) fn provider_initials(kind: ProviderKind) -> &'static str {
         ProviderKind::Bitbucket => "BB",
         ProviderKind::AzureDevOps => "AZ",
         ProviderKind::Gitea => "GT",
+        ProviderKind::BitbucketServer => "BD",
     }
 }
 

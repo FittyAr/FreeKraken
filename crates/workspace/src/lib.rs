@@ -51,6 +51,7 @@ mod preferences;
 mod profiles;
 mod pull_extras;
 mod pull_groups;
+mod pull_stack;
 mod pull_status;
 mod pulls;
 mod rebase;

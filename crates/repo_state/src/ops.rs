@@ -316,6 +316,21 @@ pub enum Operation {
         path: PathBuf,
         force: bool,
     },
+    /// Commit de solo estos archivos, tal como están en el árbol de
+    /// trabajo; lo demás preparado sigue preparado (sugerencias de un PR).
+    CommitPaths {
+        paths: Vec<PathBuf>,
+        options: CommitOptions,
+    },
+    /// Rebase de una pila de ramas (PR-07): la cima `top` sobre `onto`,
+    /// moviendo las intermedias, y push forzado (con lease) de `push` a
+    /// `remote` si termina sin conflictos.
+    RebaseStack {
+        onto: String,
+        top: String,
+        remote: String,
+        push: Vec<String>,
+    },
 }
 
 /// Worktree de una tarea que deshacer y rehacer quitan o vuelven a crear.
@@ -495,6 +510,10 @@ impl Operation {
             Operation::LfsUntrack(pattern) => one("ops.lfs_untrack", pattern),
             Operation::LfsLock(path) => one("ops.lfs_lock", &path.display().to_string()),
             Operation::LfsUnlock { path, .. } => one("ops.lfs_unlock", &path.display().to_string()),
+            Operation::CommitPaths { paths, .. } => count_label("ops.commit_paths", paths.len()),
+            Operation::RebaseStack { onto, top, .. } => {
+                t_with("ops.rebase_stack", &[("top", top), ("onto", onto)])
+            }
         }
     }
 
@@ -581,6 +600,8 @@ impl Operation {
             Operation::LfsUntrack(_) => "lfs_untrack",
             Operation::LfsLock(_) => "lfs_lock",
             Operation::LfsUnlock { .. } => "lfs_unlock",
+            Operation::CommitPaths { .. } => "commit_paths",
+            Operation::RebaseStack { .. } => "rebase_stack",
         }
     }
 
@@ -623,6 +644,8 @@ impl Operation {
                 | Operation::RevertCommits(_)
                 | Operation::CherryPickToNewBranch { .. }
                 | Operation::SquashCommits { .. }
+                | Operation::CommitPaths { .. }
+                | Operation::RebaseStack { .. }
         )
     }
 
@@ -678,7 +701,7 @@ impl Operation {
                 | Operation::UpdateSubmodule(_)
                 | Operation::LfsLock(_)
                 | Operation::LfsUnlock { .. }
-        )
+        ) || matches!(self, Operation::RebaseStack { push, .. } if !push.is_empty())
     }
 
     /// Cómo se reparte el avance de sus etapas (SYNC-05).
@@ -910,6 +933,19 @@ impl Operation {
             Operation::LfsUntrack(pattern) => git.lfs_untrack(pattern),
             Operation::LfsLock(path) => git.lfs_lock(path),
             Operation::LfsUnlock { path, force } => git.lfs_unlock(path, *force),
+            Operation::CommitPaths { paths, options } => git.commit_paths(options, paths),
+            Operation::RebaseStack {
+                onto,
+                top,
+                remote,
+                push,
+            } => git.rebase_stack(
+                onto,
+                top,
+                Some((remote.as_str(), push.as_slice())),
+                cancel,
+                on_progress,
+            ),
         }
     }
 }

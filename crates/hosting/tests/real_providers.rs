@@ -1,4 +1,5 @@
-//! Aceptación contra cuentas reales de los cinco proveedores.
+//! Aceptación contra cuentas reales de los proveedores (los cinco y
+//! Bitbucket Data Center).
 //!
 //! Ignoradas por defecto: necesitan red, una cuenta de prueba y un token.
 //! Cada proveedor se activa con sus variables (ver `docs/HOSTING-E2E.md`);
@@ -206,6 +207,12 @@ fn real_gitlab() {
 #[ignore = "necesita una cuenta real de Bitbucket"]
 fn real_bitbucket() {
     run(ProviderKind::Bitbucket, "BITBUCKET");
+}
+
+#[test]
+#[ignore = "necesita un servidor real de Bitbucket Data Center"]
+fn real_bitbucket_server() {
+    run(ProviderKind::BitbucketServer, "BITBUCKET_SERVER");
 }
 
 #[test]

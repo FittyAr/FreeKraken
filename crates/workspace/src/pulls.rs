@@ -53,6 +53,9 @@ pub(crate) struct ItemView {
     /// Comentarios de revisión sobre líneas (para las sugerencias de
     /// código).
     pub review_comments: Vec<freekraken_hosting::ReviewComment>,
+    /// Sugerencias marcadas para aplicarlas juntas en un commit, por
+    /// posición en la lista.
+    pub picked: std::collections::BTreeSet<usize>,
     /// Pasos de las comprobaciones desplegadas, por posición.
     pub steps: std::collections::HashMap<usize, Remote<Vec<freekraken_hosting::CheckStep>>>,
     pub comment: Entity<TextareaState>,
@@ -242,6 +245,7 @@ impl Workspace {
             comments: Remote::Idle,
             reviews: Remote::Idle,
             review_comments: Vec::new(),
+            picked: std::collections::BTreeSet::new(),
             steps: std::collections::HashMap::new(),
             comment,
             comment_box,
@@ -316,6 +320,9 @@ impl Workspace {
                         if let Some(view) = &mut this.hosting.view
                             && view.item == item
                         {
+                            if view.review_comments != notes {
+                                view.picked.clear();
+                            }
                             view.review_comments = notes;
                             match result {
                                 Ok(((detail, reviews), stored)) => {
@@ -1102,6 +1109,7 @@ impl Workspace {
             if !pr.labels.is_empty() {
                 body = body.child(tags(&pr.labels, cx));
             }
+            body = body.children(self.render_pull_stack(number, view.busy, cx));
             let busy = view.busy;
             let open = pr.state == freekraken_hosting::PrState::Open;
             let url = pr.web_url.clone();

@@ -1,18 +1,23 @@
 //! Issues de Jira o Trello en el panel izquierdo (ISS-01). Cada repo puede
 //! tener un gestor externo, configurado con su URL, la consulta (JQL o
 //! tablero) y un token que va al llavero. Funciona también en repos sin
-//! cuenta de hosting.
+//! cuenta de hosting. Desde la sección se crean issues de Jira (en el
+//! proyecto que se indique) o tarjetas de Trello (en la primera lista del
+//! tablero).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use freekraken_hosting::{HostError, Issue, TrackerConfig, TrackerKind, tracker_issues};
+use freekraken_hosting::{
+    HostError, Issue, NewIssue, TrackerConfig, TrackerKind, create_tracker_issue,
+    jira_project_hint, tracker_issues,
+};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants};
-use gpui::component::input::{Input, InputState};
+use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -239,6 +244,110 @@ impl Workspace {
         });
     }
 
+    /// Formulario para crear una issue (Jira) o una tarjeta (Trello) en el
+    /// gestor del repo activo.
+    pub(crate) fn open_tracker_issue_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.clone();
+        let Some(Some(state)) = self.trackers.repos.get(&repo.entity_id()) else {
+            return;
+        };
+        let config = state.config.clone();
+        let project = match config.kind {
+            TrackerKind::Jira => jira_project_hint(
+                &config.query,
+                state.issues.ready().map_or(&[][..], Vec::as_slice),
+            )
+            .unwrap_or_default(),
+            TrackerKind::Trello => String::new(),
+        };
+        let form = cx.new(|cx| TrackerIssueForm::new(config.kind, project, window, cx));
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let submit = {
+                let (this, form, repo, config) =
+                    (this.clone(), form.clone(), repo.clone(), config.clone());
+                Button::new("tracker-issue-submit")
+                    .primary()
+                    .label(t("issues.create"))
+                    .on_click(move |_, window, cx| {
+                        let (project, new) = form.read(cx).values(cx);
+                        if new.title.is_empty()
+                            || (config.kind == TrackerKind::Jira && project.is_empty())
+                        {
+                            return;
+                        }
+                        let _ = this.update(cx, |this, cx| {
+                            this.submit_tracker_issue(
+                                &repo,
+                                config.clone(),
+                                project,
+                                new,
+                                window,
+                                cx,
+                            );
+                        });
+                        window.close_dialog(cx);
+                    })
+            };
+            let title = match config.kind {
+                TrackerKind::Jira => t("trackers.new_jira"),
+                TrackerKind::Trello => t("trackers.new_trello"),
+            };
+            dialog.title(title).w(px(600.)).child(form.clone()).footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("tracker-issue-cancel")
+                            .label(t("wip.cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(submit),
+            )
+        });
+    }
+
+    /// Crea la issue o tarjeta en segundo plano y recarga la sección.
+    fn submit_tracker_issue(
+        &mut self,
+        repo: &Entity<Repository>,
+        config: TrackerConfig,
+        project: String,
+        new: NewIssue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.services.tokens.clone();
+        let task = cx.background_spawn(async move {
+            let token = store.get_key(&config.secret_key())?;
+            create_tracker_issue(&config, &token, &project, &new)
+        });
+        let repo = repo.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(issue) => {
+                    tracing::info!(
+                        target: ACTIVITY_TARGET,
+                        "{}",
+                        t_with("trackers.created", &[("issue", &issue.reference())])
+                    );
+                    this.sync_tracker(&repo, true, cx);
+                }
+                Err(HostError::MissingToken) => {
+                    crate::view::notify_error(window, t("trackers.no_token"), cx);
+                }
+                Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
     /// Sección con las issues del gestor externo del repo activo.
     pub(crate) fn tracker_section(
         &self,
@@ -342,6 +451,95 @@ fn hint(text: String, cx: &Context<Workspace>) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .into_any_element()
+}
+
+/// Formulario de una issue o tarjeta nueva del gestor externo.
+pub(crate) struct TrackerIssueForm {
+    kind: TrackerKind,
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+    /// Jira: la clave del proyecto.
+    project: Entity<InputState>,
+    /// Jira: etiquetas separadas por comas.
+    labels: Entity<InputState>,
+}
+
+impl TrackerIssueForm {
+    fn new(
+        kind: TrackerKind,
+        project: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder(t("pulls.title")));
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(6, 16)
+                .placeholder(t("pulls.body"))
+        });
+        let project = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("trackers.jira_project"))
+                .default_value(project)
+        });
+        let labels = cx.new(|cx| InputState::new(window, cx).placeholder(t("pulls.labels")));
+        let handle = gpui::Focusable::focus_handle(title.read(cx), cx);
+        window.focus(&handle, cx);
+        Self {
+            kind,
+            title,
+            body,
+            project,
+            labels,
+        }
+    }
+
+    /// Proyecto (en Jira) y datos de la issue escritos.
+    fn values(&self, cx: &gpui::App) -> (String, NewIssue) {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let labels = match self.kind {
+            TrackerKind::Jira => text(&self.labels)
+                .split(',')
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            TrackerKind::Trello => Vec::new(),
+        };
+        (
+            text(&self.project).to_ascii_uppercase(),
+            NewIssue {
+                title: text(&self.title),
+                body: self.body.read(cx).value().trim().to_owned(),
+                labels,
+                assignees: Vec::new(),
+            },
+        )
+    }
+}
+
+impl Render for TrackerIssueForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let jira = self.kind == TrackerKind::Jira;
+        let hint = if jira {
+            t("trackers.new_jira_hint")
+        } else {
+            t("trackers.new_trello_hint")
+        };
+        v_flex()
+            .gap_2()
+            .when(jira, |this| this.child(Input::new(&self.project)))
+            .child(Input::new(&self.title))
+            .child(Textarea::new(&self.body))
+            .when(jira, |this| this.child(Input::new(&self.labels)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(hint),
+            )
+    }
 }
 
 /// Formulario del gestor externo.
