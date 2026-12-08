@@ -60,6 +60,14 @@ pub struct Workspace {
     pub(crate) active: Option<usize>,
     /// Secciones y carpetas plegadas del panel izquierdo.
     pub(crate) collapsed: HashSet<String>,
+    /// Secciones ocultas y con alto fijo del panel izquierdo (LEFT-06).
+    pub(crate) left_sections: crate::left_sections::SectionLayout,
+    /// Sección del panel izquierdo que ocupa todo el panel.
+    pub(crate) maximized_section: Option<String>,
+    /// Cambio de alto en curso: sección, posición inicial y alto inicial.
+    pub(crate) section_resize: Option<(&'static str, gpui::Pixels, f32)>,
+    /// Commit cuyo mensaje largo se muestra entero en el detalle.
+    pub(crate) expanded_body: Option<freekraken_git::Oid>,
     pub(crate) filter: Entity<InputState>,
     /// Repos cuya primera carga ya se anotó en el Activity Log.
     pub(crate) logged_loads: HashSet<EntityId>,
@@ -201,6 +209,10 @@ impl Workspace {
             tabs: Vec::new(),
             active: None,
             collapsed: HashSet::from(["section:tags".to_owned()]),
+            left_sections: crate::left_sections::SectionLayout::default(),
+            maximized_section: None,
+            section_resize: None,
+            expanded_body: None,
             filter,
             logged_loads: HashSet::new(),
             _settings_watcher: watcher,
@@ -211,6 +223,7 @@ impl Workspace {
         this.init_launchpad(window, cx);
         this.apply_profile_identity(cx);
         this.reload_repos(cx);
+        this.left_sections = crate::left_sections::SectionLayout::load(&this.services.db);
         this.load_accounts();
         if this.services.watch_files {
             this.start_auto_fetch(cx);
@@ -702,6 +715,61 @@ impl Workspace {
             )
     }
 
+    /// Migas «repo › rama» de la barra (CMD-02, BR-11): el repo abre el
+    /// selector de repos (Ctrl+Mayús+O) y la rama, el de ramas.
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ix = self.active?;
+        let tab = self.tabs.get(ix)?;
+        let title = self.tab_titles(cx).into_iter().nth(ix)?;
+        let snapshot = tab.repo.read(cx).snapshot().cloned();
+        let branch = snapshot.as_ref().map(|s| match &s.refs.head {
+            freekraken_git::Head::Branch { name, .. } => name.clone(),
+            freekraken_git::Head::Detached(oid) => oid.short(7),
+        });
+        let focus = self.focus_handle.clone();
+        let focus_branch = self.focus_handle.clone();
+        Some(
+            h_flex()
+                .gap_0p5()
+                .min_w_0()
+                .child(
+                    Button::new("breadcrumb-repo")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::FolderGit2))
+                        .label(title)
+                        .hint(t("toolbar.switch_repo"))
+                        .on_click(move |_, window, cx| {
+                            dispatch_from(&focus, &crate::actions::SwitchRepository, window, cx);
+                        }),
+                )
+                .when_some(branch, |this, branch| {
+                    this.child(
+                        Icon::new(IconName::ChevronRight)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Button::new("breadcrumb-branch")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::GitBranch))
+                            .label(branch)
+                            .hint(t("toolbar.switch_branch"))
+                            .on_click(move |_, window, cx| {
+                                dispatch_from(
+                                    &focus_branch,
+                                    &crate::actions::SwitchBranch,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     #[allow(clippy::too_many_lines, reason = "render declarativo de la barra")]
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab().map(|tab| tab.repo.read(cx));
@@ -759,6 +827,7 @@ impl Workspace {
                         this.on_toggle_left(&ToggleLeftPanel, window, cx);
                     })),
             )
+            .children(self.render_breadcrumb(cx))
             .child(div().w(px(1.)).h(px(20.)).bg(cx.theme().border))
             .child(tool(
                 "undo",
@@ -1242,7 +1311,9 @@ fn tab_menu(
             };
         let copy_path = path.clone();
         let reveal_path = path.clone();
-        menu.item(item("tabs.menu.close", Workspace::close_tab))
+        menu.item(item("tabs.menu.alias", Workspace::prompt_tab_alias))
+            .separator()
+            .item(item("tabs.menu.close", Workspace::close_tab))
             .when(group_size > 1, |menu| {
                 menu.item(item("tabs.menu.close_group", Workspace::close_tab_group))
             })
@@ -1450,6 +1521,15 @@ impl Render for Workspace {
         let content = Self::register_tab_numbers(v_flex().id("workspace"), cx)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            // REPO-01: soltar carpetas en la ventana las abre.
+            .drag_over::<gpui::ExternalPaths>(|style, _, _, cx| {
+                style.border_2().border_color(cx.theme().primary)
+            })
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.open_dropped(paths, window, cx);
+                }),
+            )
             .on_action(cx.listener(Self::on_toggle_left))
             .on_action(cx.listener(Self::on_toggle_right))
             .on_action(cx.listener(Self::on_toggle_activity))
@@ -1652,6 +1732,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SwitchRepository, window, cx| {
+                    this.toggle_palette(PaletteMode::Repos, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SwitchBranch, window, cx| {
+                    this.toggle_palette(PaletteMode::Branches, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 this.toggle_palette(PaletteMode::QuickOpen, window, cx);
             }))

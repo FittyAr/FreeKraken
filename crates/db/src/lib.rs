@@ -9,6 +9,7 @@ pub mod activity;
 pub mod app_state;
 pub mod audit;
 pub mod hosting_cache;
+pub mod repo_groups;
 pub mod repo_settings;
 pub mod repositories;
 pub mod schema;

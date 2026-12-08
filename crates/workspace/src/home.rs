@@ -7,9 +7,11 @@
 #![allow(clippy::too_many_lines, reason = "funciones de render declarativas")]
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use freekraken_db::Database;
+use freekraken_db::repo_groups::{self, GroupLayout};
 use freekraken_db::repositories::{self, Repository};
 use freekraken_fuzzy::Fuzzy;
 use freekraken_i18n::{t, t_with};
@@ -18,7 +20,9 @@ use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -31,6 +35,11 @@ use crate::actions::OpenRepository;
 use crate::bulk::BulkAction;
 
 const PAGE_WIDTH: f32 = 720.0;
+/// Acción de una entrada del menú de un grupo.
+type GroupAction = Rc<dyn Fn(&mut Workspace, &mut Context<Workspace>)>;
+/// Colores que se ofrecen para un grupo (los primeros de la paleta de
+/// carriles).
+const GROUP_COLORS: usize = 8;
 
 /// Qué se está editando en línea.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +53,10 @@ pub(crate) struct HomeState {
     pub open: bool,
     pub repos: Vec<Repository>,
     pub groups: Vec<String>,
+    /// Orden, color y visibilidad de los grupos (REPO-03).
+    pub layouts: Vec<GroupLayout>,
+    /// Mostrar también los grupos ocultos.
+    pub show_hidden: bool,
     pub filter: Entity<InputState>,
     pub editing: Option<(i32, EditKind)>,
     pub edit_input: Entity<InputState>,
@@ -77,6 +90,8 @@ impl HomeState {
             open: false,
             repos: Vec::new(),
             groups: Vec::new(),
+            layouts: Vec::new(),
+            show_hidden: false,
             filter,
             editing: None,
             edit_input,
@@ -91,6 +106,10 @@ struct Section {
     rows: Vec<usize>,
     /// Grupo (espacio de trabajo) al que pertenece, con sus acciones en lote.
     group: Option<String>,
+    /// Color del grupo (índice de la paleta de carriles).
+    color: Option<usize>,
+    /// El grupo está oculto (se ve porque se pidió mostrar los ocultos).
+    hidden: bool,
 }
 
 /// Si `path` sigue siendo un repo: tiene `.git` (carpeta o archivo de un
@@ -136,13 +155,15 @@ impl Workspace {
                     repo.missing = missing;
                 }
             }
-            Ok::<_, freekraken_db::DbError>((repos, repositories::groups(&db)?))
+            let groups = repositories::groups(&db)?;
+            let layouts = repo_groups::arrange(&groups, &repo_groups::saved(&db)?);
+            Ok::<_, freekraken_db::DbError>((repos, groups, layouts))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((repos, groups)) => {
+                    Ok((repos, groups, layouts)) => {
                         // El alias se ve también en las pestañas.
                         for tab in &mut this.tabs {
                             if let Some(repo) = repos.iter().find(|r| Some(r.id) == tab.db_id) {
@@ -151,6 +172,7 @@ impl Workspace {
                         }
                         this.home.repos = repos;
                         this.home.groups = groups;
+                        this.home.layouts = layouts;
                     }
                     Err(err) => tracing::warn!(%err, "no se pudo leer la lista de repos"),
                 }
@@ -244,6 +266,8 @@ impl Workspace {
                 title: t("home.results").into(),
                 rows,
                 group: None,
+                color: None,
+                hidden: false,
             }];
         }
         let mut sections = Vec::new();
@@ -253,9 +277,22 @@ impl Workspace {
                 title: t("home.favorites").into(),
                 rows: favorites,
                 group: None,
+                color: None,
+                hidden: false,
             });
         }
-        for group in &self.home.groups {
+        let visible_group = |name: &str| {
+            self.home
+                .layouts
+                .iter()
+                .find(|g| g.name == name)
+                .is_none_or(|g| !g.hidden)
+        };
+        for layout in &self.home.layouts {
+            if layout.hidden && !self.home.show_hidden {
+                continue;
+            }
+            let group = &layout.name;
             let rows: Vec<usize> = (0..repos.len())
                 .filter(|&i| !repos[i].favorite && repos[i].in_group(group))
                 .collect();
@@ -267,17 +304,27 @@ impl Workspace {
                     title: group.clone().into(),
                     rows,
                     group: Some(group.clone()),
+                    color: layout.color,
+                    hidden: layout.hidden,
                 });
             }
         }
+        // Sin grupo, o solo en grupos ocultos (para no perderlos de vista).
         let rest: Vec<usize> = (0..repos.len())
-            .filter(|&i| !repos[i].favorite && repos[i].groups.is_empty())
+            .filter(|&i| {
+                !repos[i].favorite
+                    && (repos[i].groups.is_empty()
+                        || (!self.home.show_hidden
+                            && !repos[i].groups.iter().any(|g| visible_group(g))))
+            })
             .collect();
         if !rest.is_empty() {
             sections.push(Section {
                 title: t("home.recent").into(),
                 rows: rest,
                 group: None,
+                color: None,
+                hidden: false,
             });
         }
         sections
@@ -377,17 +424,27 @@ impl Workspace {
                         )
                     })
                     .children(sections.into_iter().enumerate().map(|(s, section)| {
+                        let dark = theme.is_dark();
                         v_flex()
                             .gap_1()
                             .child(
                                 h_flex()
                                     .gap_1()
                                     .min_h_6()
+                                    .when_some(section.color, |this, color| {
+                                        this.child(
+                                            div()
+                                                .size(px(8.))
+                                                .rounded_full()
+                                                .bg(freekraken_ui::lane_color(color, dark)),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
+                                            .when(section.hidden, gpui::Styled::italic)
                                             .child(section.title.to_uppercase()),
                                     )
                                     .children(
@@ -395,7 +452,16 @@ impl Workspace {
                                             .group
                                             .as_deref()
                                             .map(|group| self.render_bulk_actions(s, group, cx)),
-                                    ),
+                                    )
+                                    .children(section.group.as_deref().map(|group| {
+                                        self.render_group_menu(
+                                            s,
+                                            group,
+                                            section.color,
+                                            section.hidden,
+                                            cx,
+                                        )
+                                    })),
                             )
                             .children(
                                 section
@@ -403,8 +469,129 @@ impl Workspace {
                                     .iter()
                                     .map(|&ix| self.render_repo_row(s, ix, cx)),
                             )
-                    })),
+                    }))
+                    .children(self.render_hidden_groups_toggle(cx)),
             )
+    }
+
+    /// «Grupos ocultos (N)»: muestra u oculta los grupos ocultos.
+    fn render_hidden_groups_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hidden = self.home.layouts.iter().filter(|g| g.hidden).count();
+        if hidden == 0 || !self.home.filter.read(cx).value().trim().is_empty() {
+            return None;
+        }
+        Some(
+            Button::new("home-hidden-groups")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(if self.home.show_hidden {
+                    IconName::Eye
+                } else {
+                    IconName::EyeOff
+                }))
+                .label(t_with(
+                    "home.hidden_groups",
+                    &[("count", &hidden.to_string())],
+                ))
+                .selected(self.home.show_hidden)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.home.show_hidden = !this.home.show_hidden;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Menú de un grupo: orden, color y ocultar (REPO-03).
+    fn render_group_menu(
+        &self,
+        section: usize,
+        group: &str,
+        color: Option<usize>,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = cx.entity();
+        let group = group.to_owned();
+        let position = self.home.layouts.iter().position(|g| g.name == group);
+        let last = self.home.layouts.len().saturating_sub(1);
+        let dark = cx.theme().is_dark();
+        Button::new(("home-group-menu", section))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Ellipsis))
+            .hint(t("home.group_menu"))
+            .dropdown_menu(move |menu, _, _| {
+                let action = |label: String, disabled: bool, f: GroupAction| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let f = f.clone();
+                            view.update(cx, |this, cx| f(this, cx));
+                        })
+                };
+                let g = group.clone();
+                let mut menu = menu
+                    .item(action(
+                        t("home.group_up"),
+                        position.is_none_or(|p| p == 0),
+                        Rc::new(move |this, cx| this.move_repo_group(&g, -1, cx)),
+                    ))
+                    .item({
+                        let g = group.clone();
+                        action(
+                            t("home.group_down"),
+                            position.is_none_or(|p| p >= last),
+                            Rc::new(move |this, cx| this.move_repo_group(&g, 1, cx)),
+                        )
+                    })
+                    .separator()
+                    .label(t("home.group_color"));
+                {
+                    let g = group.clone();
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("home.group_no_color"))
+                            .checked(color.is_none())
+                            .on_click(move |_, _, cx| {
+                                let g = g.clone();
+                                view.update(cx, |this, cx| this.set_repo_group_color(&g, None, cx));
+                            }),
+                    );
+                }
+                for n in 0..GROUP_COLORS {
+                    let g = group.clone();
+                    let view = view.clone();
+                    let swatch = freekraken_ui::lane_color(n, dark);
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            h_flex()
+                                .gap_2()
+                                .child(div().size(px(10.)).rounded_full().bg(swatch))
+                                .child(t_with("home.color_n", &[("n", &(n + 1).to_string())]))
+                        })
+                        .checked(color == Some(n))
+                        .on_click(move |_, _, cx| {
+                            let g = g.clone();
+                            view.update(cx, |this, cx| {
+                                this.set_repo_group_color(&g, Some(n), cx);
+                            });
+                        }),
+                    );
+                }
+                let g = group.clone();
+                menu.separator().item(action(
+                    t(if hidden {
+                        "home.group_show"
+                    } else {
+                        "home.group_hide"
+                    }),
+                    false,
+                    Rc::new(move |this, cx| this.set_repo_group_hidden(&g, !hidden, cx)),
+                ))
+            })
+            .into_any_element()
     }
 
     /// Acciones en lote de un grupo: abrir todos, fetch y pull.
@@ -631,18 +818,90 @@ impl Workspace {
                                 )
                             })
                     })
-                    .child(
-                        Button::new(("home-remove", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Trash))
-                            .hint(t("home.remove"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.update_repo(move |db| repositories::remove(db, id), cx);
-                            })),
-                    ),
+                    .child(self.render_remove_menu(ix, cx)),
             )
+            .into_any_element()
+    }
+
+    /// Menú para quitar un repo de la lista o mover su carpeta a la
+    /// papelera; si falta en disco, localizarlo o volver a clonarlo
+    /// (REPO-06, REPO-07).
+    fn render_remove_menu(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let repo = &self.home.repos[ix];
+        let id = repo.id;
+        let missing = repo.missing;
+        let path = PathBuf::from(&repo.path);
+        let can_reclone = missing && self.saved_remote_url(id).is_some();
+        let view = cx.entity();
+        Button::new(("home-remove", ix))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(if missing {
+                IconName::TriangleAlert
+            } else {
+                IconName::Trash
+            }))
+            .hint(t("home.remove_menu"))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu;
+                if missing {
+                    let v = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("home.locate"))
+                            .icon(IconName::FolderSearch)
+                            .on_click(move |_, window, cx| {
+                                v.update(cx, |this, cx| this.locate_repo(id, window, cx));
+                            }),
+                    );
+                    let v = view.clone();
+                    let p = path.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("home.reclone"))
+                            .icon(IconName::Download)
+                            .disabled(!can_reclone)
+                            .on_click(move |_, window, cx| {
+                                let p = p.clone();
+                                v.update(cx, |this, cx| this.reclone_repo(id, &p, window, cx));
+                            }),
+                    );
+                    menu = menu.separator();
+                } else {
+                    let v = view.clone();
+                    let p = path.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("home.repair"))
+                            .icon(IconName::Wrench)
+                            .on_click(move |_, window, cx| {
+                                let p = p.clone();
+                                v.update(cx, |this, cx| this.repair_worktrees(p, window, cx));
+                            }),
+                    );
+                    menu = menu.separator();
+                }
+                let v = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(t("home.remove_list"))
+                        .icon(IconName::X)
+                        .on_click(move |_, _, cx| {
+                            v.update(cx, |this, cx| {
+                                this.update_repo(move |db| repositories::remove(db, id), cx);
+                            });
+                        }),
+                );
+                if !missing {
+                    let v = view.clone();
+                    let p = path.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("home.trash"))
+                            .icon(IconName::Trash)
+                            .on_click(move |_, window, cx| {
+                                let p = p.clone();
+                                v.update(cx, |this, cx| this.trash_repo(id, p, window, cx));
+                            }),
+                    );
+                }
+                menu
+            })
             .into_any_element()
     }
 }

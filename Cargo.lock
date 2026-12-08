@@ -2790,6 +2790,8 @@ dependencies = [
  "gpui-kit",
  "jiff",
  "pretty_assertions",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
 ]

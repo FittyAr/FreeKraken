@@ -97,7 +97,7 @@ fn change_at(
             if *id == old_id {
                 return Ok(None);
             }
-            (load_side(repo, *id)?, *id)
+            (load_side(repo, *id, false)?, *id)
         }
         NewSide::Worktree => {
             let new = worktree_side(repo, path)?;
@@ -122,7 +122,7 @@ fn change_at(
         path: path.to_path_buf(),
         status,
         old_id,
-        old: load_side(repo, old_id)?,
+        old: load_side(repo, old_id, false)?,
         new,
         new_id,
     }))
@@ -178,6 +178,7 @@ pub(crate) fn file_diff(
         build_hunks(&change.old.text(), &change.new.text(), context)
     };
     Ok(FileDiff {
+        submodule: false,
         path: change.path,
         old_path: None,
         status: change.status,

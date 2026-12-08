@@ -34,6 +34,8 @@ actions!(
         FocusFilter,
         ToggleCommandPalette,
         QuickOpen,
+        SwitchRepository,
+        SwitchBranch,
         FindFile,
         CommitChanges,
         StageAllAndCommit,
@@ -137,6 +139,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f1", ToggleCommandPalette, ctx),
         KeyBinding::new(primary!("p"), QuickOpen, ctx),
         KeyBinding::new(primary!("shift-h"), FindFile, ctx),
+        KeyBinding::new(primary!("shift-o"), SwitchRepository, ctx),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new(
             "ctrl-`",

@@ -95,15 +95,34 @@ impl Workspace {
         let sha = info.oid.to_string();
         let same_committer =
             info.author.name == info.committer.name && info.author.email == info.committer.email;
+        let hosting = self
+            .active_tab()
+            .and_then(|tab| self.hosting.repos.get(&tab.repo.entity_id()));
+        let merged = hosting.and_then(|h| merged_pull(h, &info.summary, &detail.body));
+        // Avatares del autor y del committer.
+        let (author_avatar, committer_avatar) = match self.active_tab() {
+            Some(tab) => {
+                let source = tab.commit.co_authors.avatars.clone();
+                let provider = hosting.map_or_else(Vec::new, |h| h.people.clone());
+                let avatar = |sig: &Signature, cx: &mut Context<Self>| {
+                    let person = freekraken_git::Person::new(sig.name.clone(), sig.email.clone());
+                    source.render_with(&person, &provider, px(28.), cx)
+                };
+                (
+                    Some(avatar(&info.author, cx)),
+                    (!same_committer).then(|| avatar(&info.committer, cx)),
+                )
+            }
+            None => (None, None),
+        };
+        // Un mensaje largo se pliega a sus primeras líneas.
+        let (body, folded) = fold_body(&detail.body, self.expanded_body == Some(info.oid));
+        let oid = info.oid;
         // Avatares de los co-autores, como en la caja de commit.
         let co_author_rows: Vec<AnyElement> = match self.active_tab() {
             Some(tab) => {
                 let source = tab.commit.co_authors.avatars.clone();
-                let provider = self
-                    .hosting
-                    .repos
-                    .get(&tab.repo.entity_id())
-                    .map_or_else(Vec::new, |h| h.people.clone());
+                let provider = hosting.map_or_else(Vec::new, |h| h.people.clone());
                 detail
                     .co_authors
                     .iter()
@@ -136,8 +155,33 @@ impl Workspace {
                     div()
                         .text_color(theme.muted_foreground)
                         .whitespace_normal()
-                        .child(detail.body.clone()),
+                        .child(body),
                 )
+                .when(folded != Folded::No, |this| {
+                    let more = folded == Folded::Yes;
+                    this.child(
+                        Button::new("commit-body-more")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(if more {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronUp
+                            }))
+                            .label(t(if more {
+                                "right.show_more"
+                            } else {
+                                "right.show_less"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.expanded_body = more.then_some(oid);
+                                cx.notify();
+                            })),
+                    )
+                })
+            })
+            .when_some(merged, |this, (number, title, url)| {
+                this.child(self.render_merged_pull(number, title, url, cx))
             })
             .child(
                 h_flex()
@@ -182,9 +226,19 @@ impl Workspace {
             .when_some(signature.filter(|s| s.is_signed()), |this, signature| {
                 this.child(signature_badge(signature, cx))
             })
-            .child(signature_row(&t("right.author"), &info.author, cx))
+            .child(signature_row(
+                &t("right.author"),
+                &info.author,
+                author_avatar,
+                cx,
+            ))
             .when(!same_committer, |this| {
-                this.child(signature_row(&t("right.committer"), &info.committer, cx))
+                this.child(signature_row(
+                    &t("right.committer"),
+                    &info.committer,
+                    committer_avatar,
+                    cx,
+                ))
             })
             .when(!detail.co_authors.is_empty(), |this| {
                 this.child(
@@ -202,6 +256,46 @@ impl Workspace {
                 },
             )))
             .child(self.render_files(&detail.files, info.oid, None, cx))
+            .into_any_element()
+    }
+
+    /// «Fusionado en el PR #N»: abre el PR en el panel (si hay cuenta) o en
+    /// el navegador.
+    fn render_merged_pull(
+        &self,
+        number: u64,
+        title: Option<String>,
+        url: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let has_account = self
+            .active_tab()
+            .and_then(|tab| self.hosting.repos.get(&tab.repo.entity_id()))
+            .is_some_and(|h| h.account.is_some());
+        let text = match title {
+            Some(title) => format!("#{number} · {title}"),
+            None => format!("#{number}"),
+        };
+        v_flex()
+            .gap_0p5()
+            .child(label(&t("right.merged_pull"), cx))
+            .child(
+                h_flex()
+                    .id("commit-merged-pull")
+                    .gap_1()
+                    .text_xs()
+                    .text_color(cx.theme().link)
+                    .cursor_pointer()
+                    .child(Icon::new(IconName::GitPullRequest).xsmall())
+                    .child(div().truncate().child(text))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if has_account {
+                            this.open_pull(number, window, cx);
+                        } else {
+                            cx.open_url(&url);
+                        }
+                    })),
+            )
             .into_any_element()
     }
 
@@ -486,17 +580,85 @@ fn signature_badge(signature: &SignatureStatus, cx: &App) -> impl IntoElement {
         })
 }
 
-fn signature_row(title: &str, sig: &Signature, cx: &App) -> impl IntoElement {
-    v_flex()
-        .gap_0p5()
-        .child(label(title, cx))
-        .child(div().child(format!("{} <{}>", sig.name, sig.email)))
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(full_date(sig.time)),
-        )
+fn signature_row(
+    title: &str,
+    sig: &Signature,
+    avatar: Option<AnyElement>,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex().gap_0p5().child(label(title, cx)).child(
+        h_flex().gap_2().children(avatar).child(
+            v_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .child(format!("{} <{}>", sig.name, sig.email)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(full_date(sig.time)),
+                ),
+        ),
+    )
+}
+
+/// Líneas que se muestran de un mensaje largo antes de «Mostrar más».
+const BODY_LINES: usize = 8;
+/// Caracteres a partir de los que un mensaje se considera largo.
+const BODY_CHARS: usize = 600;
+
+/// Si el cuerpo del mensaje está plegado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folded {
+    /// Es corto: se ve entero, sin botón.
+    No,
+    /// Es largo y se ve recortado.
+    Yes,
+    /// Es largo y se ve entero.
+    Expanded,
+}
+
+/// Recorta un cuerpo largo a sus primeras líneas, salvo que esté
+/// desplegado.
+fn fold_body(body: &str, expanded: bool) -> (String, Folded) {
+    let lines = body.lines().count();
+    if lines <= BODY_LINES && body.chars().count() <= BODY_CHARS {
+        return (body.to_owned(), Folded::No);
+    }
+    if expanded {
+        return (body.to_owned(), Folded::Expanded);
+    }
+    let mut short: String = body.lines().take(BODY_LINES).collect::<Vec<_>>().join("\n");
+    if short.chars().count() > BODY_CHARS {
+        short = short.chars().take(BODY_CHARS).collect();
+    }
+    short.push('…');
+    (short, Folded::Yes)
+}
+
+/// PR en el que se fusionó el commit, según su mensaje: número, título (si
+/// la lista de PRs está cargada) y dirección web.
+fn merged_pull(
+    hosting: &crate::hosting::RepoHosting,
+    summary: &str,
+    body: &str,
+) -> Option<(u64, Option<String>, String)> {
+    let number = freekraken_hosting::merged_pull_number(hosting.repo.kind, summary, body)?;
+    let title = match &hosting.prs {
+        crate::hosting::Remote::Ready(prs) => prs
+            .iter()
+            .find(|pr| pr.number == number)
+            .map(|pr| pr.title.clone()),
+        _ => None,
+    };
+    Some((
+        number,
+        title,
+        freekraken_hosting::pull_web_url(&hosting.repo, number),
+    ))
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &App) -> AnyElement {
@@ -506,4 +668,23 @@ fn placeholder(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_bodies_fold_to_their_first_lines() {
+        assert_eq!(fold_body("corto", false), ("corto".to_owned(), Folded::No));
+        let long = (1..=20)
+            .map(|i| format!("línea {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (short, folded) = fold_body(&long, false);
+        assert_eq!(folded, Folded::Yes);
+        assert_eq!(short.lines().count(), BODY_LINES);
+        assert!(short.ends_with('…'));
+        assert_eq!(fold_body(&long, true), (long.clone(), Folded::Expanded));
+    }
 }

@@ -102,6 +102,13 @@ impl Workspace {
                         let known = freekraken_db::repositories::touch(&db, &root)
                             .map_err(|err| tracing::warn!(%err, "no se pudo registrar el repo"))
                             .ok();
+                        if let Some(known) = &known {
+                            crate::repo_manager::remember_remote_url(
+                                &db,
+                                known.id,
+                                reader.as_ref(),
+                            );
+                        }
                         Ok::<_, freekraken_git::GitError>(Opened {
                             reader,
                             db_id: known.as_ref().map(|r| r.id),
@@ -214,6 +221,7 @@ impl Workspace {
         });
         let row_height = freekraken_ui::row_height(self.settings.appearance.density);
         let graph_settings = self.settings.graph.clone();
+        let repo_id = repo.entity_id();
         let avatars = self.avatars.clone();
         let graph = cx.new(|cx| {
             GraphView::new(
@@ -227,6 +235,7 @@ impl Workspace {
         });
         let row_menu = crate::ref_menu::graph_row_menu(cx.entity());
         graph.update(cx, |graph, _| graph.set_row_menu(row_menu));
+        self.load_graph_columns(&graph, db_id, cx);
         let diff_settings = self.settings.diff.clone();
         let reader = repo.read(cx).reader().clone();
         let diff = cx.new(|cx| DiffView::new(reader.clone(), diff_settings.clone(), cx));
@@ -256,7 +265,7 @@ impl Workspace {
             cx.subscribe_in(
                 &graph,
                 window,
-                |this, _, event: &GraphViewEvent, window, cx| match event {
+                move |this, _, event: &GraphViewEvent, window, cx| match event {
                     GraphViewEvent::RefDropped { source, target } => {
                         this.on_ref_dropped(source, target, window, cx);
                     }
@@ -265,6 +274,23 @@ impl Workspace {
                     }
                     GraphViewEvent::CommitDropped { commit, target } => {
                         this.on_commit_dropped(commit, target, window, cx);
+                    }
+                    GraphViewEvent::ColumnsChanged(layout) => {
+                        let db_id = this
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.repo.entity_id() == repo_id)
+                            .and_then(|tab| tab.db_id);
+                        this.save_graph_columns(db_id, layout, cx);
+                    }
+                    GraphViewEvent::RenameStash { index, message } => {
+                        this.run_operation(
+                            freekraken_repo_state::Operation::StashRename {
+                                index: *index,
+                                message: message.clone(),
+                            },
+                            cx,
+                        );
                     }
                     GraphViewEvent::SettingsChanged(graph) => {
                         let graph = graph.clone();
@@ -532,6 +558,16 @@ impl Workspace {
             }
             DiffViewEvent::WipFile { path, action, .. } => {
                 self.wip_action(vec![path.clone()], *action, window, cx);
+            }
+            DiffViewEvent::OpenSubmodule(path) => {
+                if let Some(root) = self.active_tab().and_then(|tab| {
+                    tab.repo
+                        .read(cx)
+                        .snapshot()
+                        .and_then(|s| s.info.workdir.clone())
+                }) {
+                    self.open_paths(vec![root.join(path)], window, cx);
+                }
             }
             DiffViewEvent::External { path, commit, base } => {
                 let (path, commit, base) = (path.clone(), *commit, *base);

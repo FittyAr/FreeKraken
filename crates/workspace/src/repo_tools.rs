@@ -87,7 +87,7 @@ pub(crate) fn repo_name_from_url(url: &str) -> Option<String> {
 }
 
 /// Clave de la última carpeta de clonado en `app_state`.
-const CLONE_PARENT_KEY: &str = "clone.parent";
+pub(crate) const CLONE_PARENT_KEY: &str = "clone.parent";
 
 /// Lo que se escribió en el campo de URL del clonado, listo para `git
 /// clone`: `dueño/repo` se completa como un repo de GitHub y se rechazan

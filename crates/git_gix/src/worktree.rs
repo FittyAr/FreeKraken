@@ -196,8 +196,8 @@ pub(crate) fn wip_file_diff(
             (
                 old_id,
                 new_id,
-                load_side(repo, old_id)?,
-                load_side(repo, new_id)?,
+                load_side(repo, old_id, false)?,
+                load_side(repo, new_id, false)?,
                 status,
             )
         }
@@ -219,7 +219,7 @@ pub(crate) fn wip_file_diff(
                 (Some(_), Side::Missing) => FileStatus::Deleted,
                 (Some(_), _) => FileStatus::Modified,
             };
-            (old_id, None, load_side(repo, old_id)?, new, status)
+            (old_id, None, load_side(repo, old_id, false)?, new, status)
         }
     };
     let too_large = old.too_large() || new.too_large();
@@ -230,6 +230,7 @@ pub(crate) fn wip_file_diff(
         build_hunks(&old.text(), &new.text(), context)
     };
     Ok(FileDiff {
+        submodule: false,
         path: path.to_path_buf(),
         old_path: None,
         status,

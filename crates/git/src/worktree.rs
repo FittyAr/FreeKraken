@@ -233,6 +233,7 @@ mod tests {
 
     fn sample() -> FileDiff {
         FileDiff {
+            submodule: false,
             path: "a.txt".into(),
             old_path: None,
             status: FileStatus::Modified,

@@ -8,12 +8,15 @@ extern crate gpui_kit as gpui;
 
 mod a11y;
 mod avatars;
+pub mod columns;
 pub mod format;
 #[cfg(test)]
 mod frame_bench;
 pub mod search;
 
 pub use avatars::AvatarStore;
+pub use columns::{Column, ColumnId, ColumnLayout};
+pub use search::AuthorGroup;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,10 +73,6 @@ const GRAPH_TITLE_MIN: f32 = 56.0;
 const AVATAR: f32 = 18.0;
 /// Diámetro del punto de merge.
 const MERGE_DOT: f32 = 8.0;
-const REFS_WIDTH: f32 = 180.0;
-const AUTHOR_WIDTH: f32 = 140.0;
-const DATE_WIDTH: f32 = 90.0;
-const SHA_WIDTH: f32 = 72.0;
 
 /// Ancho de una columna de texto: crece con el zoom igual que la letra.
 fn column(width_at_100: f32) -> gpui::Rems {
@@ -126,6 +125,50 @@ pub enum GraphViewEvent {
         commit: DraggedCommit,
         target: DropTarget,
     },
+    /// Cambió el orden, el ancho o la visibilidad de las columnas de este
+    /// repo (GRAPH-03): hay que guardarlo.
+    ColumnsChanged(ColumnLayout),
+    /// Se renombró un stash en su fila (GRAPH-05).
+    RenameStash { index: usize, message: String },
+}
+
+/// Cabecera de columna que se arrastra para cambiarla de sitio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedColumn {
+    pub id: ColumnId,
+    pub title: SharedString,
+}
+
+impl Render for DraggedColumn {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(self.title.clone())
+    }
+}
+
+/// Borde de una columna que se arrastra para cambiar su ancho.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResizeColumn(ColumnId);
+
+impl Render for ResizeColumn {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// Stash que se está renombrando en su fila.
+struct StashEdit {
+    index: usize,
+    original: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 /// Commit que se arrastra desde el grafo (sobre una rama: cherry-pick).
@@ -264,8 +307,8 @@ pub struct GraphView {
     deep_search: Option<(Task<()>, Arc<AtomicBool>)>,
     /// Posición en `matches` de la coincidencia actual.
     current_match: Option<usize>,
-    /// Email del autor filtrado.
-    author: Option<String>,
+    /// Persona o dominio filtrado.
+    author: Option<AuthorGroup>,
     hovered_row: Option<usize>,
     /// El usuario descartó la propuesta de generar el commit-graph.
     commit_graph_dismissed: bool,
@@ -273,6 +316,12 @@ pub struct GraphView {
     row_menu: Option<RowMenu>,
     /// Columnas de los plugins, tras las de serie.
     extra_columns: Vec<ExtraColumn>,
+    /// Orden, ancho y visibilidad de las columnas en este repo.
+    columns: ColumnLayout,
+    /// Columna que se está redimensionando: posición del puntero y ancho
+    /// al empezar.
+    resize_origin: Option<(ColumnId, Pixels, f32)>,
+    stash_edit: Option<StashEdit>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -336,6 +385,9 @@ impl GraphView {
             commit_graph_dismissed: false,
             row_menu: None,
             extra_columns: Vec::new(),
+            columns: ColumnLayout::default(),
+            resize_origin: None,
+            stash_edit: None,
             avatars,
             _subscriptions: subscriptions,
         }
@@ -384,13 +436,149 @@ impl GraphView {
         &self.matches
     }
 
-    pub fn author_filter(&self) -> Option<&str> {
-        self.author.as_deref()
+    pub fn author_filter(&self) -> Option<&AuthorGroup> {
+        self.author.as_ref()
     }
 
     /// Filtra (atenúa) los commits que no son de `email`.
     pub fn set_author_filter(&mut self, email: Option<String>, cx: &mut Context<Self>) {
-        self.author = email.map(|e| e.to_lowercase());
+        let group = email.map(|email| {
+            let email = email.to_lowercase();
+            AuthorGroup {
+                label: email.clone(),
+                emails: vec![email],
+                commits: 0,
+                domain: false,
+            }
+        });
+        self.set_author_group(group, cx);
+    }
+
+    /// Filtra (atenúa) los commits que no son de una persona o un dominio
+    /// (GRAPH-16).
+    pub fn set_author_group(&mut self, group: Option<AuthorGroup>, cx: &mut Context<Self>) {
+        self.author = group;
+        cx.notify();
+    }
+
+    /// Columnas en orden, con su ancho y si se ven (GRAPH-03).
+    pub fn columns(&self) -> Vec<Column> {
+        self.columns.resolve(&self.settings, &self.extra_specs())
+    }
+
+    pub fn column_layout(&self) -> &ColumnLayout {
+        &self.columns
+    }
+
+    /// Aplica las columnas guardadas del repo (sin avisar).
+    pub fn set_column_layout(&mut self, layout: ColumnLayout, cx: &mut Context<Self>) {
+        self.columns = layout;
+        cx.notify();
+    }
+
+    fn extra_specs(&self) -> Vec<(String, f32)> {
+        self.extra_columns
+            .iter()
+            .map(|c| (c.title.to_string(), c.width))
+            .collect()
+    }
+
+    fn change_columns(
+        &mut self,
+        change: impl FnOnce(&mut ColumnLayout, &GraphSettings, &[(String, f32)]),
+        cx: &mut Context<Self>,
+    ) {
+        let extra = self.extra_specs();
+        let mut layout = self.columns.clone();
+        change(&mut layout, &self.settings, &extra);
+        if layout != self.columns {
+            self.columns = layout.clone();
+            cx.emit(GraphViewEvent::ColumnsChanged(layout));
+            cx.notify();
+        }
+    }
+
+    /// Muestra u oculta una columna en este repo.
+    pub fn toggle_column(&mut self, id: &ColumnId, cx: &mut Context<Self>) {
+        self.change_columns(
+            |layout, settings, extra| layout.toggle(id, settings, extra),
+            cx,
+        );
+    }
+
+    /// Pone la columna `moved` en el sitio de `target`.
+    pub fn move_column(&mut self, moved: &ColumnId, target: &ColumnId, cx: &mut Context<Self>) {
+        self.change_columns(
+            |layout, settings, extra| layout.move_column(moved, target, settings, extra),
+            cx,
+        );
+    }
+
+    /// Fija el ancho (al 100 % de zoom) de una columna.
+    pub fn set_column_width(&mut self, id: &ColumnId, width: f32, cx: &mut Context<Self>) {
+        self.change_columns(|layout, _, _| layout.set_width(id, width), cx);
+    }
+
+    /// Vuelve a las columnas de las preferencias en este repo.
+    pub fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.change_columns(|layout, _, _| *layout = ColumnLayout::default(), cx);
+    }
+
+    /// Empieza a renombrar en su fila el stash `index` (GRAPH-05).
+    pub fn edit_stash(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.repo.read(cx).snapshot().and_then(|s| {
+            s.refs
+                .stashes
+                .iter()
+                .find(|st| st.index == index)
+                .map(|st| st.message.clone())
+        }) else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(message.clone(), window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.finish_stash_edit(true, window, cx),
+                InputEvent::Blur => this.finish_stash_edit(false, window, cx),
+                InputEvent::Change | InputEvent::Focus => {}
+            },
+        );
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.stash_edit = Some(StashEdit {
+            index,
+            original: message,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Stash que se está renombrando.
+    pub fn editing_stash(&self) -> Option<usize> {
+        self.stash_edit.as_ref().map(|e| e.index)
+    }
+
+    /// Termina de renombrar: con `save`, si el texto cambió, avisa al
+    /// workspace para que lo guarde.
+    pub fn finish_stash_edit(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.stash_edit.take() else {
+            return;
+        };
+        let message = edit.input.read(cx).value().trim().to_owned();
+        if save && !message.is_empty() && message != edit.original {
+            cx.emit(GraphViewEvent::RenameStash {
+                index: edit.index,
+                message,
+            });
+        }
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -601,6 +789,10 @@ impl GraphView {
     }
 
     fn on_clear_search(&mut self, _: &ClearSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stash_edit.is_some() {
+            self.finish_stash_edit(false, window, cx);
+            return;
+        }
         // Sin búsqueda, Esc sigue su camino (cerrar el panel o la vista).
         if self.search.read(cx).value().is_empty() && !self.search_focused(window, cx) {
             cx.propagate();
@@ -637,12 +829,19 @@ impl GraphView {
             )),
         };
         let no_matches = self.matches.is_empty();
-        let authors = snapshot.map_or_else(Vec::new, |s| search::authors(&s.items, AUTHOR_LIMIT));
-        let author_label = self
-            .author
-            .as_ref()
-            .and_then(|email| authors.iter().find(|a| a.email == *email))
-            .map_or_else(|| t("graph.all_authors"), |a| a.name.clone());
+        let (people, domains) = snapshot.map_or_else(Default::default, |s| {
+            search::author_groups(&s.items, AUTHOR_LIMIT)
+        });
+        let author_label = self.author.as_ref().map_or_else(
+            || t("graph.all_authors"),
+            |group| {
+                // Un correo suelto (desde fuera) se muestra con su nombre.
+                people
+                    .iter()
+                    .find(|p| !group.domain && p.emails == group.emails)
+                    .map_or_else(|| group.label.clone(), |p| p.label.clone())
+            },
+        );
         let filtering = self.repo.read(cx).filter().is_active();
         // GRAPH-12: rama fijada en el carril 0.
         let pinned = self.repo.read(cx).pinned().and_then(|key| match key {
@@ -772,24 +971,42 @@ impl GraphView {
                             PopupMenuItem::new(t("graph.all_authors"))
                                 .checked(current.is_none())
                                 .on_click(move |_, _, cx| {
-                                    view_all
-                                        .update(cx, |this, cx| this.set_author_filter(None, cx));
+                                    view_all.update(cx, |this, cx| this.set_author_group(None, cx));
                                 }),
                         );
-                        menu = menu.separator();
-                        for author in &authors {
+                        let item = |group: &AuthorGroup| {
                             let view = view.clone();
-                            let email = author.email.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{} ({})", author.name, author.commits))
-                                    .checked(current.as_deref() == Some(author.email.as_str()))
-                                    .on_click(move |_, _, cx| {
-                                        let email = email.clone();
-                                        view.update(cx, |this, cx| {
-                                            this.set_author_filter(Some(email), cx);
-                                        });
-                                    }),
-                            );
+                            let chosen = group.clone();
+                            let label = if group.domain || group.emails.len() < 2 {
+                                format!("{} ({})", group.label, group.commits)
+                            } else {
+                                t_with(
+                                    "graph.author_emails",
+                                    &[
+                                        ("name", &group.label),
+                                        ("emails", &group.emails.len().to_string()),
+                                        ("commits", &group.commits.to_string()),
+                                    ],
+                                )
+                            };
+                            PopupMenuItem::new(label)
+                                .checked(current.as_ref().is_some_and(|c| c.emails == group.emails))
+                                .on_click(move |_, _, cx| {
+                                    let chosen = chosen.clone();
+                                    view.update(cx, |this, cx| {
+                                        this.set_author_group(Some(chosen), cx);
+                                    });
+                                })
+                        };
+                        menu = menu.separator();
+                        for person in &people {
+                            menu = menu.item(item(person));
+                        }
+                        if !domains.is_empty() {
+                            menu = menu.separator().label(t("graph.author_domains"));
+                            for domain in &domains {
+                                menu = menu.item(item(domain));
+                            }
                         }
                         menu
                     })
@@ -800,6 +1017,7 @@ impl GraphView {
                     let store = self.avatars.read(cx);
                     (store.enabled(), store.network())
                 };
+                let columns = self.columns();
                 Button::new("graph-columns")
                     .xsmall()
                     .ghost()
@@ -830,34 +1048,28 @@ impl GraphView {
                                     },
                                 )
                             };
-                        menu.item(toggle("graph.col.refs", settings.show_refs, |s| {
-                            s.show_refs = !s.show_refs;
-                        }))
-                        .item(toggle("graph.col.author", settings.show_author, |s| {
-                            s.show_author = !s.show_author;
-                        }))
-                        .item(toggle("graph.col.date", settings.show_date, |s| {
-                            s.show_date = !s.show_date;
-                        }))
-                        .item(toggle("graph.col.sha", settings.show_sha, |s| {
-                            s.show_sha = !s.show_sha;
-                        }))
-                        .separator()
-                        .item(toggle(
-                            "graph.highlight_on_hover",
-                            settings.highlight_on_hover,
-                            |s| s.highlight_on_hover = !s.highlight_on_hover,
-                        ))
-                        .item(toggle("graph.minimap", settings.show_minimap, |s| {
-                            s.show_minimap = !s.show_minimap;
-                        }))
-                        .separator()
-                        .item(avatar_toggle("graph.avatars", avatars, (!avatars, network)))
-                        .item(avatar_toggle(
-                            "graph.remote_avatars",
-                            network,
-                            (avatars || !network, !network),
-                        ))
+                        column_items(menu, &view, &columns)
+                            .separator()
+                            .item(toggle(
+                                "graph.highlight_on_hover",
+                                settings.highlight_on_hover,
+                                |s| s.highlight_on_hover = !s.highlight_on_hover,
+                            ))
+                            .item(toggle("graph.minimap", settings.show_minimap, |s| {
+                                s.show_minimap = !s.show_minimap;
+                            }))
+                            .item(toggle(
+                                "graph.hide_ambiguous",
+                                settings.hide_ambiguous_refs,
+                                |s| s.hide_ambiguous_refs = !s.hide_ambiguous_refs,
+                            ))
+                            .separator()
+                            .item(avatar_toggle("graph.avatars", avatars, (!avatars, network)))
+                            .item(avatar_toggle(
+                                "graph.remote_avatars",
+                                network,
+                                (avatars || !network, !network),
+                            ))
                     })
             })
     }
@@ -978,16 +1190,62 @@ impl GraphView {
         )
     }
 
-    fn render_header(&self, graph_width: Pixels, cx: &App) -> impl IntoElement {
-        let cell = |w: Option<gpui::Length>, key: &str| {
-            let d = div().px_2().truncate().child(t(key));
-            match w {
-                Some(w) => d.w(w).flex_shrink_0(),
-                None => d.flex_1().min_w_0(),
-            }
-        };
-        let s = &self.settings;
+    fn render_header(&self, graph_width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = self.columns();
+        let view = cx.entity();
+        let menu_columns = columns.clone();
+        let cells: Vec<gpui::AnyElement> = columns
+            .iter()
+            .filter(|c| c.visible)
+            .map(|column| {
+                let id = column.id.clone();
+                let key = id.key();
+                let title = column_title(&id, &self.extra_columns);
+                let cell = div()
+                    .id(SharedString::from(format!("graph-col-{key}")))
+                    .relative()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .cursor_grab()
+                    .on_drag(
+                        DraggedColumn {
+                            id: id.clone(),
+                            title: title.clone(),
+                        },
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
+                    .drag_over::<DraggedColumn>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                    .on_drop(cx.listener({
+                        let id = id.clone();
+                        move |this, dragged: &DraggedColumn, _, cx| {
+                            this.move_column(&dragged.id, &id, cx);
+                        }
+                    }));
+                let cell = match (&id, column.width) {
+                    (ColumnId::Graph, _) => cell
+                        .w(graph_width)
+                        .flex_shrink_0()
+                        // Con uno o dos carriles el título no cabe: basta el icono.
+                        .when(graph_width < px(GRAPH_TITLE_MIN), |this| {
+                            this.child(Icon::new(IconName::GitCommitHorizontal).xsmall())
+                        })
+                        .when(graph_width >= px(GRAPH_TITLE_MIN), |this| {
+                            this.child(div().truncate().child(title))
+                        }),
+                    (_, Some(width)) => cell
+                        .w(crate::column(width))
+                        .flex_shrink_0()
+                        .child(div().truncate().child(title))
+                        .child(Self::render_resize_handle(&id, width, cx)),
+                    (_, None) => cell.flex_1().min_w_0().child(div().truncate().child(title)),
+                };
+                cell.into_any_element()
+            })
+            .collect();
         h_flex()
+            .id("graph-header")
             .h(px(24.))
             .flex_shrink_0()
             .text_xs()
@@ -995,41 +1253,64 @@ impl GraphView {
             .bg(cx.theme().table_head)
             .border_b_1()
             .border_color(cx.theme().border)
-            .when(s.show_refs, |this| {
-                this.child(cell(Some(px(REFS_WIDTH).into()), "graph.col.refs"))
-            })
-            .child(
-                div()
-                    .w(graph_width)
-                    .flex_shrink_0()
-                    .px_2()
-                    .truncate()
-                    // Con uno o dos carriles el título no cabe: basta el icono.
-                    .when(graph_width < px(GRAPH_TITLE_MIN), |this| {
-                        this.child(Icon::new(IconName::GitCommitHorizontal).xsmall())
+            .children(cells)
+            .on_drag_move(cx.listener(
+                |this, event: &gpui::DragMoveEvent<ResizeColumn>, window, cx| {
+                    let Some((id, start_x, start_width)) = this.resize_origin.clone() else {
+                        return;
+                    };
+                    if event.drag(cx).0 != id {
+                        return;
+                    }
+                    // Los anchos se guardan al 100 % de zoom.
+                    let scale = f32::from(window.rem_size()) / 16.0;
+                    let delta = f32::from(event.event.position.x - start_x) / scale.max(0.1);
+                    this.columns.set_width(&id, start_width + delta);
+                    cx.notify();
+                },
+            ))
+            .context_menu(move |menu, _, _| {
+                column_items(menu, &view, &menu_columns).separator().item({
+                    let view = view.clone();
+                    PopupMenuItem::new(t("graph.columns_reset")).on_click(move |_, _, cx| {
+                        view.update(cx, GraphView::reset_columns);
                     })
-                    .when(graph_width >= px(GRAPH_TITLE_MIN), |this| {
-                        this.child(t("graph.col.graph"))
-                    }),
+                })
+            })
+    }
+
+    /// Borde derecho de una columna: se arrastra para cambiar su ancho.
+    fn render_resize_handle(id: &ColumnId, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = id.key();
+        let origin_id = id.clone();
+        div()
+            .id(SharedString::from(format!("graph-col-resize-{key}")))
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(6.))
+            .occlude()
+            .cursor_col_resize()
+            .hover(|s| s.bg(cx.theme().border))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                    this.resize_origin = Some((origin_id.clone(), event.position.x, width));
+                }),
             )
-            .child(cell(None, "graph.col.message"))
-            .when(s.show_author, |this| {
-                this.child(cell(Some(column(AUTHOR_WIDTH).into()), "graph.col.author"))
+            .on_drag(ResizeColumn(id.clone()), |dragged, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| dragged.clone())
             })
-            .when(s.show_date, |this| {
-                this.child(cell(Some(column(DATE_WIDTH).into()), "graph.col.date"))
-            })
-            .when(s.show_sha, |this| {
-                this.child(cell(Some(column(SHA_WIDTH).into()), "graph.col.sha"))
-            })
-            .children(self.extra_columns.iter().map(|c| {
-                div()
-                    .w(px(c.width))
-                    .flex_shrink_0()
-                    .px_2()
-                    .truncate()
-                    .child(c.title.clone())
-            }))
+    }
+
+    /// Fin de un cambio de ancho: se guarda.
+    fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resize_origin.take().is_some() {
+            cx.emit(GraphViewEvent::ColumnsChanged(self.columns.clone()));
+            cx.notify();
+        }
     }
 
     fn render_message(text: &str, cx: &App) -> gpui::Div {
@@ -1102,6 +1383,14 @@ struct RowContext {
     view: Entity<GraphView>,
     row_menu: Option<RowMenu>,
     extra_columns: Vec<ExtraColumn>,
+    /// Columnas visibles, en orden.
+    columns: Vec<Column>,
+    /// Nombres de refs con ambigüedad (GRAPH-22).
+    ambiguous: std::collections::HashSet<String>,
+    /// Icono y nombre del proveedor de cada remoto (GRAPH-04).
+    remotes: std::collections::HashMap<String, (IconName, Option<&'static str>)>,
+    /// Stash que se renombra en su fila y su campo.
+    stash_edit: Option<(usize, Entity<InputState>)>,
     avatars: Entity<AvatarStore>,
     repo: Entity<Repository>,
     settings: GraphSettings,
@@ -1147,6 +1436,7 @@ impl Render for GraphView {
             .on_action(cx.listener(Self::on_show_all))
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_clear_search))
+            .on_drop(cx.listener(|this, _: &ResizeColumn, _, cx| this.finish_resize(cx)))
             .size_full()
             .bg(cx.theme().background)
             .child(self.render_toolbar(snapshot.as_ref(), cx));
@@ -1169,10 +1459,27 @@ impl Render for GraphView {
         let matches = self.matches.clone();
         let author = self.author.clone();
         let hovered = self.hovered_row;
+        let ambiguous = snapshot.refs.ambiguous_names();
+        let hide_ambiguous = self.settings.hide_ambiguous_refs;
         let ctx = std::rc::Rc::new(RowContext {
             view: cx.entity(),
             row_menu: self.row_menu.clone(),
             extra_columns: self.extra_columns.clone(),
+            columns: self.columns().into_iter().filter(|c| c.visible).collect(),
+            remotes: snapshot
+                .refs
+                .remotes
+                .iter()
+                .map(|r| {
+                    let url = r.url.as_deref();
+                    (
+                        r.name.clone(),
+                        (remote_icon(url), url.and_then(provider_name)),
+                    )
+                })
+                .collect(),
+            ambiguous: ambiguous.clone(),
+            stash_edit: self.stash_edit.as_ref().map(|e| (e.index, e.input.clone())),
             avatars: self.avatars.clone(),
             repo: self.repo.clone(),
             settings: self.settings.clone(),
@@ -1196,17 +1503,20 @@ impl Render for GraphView {
                             ctx.avatars
                                 .update(cx, |store, cx| store.request(&c.author.email, cx));
                         }
-                        let labels = item
+                        let mut labels = item
                             .oid()
                             .and_then(|oid| list_snapshot.labels.get(&oid).cloned())
                             .unwrap_or_default();
+                        if hide_ambiguous {
+                            labels.retain(|l| !ambiguous.contains(&l.name));
+                        }
                         let owner = list_snapshot.owner_of(ix);
                         let is_selected = selected == Some(item.node_id());
                         // El commit seleccionado nunca se atenúa.
                         let dimmed = !is_selected
                             && ((has_query && matches.binary_search(&ix).is_err())
                                 || author.as_ref().is_some_and(|a| {
-                                    search::author_email(&item).as_ref() != Some(a)
+                                    search::author_email(&item).is_none_or(|e| !a.contains(&e))
                                 })
                                 || highlight
                                     .as_ref()
@@ -1245,7 +1555,7 @@ impl Render for GraphView {
                 this.child(self.render_minimap(&snapshot, selected, cx))
             });
         base.children(self.render_commit_graph_banner(&snapshot, cx))
-            .child(self.render_header(graph_width, cx))
+            .child(self.render_header(graph_width, cx).into_any_element())
             .child(body)
             .children(Self::render_footer(&snapshot, cx))
     }
@@ -1303,8 +1613,6 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         }),
         _ => None,
     };
-    let s = &ctx.settings;
-
     h_flex()
         .id(("graph-row", ix))
         .role(gpui::Role::ListBoxOption)
@@ -1373,69 +1681,79 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                 }
             });
         })
-        .when(s.show_refs, |this| {
-            this.child(render_labels(data, node_color, ctx, cx))
-        })
-        .child(render_graph_cell(
-            &data.row,
-            &data.item,
-            avatar,
-            ctx.graph_width,
-            ctx.row_height,
-            ctx.dark,
-            theme.background,
-        ))
-        .child(GraphView::render_message(&message, cx).when(muted, |this| {
-            this.text_color(theme.muted_foreground).italic()
-        }))
-        .when(s.show_author, |this| {
-            this.child(
-                div()
-                    .w(column(AUTHOR_WIDTH))
+        .children(ctx.columns.iter().map(|col| {
+            let width = col.width.map(column);
+            let text_cell = |text: String| {
+                let cell = div()
                     .flex_shrink_0()
                     .px_2()
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(author),
-            )
-        })
-        .when(s.show_date, |this| {
-            this.child(
-                div()
-                    .w(column(DATE_WIDTH))
-                    .flex_shrink_0()
-                    .px_2()
-                    .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(when),
-            )
-        })
-        .when(s.show_sha, |this| {
-            this.child(
-                div()
-                    .w(column(SHA_WIDTH))
-                    .flex_shrink_0()
-                    .px_2()
-                    .truncate()
+                    .child(text);
+                match width {
+                    Some(w) => cell.w(w),
+                    None => cell,
+                }
+            };
+            match &col.id {
+                ColumnId::Refs => {
+                    render_labels(data, node_color, width, ctx, cx).into_any_element()
+                }
+                ColumnId::Graph => render_graph_cell(
+                    &data.row,
+                    &data.item,
+                    avatar.clone(),
+                    ctx.graph_width,
+                    ctx.row_height,
+                    ctx.dark,
+                    theme.background,
+                )
+                .into_any_element(),
+                ColumnId::Message => match (&data.item, &ctx.stash_edit) {
+                    (GraphItem::Stash(stash), Some((index, input))) if stash.index == *index => {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_1()
+                            .child(Input::new(input).xsmall())
+                            .into_any_element()
+                    }
+                    (GraphItem::Stash(stash), _) => {
+                        let index = stash.index;
+                        let view = ctx.view.clone();
+                        GraphView::render_message(&message, cx)
+                            .id(("stash-message", ix))
+                            .text_color(theme.muted_foreground)
+                            .italic()
+                            .on_click(move |event, window, cx| {
+                                if event.click_count() >= 2 {
+                                    view.update(cx, |this, cx| this.edit_stash(index, window, cx));
+                                }
+                            })
+                            .into_any_element()
+                    }
+                    _ => GraphView::render_message(&message, cx)
+                        .when(muted, |this| {
+                            this.text_color(theme.muted_foreground).italic()
+                        })
+                        .into_any_element(),
+                },
+                ColumnId::Author => text_cell(author.clone()).into_any_element(),
+                ColumnId::Date => text_cell(when.clone()).into_any_element(),
+                ColumnId::Sha => text_cell(sha.clone())
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(sha),
-            )
-        })
-        .children(ctx.extra_columns.iter().map(|c| {
-            let text = data
-                .item
-                .oid()
-                .and_then(|oid| c.cells.get(&oid).cloned())
-                .unwrap_or_default();
-            div()
-                .w(px(c.width))
-                .flex_shrink_0()
-                .px_2()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(text)
+                    .into_any_element(),
+                ColumnId::Extra(title) => {
+                    let text = ctx
+                        .extra_columns
+                        .iter()
+                        .find(|c| c.title.as_ref() == title)
+                        .and_then(|c| data.item.oid().and_then(|oid| c.cells.get(&oid).cloned()))
+                        .unwrap_or_default();
+                    text_cell(text.to_string()).into_any_element()
+                }
+            }
         }))
         .map(|row| match ctx.row_menu.clone() {
             Some(menu) => {
@@ -1456,9 +1774,97 @@ fn label_icon(label: &RefLabel) -> IconName {
     }
 }
 
+/// Título de una columna en la cabecera y en los menús.
+fn column_title(id: &ColumnId, extra: &[ExtraColumn]) -> SharedString {
+    match id {
+        ColumnId::Refs => t("graph.col.refs").into(),
+        ColumnId::Graph => t("graph.col.graph").into(),
+        ColumnId::Message => t("graph.col.message").into(),
+        ColumnId::Author => t("graph.col.author").into(),
+        ColumnId::Date => t("graph.col.date").into(),
+        ColumnId::Sha => t("graph.col.sha").into(),
+        ColumnId::Extra(title) => extra
+            .iter()
+            .find(|c| c.title.as_ref() == title)
+            .map_or_else(|| title.clone().into(), |c| c.title.clone()),
+    }
+}
+
+/// Una casilla por columna (menos el mensaje, que siempre se ve) para
+/// mostrarla u ocultarla en este repo, también las de los plugins.
+fn column_items(menu: PopupMenu, view: &Entity<GraphView>, columns: &[Column]) -> PopupMenu {
+    let extra: Vec<ExtraColumn> = Vec::new();
+    columns
+        .iter()
+        .filter(|c| c.id.can_hide())
+        .fold(menu, |menu, column| {
+            let view = view.clone();
+            let id = column.id.clone();
+            let title = match &id {
+                ColumnId::Extra(title) => SharedString::from(title.clone()),
+                other => column_title(other, &extra),
+            };
+            menu.item(PopupMenuItem::new(title).checked(column.visible).on_click(
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.toggle_column(&id, cx));
+                },
+            ))
+        })
+}
+
+/// Icono de un remoto según el proveedor de su URL (GRAPH-04).
+fn remote_icon(url: Option<&str>) -> IconName {
+    let Some(url) = url.map(str::to_ascii_lowercase) else {
+        return IconName::Cloud;
+    };
+    // Rutas locales y `file://`: otro repo del disco.
+    if url.starts_with('/') || url.starts_with("file:") || url.starts_with('.') {
+        return IconName::HardDrive;
+    }
+    if url.contains("github") {
+        IconName::Github
+    } else if url.contains("gitlab")
+        || url.contains("bitbucket")
+        || url.contains("dev.azure.com")
+        || url.contains("visualstudio.com")
+        || url.contains("gitea")
+        || url.contains("codeberg")
+        || url.contains("forgejo")
+    {
+        IconName::Server
+    } else {
+        IconName::Cloud
+    }
+}
+
+/// Nombre del proveedor de una URL, para el tooltip del icono.
+fn provider_name(url: &str) -> Option<&'static str> {
+    let url = url.to_ascii_lowercase();
+    [
+        ("github", "GitHub"),
+        ("gitlab", "GitLab"),
+        ("bitbucket", "Bitbucket"),
+        ("dev.azure.com", "Azure DevOps"),
+        ("visualstudio.com", "Azure DevOps"),
+        ("codeberg", "Codeberg"),
+        ("gitea", "Gitea"),
+        ("forgejo", "Forgejo"),
+    ]
+    .into_iter()
+    .find(|(needle, _)| url.contains(needle))
+    .map(|(_, name)| name)
+}
+
 /// Etiqueta principal con el color del carril y «+N» si hay más. Sin
 /// etiquetas propias, muestra traslúcida la rama dueña (etiqueta fantasma).
-fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> impl IntoElement {
+#[allow(clippy::too_many_lines, reason = "render declarativo de las etiquetas")]
+fn render_labels(
+    data: &RowData,
+    color: Hsla,
+    width: Option<gpui::Rems>,
+    ctx: &RowContext,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let ghost = data.labels.is_empty() && data.ghost.is_some();
     let main = data.labels.first().or(data.ghost.as_ref());
@@ -1476,6 +1882,33 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
         let highlight = ctx.settings.highlight_on_hover;
         let view = ctx.view.clone();
         let activated = label.clone();
+        let ambiguous = !ghost && ctx.ambiguous.contains(&label.name);
+        // Icono del proveedor en las ramas remotas y en la marca de la
+        // remota unida a la local.
+        let remote_of = |name: &str| {
+            ctx.remotes
+                .get(name)
+                .map_or(IconName::Cloud, |(icon, _)| *icon)
+        };
+        let icon = match label.kind {
+            RefKind::RemoteBranch => label
+                .name
+                .split_once('/')
+                .map_or(IconName::Cloud, |(remote, _)| remote_of(remote)),
+            _ => label_icon(label),
+        };
+        let merged_icon = label.merged_remote.as_deref().map(remote_of);
+        let tip: Option<SharedString> = if ambiguous {
+            Some(t_with("graph.ambiguous_ref", &[("name", &label.name)]).into())
+        } else {
+            let remote = match label.kind {
+                RefKind::RemoteBranch => label.name.split_once('/').map(|(r, _)| r),
+                _ => label.merged_remote.as_deref(),
+            };
+            remote
+                .and_then(|r| ctx.remotes.get(r).and_then(|(_, p)| p.map(|p| (r, p))))
+                .map(|(remote, provider)| format!("{} · {remote} ({provider})", label.name).into())
+        };
         h_flex()
             .id(("ref-pill", data.ix))
             .min_w_0()
@@ -1494,9 +1927,21 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
                     repo.update(cx, |repo, cx| repo.set_highlight(name, cx));
                 })
             })
-            .child(Icon::new(label_icon(label)).xsmall().text_color(color))
-            .when(label.merged_remote.is_some(), |this| {
-                this.child(Icon::new(IconName::Cloud).xsmall().text_color(color))
+            .child(Icon::new(icon).xsmall().text_color(color))
+            .when_some(merged_icon, |this, icon| {
+                this.child(Icon::new(icon).xsmall().text_color(color))
+            })
+            .when(ambiguous, |this| {
+                this.child(
+                    Icon::new(IconName::TriangleAlert)
+                        .xsmall()
+                        .text_color(cx.theme().warning),
+                )
+            })
+            .when_some(tip, |this, tip| {
+                this.tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
             })
             .when(label.is_head && !ghost, |this| {
                 this.child(Icon::new(IconName::Check).xsmall().text_color(color))
@@ -1522,7 +1967,7 @@ fn render_labels(data: &RowData, color: Hsla, ctx: &RowContext, cx: &App) -> imp
         .join("\n")
         .into();
     h_flex()
-        .w(px(REFS_WIDTH))
+        .when_some(width, gpui::Styled::w)
         .flex_shrink_0()
         .px_2()
         .gap_1()
@@ -1548,6 +1993,7 @@ fn lane_x(origin: Pixels, lane: u16) -> Pixels {
 
 /// Celda del grafo: líneas pintadas en un canvas y el nodo encima.
 /// Lo que se pinta dentro del nodo de un commit.
+#[derive(Clone)]
 enum NodeAvatar {
     Initials(String),
     Image(Arc<gpui::Image>),

@@ -354,6 +354,13 @@ impl Workspace {
                             |s, v| s.general.restore_tabs = v,
                         ),
                     ))
+                    .item(item(
+                        "prefs.general.confirm_trash_repo",
+                        f.switch(
+                            |s| s.general.confirm_trash_repo,
+                            |s, v| s.general.confirm_trash_repo = v,
+                        ),
+                    ))
                     .item(described(
                         "prefs.general.auto_fetch",
                         f.number(
@@ -523,6 +530,13 @@ impl Workspace {
                     .item(item(
                         "prefs.graph.minimap",
                         f.switch(|s| s.graph.show_minimap, |s, v| s.graph.show_minimap = v),
+                    ))
+                    .item(item(
+                        "prefs.graph.hide_ambiguous",
+                        f.switch(
+                            |s| s.graph.hide_ambiguous_refs,
+                            |s, v| s.graph.hide_ambiguous_refs = v,
+                        ),
                     )),
             )
             .group(
@@ -533,6 +547,7 @@ impl Workspace {
                         f.choice(
                             options(&[
                                 ("unified", "prefs.diff.unified"),
+                                ("inline", "prefs.diff.inline"),
                                 ("split", "prefs.diff.split"),
                             ]),
                             |s| variant_key(&s.diff.layout),

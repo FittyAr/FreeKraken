@@ -23,6 +23,7 @@ use gpui::{
 };
 
 use crate::Workspace;
+use crate::left_sections::PanelRows;
 use crate::ref_menu::{GitflowItem, RefMenu, ref_menu};
 use crate::tree::{TreeRow, flatten};
 use freekraken_graph_view::{DraggedCommit, DraggedRef, DropTarget};
@@ -198,7 +199,7 @@ impl Workspace {
             );
         };
 
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut rows = PanelRows::default();
         self.local_section(&snapshot, &filter, &mut rows, cx);
         self.remote_section(&snapshot, &filter, &mut rows, cx);
         self.hosting_sections(&filter, &mut rows, cx);
@@ -305,15 +306,7 @@ impl Workspace {
                         .cleanable(true),
                 ),
             )
-            .child(
-                v_flex()
-                    .id("left-panel-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pb_2()
-                    .children(rows),
-            )
+            .child(self.render_sections(rows, cx))
     }
 
     /// Filas de la sección «Gitflow»: inicializar o empezar ramas, y las
@@ -370,7 +363,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> (bool, AnyElement) {
         let key = format!("section:{id}");
-        let expanded = !self.collapsed.contains(&key);
+        let maximized = self.maximized_section.as_deref() == Some(id);
+        let expanded = self.section_visible(id) && (maximized || !self.collapsed.contains(&key));
         let group = SharedString::from(key.clone());
         let filter_key = match id {
             "local" => Some(RefKey::AllLocals),
@@ -426,8 +420,20 @@ impl Workspace {
             .children(buttons)
             .children(add_issue)
             .children(add_remote)
+            .children(self.restore_button(id, cx))
             .child(count.to_string())
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_collapsed(key.clone(), cx)))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                // Doble clic: maximizar o restaurar la sección.
+                if event.click_count() >= 2 {
+                    this.toggle_maximize_section(id, cx);
+                } else {
+                    this.toggle_collapsed(key.clone(), cx);
+                }
+            }))
+            .context_menu({
+                let view = cx.entity();
+                move |menu, _, cx| Workspace::section_menu(menu, id, &view, cx)
+            })
             .into_any_element();
         (expanded, header)
     }
@@ -628,7 +634,7 @@ impl Workspace {
         tree: Vec<TreeRow>,
         base_depth: usize,
         mut leaf_for: impl FnMut(usize, String) -> Leaf,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut PanelRows,
         cx: &mut Context<Self>,
     ) {
         for row in tree {
@@ -660,7 +666,7 @@ impl Workspace {
         &self,
         snapshot: &RepoSnapshot,
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut PanelRows,
         cx: &mut Context<Self>,
     ) {
         let branches = &snapshot.refs.branches;
@@ -671,11 +677,14 @@ impl Workspace {
         }
         let (expanded, header) = self.section_header("local", "left.local", branches.len(), cx);
         let highlight = self.tutorial_highlights(crate::tutorial::TutorialTarget::Branches, cx);
-        rows.push(if highlight {
-            crate::tutorial::highlight(div().child(header), true, cx).into_any_element()
-        } else {
-            header
-        });
+        rows.header(
+            "local",
+            if highlight {
+                crate::tutorial::highlight(div().child(header), true, cx).into_any_element()
+            } else {
+                header
+            },
+        );
         if !expanded {
             return;
         }
@@ -716,7 +725,7 @@ impl Workspace {
         &self,
         snapshot: &RepoSnapshot,
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut PanelRows,
         cx: &mut Context<Self>,
     ) {
         let remote_branches: Vec<_> = snapshot
@@ -738,7 +747,7 @@ impl Workspace {
         }
         let (expanded, header) =
             self.section_header("remote", "left.remote", remote_branches.len(), cx);
-        rows.push(header);
+        rows.header("remote", header);
         if !expanded {
             return;
         }
@@ -812,7 +821,7 @@ impl Workspace {
         icon: IconName,
         items: &[(&str, Oid)],
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut PanelRows,
         cx: &mut Context<Self>,
     ) {
         if items.is_empty() {
@@ -824,7 +833,7 @@ impl Workspace {
             return;
         }
         let (expanded, header) = self.section_header(id, label_key, items.len(), cx);
-        rows.push(header);
+        rows.header(id, header);
         if expanded {
             self.push_tree(
                 id,
@@ -848,7 +857,7 @@ impl Workspace {
         label_key: &str,
         items: Vec<Leaf>,
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut PanelRows,
         cx: &mut Context<Self>,
     ) {
         if items.is_empty() {
@@ -864,7 +873,7 @@ impl Workspace {
             return;
         }
         let (expanded, header) = self.section_header(id, label_key, total, cx);
-        rows.push(header);
+        rows.header(id, header);
         if expanded {
             for (ix, leaf) in items.into_iter().enumerate() {
                 let row_id = SharedString::from(format!("{id}-{ix}"));

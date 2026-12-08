@@ -232,6 +232,28 @@ pub fn set_missing(db: &Database, id: i32, missing: bool) -> Result<()> {
     })
 }
 
+/// Cambia la carpeta del repo `id` (se movió de sitio) y lo marca como
+/// presente. Si ya hay otro repo registrado en `path`, se borra ese: el
+/// que se conserva es el que tiene alias, grupos y ajustes.
+pub fn set_path(db: &Database, id: i32, path: &Path) -> Result<()> {
+    let path = path.to_string_lossy();
+    db.transaction(|conn| {
+        diesel::delete(
+            repositories::table
+                .filter(repositories::path.eq(path.as_ref()))
+                .filter(repositories::id.ne(id)),
+        )
+        .execute(conn)?;
+        diesel::update(repositories::table.find(id))
+            .set((
+                repositories::path.eq(path.as_ref()),
+                repositories::missing.eq(false),
+            ))
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
 pub fn remove(db: &Database, id: i32) -> Result<()> {
     db.with(|conn| {
         diesel::delete(repositories::table.find(id)).execute(conn)?;
@@ -342,5 +364,23 @@ mod tests {
 
         remove(&db, repo.id).unwrap();
         assert!(recent(&db, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_path_moves_the_repo_and_replaces_a_duplicate() {
+        let db = Database::open_in_memory().unwrap();
+        let old = touch(&db, Path::new("/code/viejo")).unwrap();
+        set_alias(&db, old.id, Some("Proyecto")).unwrap();
+        set_missing(&db, old.id, true).unwrap();
+        // La carpeta nueva ya se había abierto por su cuenta.
+        touch(&db, Path::new("/code/nuevo")).unwrap();
+
+        set_path(&db, old.id, Path::new("/code/nuevo")).unwrap();
+        let all = all(&db).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, old.id);
+        assert_eq!(all[0].path, "/code/nuevo");
+        assert_eq!(all[0].display_name(), "Proyecto");
+        assert!(!all[0].missing);
     }
 }

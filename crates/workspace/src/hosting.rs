@@ -514,7 +514,7 @@ impl Workspace {
     pub(crate) fn hosting_sections(
         &self,
         filter: &str,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut crate::left_sections::PanelRows,
         cx: &mut Context<Self>,
     ) {
         let Some(hosting) = self.active_hosting() else {
@@ -527,7 +527,7 @@ impl Workspace {
                 return;
             }
             let (expanded, header) = self.section_header("pulls", "left.pulls", 0, cx);
-            rows.push(header);
+            rows.header("pulls", header);
             if expanded {
                 rows.push(
                     hint_row(
@@ -550,7 +550,7 @@ impl Workspace {
             .ready()
             .map_or_default(|list| list.iter().filter(|i| filter.matches_issue(i)).collect());
         let (expanded, header) = self.section_header("pulls", "left.pulls", pulls.len(), cx);
-        rows.push(header);
+        rows.header("pulls", header);
         if expanded && hosting.auth_failed {
             let user = hosting.account.as_ref().map_or("", |a| a.username.as_str());
             rows.push(
@@ -595,7 +595,7 @@ impl Workspace {
             }
         }
         let (expanded, header) = self.section_header("issues", "left.issues", issues.len(), cx);
-        rows.push(header);
+        rows.header("issues", header);
         if expanded && hosting.issues_unsupported {
             rows.push(
                 hint_row(

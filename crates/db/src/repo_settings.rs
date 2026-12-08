@@ -9,6 +9,13 @@ use crate::{Database, Result};
 /// Rama objetivo de la predicción de conflictos (OP-14).
 pub const PREDICTION_TARGET: &str = "prediction_target";
 
+/// URL del remoto principal, para volver a clonar el repo si su carpeta
+/// desaparece (REPO-07).
+pub const REMOTE_URL: &str = "remote_url";
+
+/// Orden, ancho y visibilidad de las columnas del grafo, en JSON (GRAPH-03).
+pub const GRAPH_COLUMNS: &str = "graph_columns";
+
 /// Valor de `setting` en el repo `repository_id`.
 pub fn get(db: &Database, repository_id: i32, setting: &str) -> Result<Option<String>> {
     db.with(|conn| {

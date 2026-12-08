@@ -151,6 +151,33 @@ impl RefsSnapshot {
         tips
     }
 
+    /// Nombres cortos que Git no resuelve de forma única (GRAPH-22): una
+    /// rama local que se llama igual que un tag (`v1.0`) o que una rama
+    /// remota (`origin/main`). `git checkout v1.0` o `git log origin/main`
+    /// eligen una de ellas y avisan de la ambigüedad.
+    pub fn ambiguous_names(&self) -> std::collections::HashSet<String> {
+        let mut seen: HashMap<&str, u8> = HashMap::new();
+        let names = self
+            .branches
+            .iter()
+            .map(|b| b.name.clone())
+            .chain(self.tags.iter().map(|t| t.name.clone()))
+            .chain(
+                self.remote_branches
+                    .iter()
+                    .filter(|r| r.name != "HEAD")
+                    .map(RemoteBranch::short_name),
+            )
+            .collect::<Vec<_>>();
+        for name in &names {
+            *seen.entry(name.as_str()).or_default() += 1;
+        }
+        seen.into_iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    }
+
     /// Etiquetas por commit, ordenadas: HEAD, local, remota, tag.
     ///
     /// Una rama local y su upstream en el mismo commit se combinan en una sola
@@ -311,6 +338,29 @@ mod tests {
             worktrees: vec![],
             submodules: vec![],
         }
+    }
+
+    #[test]
+    fn ambiguous_names_collide_across_namespaces() {
+        let mut refs = snapshot();
+        assert!(refs.ambiguous_names().is_empty());
+        refs.branches.push(Branch {
+            name: "v1".into(),
+            target: oid(4),
+            upstream: None,
+            ahead_behind: None,
+            is_head: false,
+        });
+        refs.branches.push(Branch {
+            name: "origin/dev".into(),
+            target: oid(5),
+            upstream: None,
+            ahead_behind: None,
+            is_head: false,
+        });
+        let mut names: Vec<String> = refs.ambiguous_names().into_iter().collect();
+        names.sort();
+        assert_eq!(names, ["origin/dev", "v1"]);
     }
 
     #[test]

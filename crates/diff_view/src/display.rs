@@ -107,6 +107,7 @@ mod tests {
 
     fn diff() -> FileDiff {
         FileDiff {
+            submodule: false,
             path: "a.rs".into(),
             old_path: None,
             status: FileStatus::Modified,

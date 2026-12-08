@@ -119,6 +119,15 @@ pub struct StatusSummary {
     pub conflicted: u32,
 }
 
+/// Estado de un submódulo inicializado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmoduleState {
+    /// Commit que tiene sacado (`None` si su repo aún no tiene commits).
+    pub head: Option<Oid>,
+    /// Cambios sin confirmar dentro del submódulo.
+    pub changes: StatusSummary,
+}
+
 impl StatusSummary {
     pub fn is_clean(&self) -> bool {
         self.total() == 0
@@ -238,6 +247,14 @@ pub trait RepoReader: Send + Sync {
     /// de un historial grande tarda mucho más.
     fn has_commit_graph(&self) -> bool {
         true
+    }
+
+    /// Estado del submódulo de la carpeta `path` (relativa al árbol de
+    /// trabajo) para el diff de submódulos (DIFF-11): el commit que tiene
+    /// sacado y sus cambios sin confirmar. `None` si no está inicializado.
+    fn submodule_state(&self, path: &Path) -> Result<Option<SubmoduleState>> {
+        let _ = path;
+        Ok(None)
     }
 
     /// Archivos del árbol de `commit`, ordenados (para el buscador de

@@ -27,8 +27,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use freekraken_git::{
-    DiffLineKind, FULL_CONTEXT, FileDiff, FileStatus, GitError, LineSide, Oid, RepoReader, WipSide,
-    change_blocks, changes_between, partial_patch_picks,
+    DiffLineKind, FULL_CONTEXT, FileDiff, FileStatus, GitError, LineSide, Oid, RepoReader,
+    SubmoduleState, WipSide, change_blocks, changes_between, partial_patch_picks,
 };
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::{DiffLayout, DiffSettings, ImageDiffMode};
@@ -36,8 +36,8 @@ use freekraken_ui::ButtonHint as _;
 use freekraken_ui::{IconName, MinimapColors, MinimapMark};
 use gpui::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui::component::diff::{
-    Diff, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffLinePosition, DiffMode, DiffSide,
-    DiffSpanHighlight, DiffState,
+    Diff, DiffChangeIndicator, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator,
+    DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -172,12 +172,17 @@ pub enum DiffViewEvent {
         commit: Option<Oid>,
         base: Option<Oid>,
     },
+    /// Abrir el submódulo `path` (relativo al repo) en una pestaña.
+    OpenSubmodule(PathBuf),
 }
 
 enum Content {
     Loading,
     Text(Arc<FileDiff>),
     Binary(BinaryContent),
+    /// Un submódulo: commits antes y después y su estado en disco
+    /// (DIFF-11).
+    Submodule(Arc<FileDiff>, Option<SubmoduleState>),
     Failed(SharedString),
 }
 
@@ -189,6 +194,8 @@ struct Loaded {
     new_image: Option<Arc<Image>>,
     /// Los dos lados son punteros de Git LFS (o uno de ellos).
     lfs: Option<LfsInfo>,
+    /// Estado del submódulo en disco, si el archivo es un submódulo.
+    submodule: Option<SubmoduleState>,
     /// El diff se calculó sin los cambios de espacios.
     whitespace_hidden: bool,
 }
@@ -253,14 +260,28 @@ impl Focusable for DiffView {
 
 fn mode(layout: DiffLayout) -> DiffMode {
     match layout {
-        DiffLayout::Unified => DiffMode::Unified,
+        DiffLayout::Unified | DiffLayout::Inline => DiffMode::Unified,
         DiffLayout::Split => DiffMode::Split,
     }
 }
 
-/// Contexto visible: todo el archivo o las líneas configuradas.
+/// Contexto visible: todo el archivo (siempre en «Inline») o las líneas
+/// configuradas.
 fn context_lines(settings: &DiffSettings) -> Option<usize> {
-    (!settings.full_file).then(|| settings.clamped_context() as usize)
+    (!settings.full_file && settings.layout != DiffLayout::Inline)
+        .then(|| settings.clamped_context() as usize)
+}
+
+/// Cómo se marcan los fragmentos y las líneas cambiadas en cada modo:
+/// «Hunk» con la cabecera `@@` y signos; «Inline» con un separador fino y
+/// una barra de color, como un archivo corrido.
+fn decorations(layout: DiffLayout) -> (DiffHunkSeparator, DiffChangeIndicator) {
+    match layout {
+        DiffLayout::Inline => (DiffHunkSeparator::Simple, DiffChangeIndicator::Bars),
+        DiffLayout::Unified | DiffLayout::Split => {
+            (DiffHunkSeparator::Metadata, DiffChangeIndicator::Signs)
+        }
+    }
 }
 
 impl DiffView {
@@ -331,7 +352,9 @@ impl DiffView {
     /// Diff cargado, si es de texto o binario.
     pub fn file_diff(&self) -> Option<&FileDiff> {
         match &self.content {
-            Content::Text(diff) | Content::Binary(BinaryContent { diff, .. }) => Some(diff),
+            Content::Text(diff)
+            | Content::Binary(BinaryContent { diff, .. })
+            | Content::Submodule(diff, _) => Some(diff),
             Content::Loading | Content::Failed(_) => None,
         }
     }
@@ -426,6 +449,10 @@ impl DiffView {
         self.open_error = None;
         self.held = None;
         self.content = match result {
+            Ok(loaded) if loaded.diff.submodule => {
+                self.whitespace_hidden = false;
+                Content::Submodule(Arc::new(loaded.diff), loaded.submodule)
+            }
             Ok(loaded) if loaded.is_binary() => {
                 self.whitespace_hidden = false;
                 Content::Binary(BinaryContent {
@@ -594,6 +621,9 @@ impl DiffView {
             return;
         }
         match result {
+            Ok(loaded) if loaded.diff.submodule => {
+                self.content = Content::Submodule(Arc::new(loaded.diff), loaded.submodule);
+            }
             Ok(loaded) if !loaded.is_binary() => {
                 self.whitespace_hidden = loaded.whitespace_hidden;
                 self.show_files(&loaded.diff, loaded.files, cx);
@@ -1334,7 +1364,15 @@ impl DiffView {
                         Button::new("diff-unified")
                             .icon(Icon::new(IconName::Rows2))
                             .label(t("diff.unified"))
+                            .hint(t("diff.unified_hint"))
                             .selected(layout == DiffLayout::Unified),
+                    )
+                    .child(
+                        Button::new("diff-inline")
+                            .icon(Icon::new(IconName::FileText))
+                            .label(t("diff.inline"))
+                            .hint(t("diff.inline_hint"))
+                            .selected(layout == DiffLayout::Inline),
                     )
                     .child(
                         Button::new("diff-split")
@@ -1343,8 +1381,10 @@ impl DiffView {
                             .selected(layout == DiffLayout::Split),
                     )
                     .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
-                        let layout = if clicked.contains(&1) {
+                        let layout = if clicked.contains(&2) {
                             DiffLayout::Split
+                        } else if clicked.contains(&1) {
+                            DiffLayout::Inline
                         } else {
                             DiffLayout::Unified
                         };
@@ -1633,8 +1673,11 @@ impl DiffView {
                     .show_minimap
                     .then(|| self.render_minimap(file_diff, cx))
                     .flatten();
+                let (separator, indicator) = decorations(self.settings.layout);
                 let diff = Diff::new(&self.state)
                     .header_visible(false)
+                    .hunk_separator(separator)
+                    .change_indicator(indicator)
                     .soft_wrap(self.settings.wrap)
                     .hover_highlight(DiffHoverHighlight::Line)
                     .span_highlights(self.search_highlights(cx))
@@ -1668,7 +1711,86 @@ impl DiffView {
                 }
             }
             Content::Binary(content) => self.render_binary(content, cx),
+            Content::Submodule(diff, state) => Self::render_submodule(diff, state.as_ref(), cx),
         }
+    }
+
+    /// Submódulo: commit registrado antes y después, el que tiene sacado
+    /// en disco y si tiene cambios, con un botón para abrirlo.
+    fn render_submodule(
+        diff: &FileDiff,
+        state: Option<&SubmoduleState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let mono = theme.mono_font_family.clone();
+        let muted = theme.muted_foreground;
+        let row = |label: String, oid: Option<Oid>| {
+            h_flex()
+                .gap_2()
+                .child(div().w(px(150.)).text_color(muted).child(label))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .child(oid.map_or_else(|| t("diff.submodule_none"), |oid| oid.short(12))),
+                )
+        };
+        let path = diff.path.clone();
+        let mut panel = v_flex()
+            .gap_2()
+            .p_4()
+            .text_sm()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(Icon::new(IconName::Package))
+                    .child(t_with(
+                        "diff.submodule_title",
+                        &[("path", &diff.path.display().to_string())],
+                    )),
+            )
+            .child(row(t("diff.submodule_old"), diff.old_blob))
+            .child(row(t("diff.submodule_new"), diff.new_blob));
+        panel = match state {
+            Some(state) => {
+                let dirty = !state.changes.is_clean();
+                panel
+                    .child(row(t("diff.submodule_checked_out"), state.head))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if dirty { theme.warning } else { muted })
+                            .child(if dirty {
+                                t_with(
+                                    "diff.submodule_dirty",
+                                    &[("count", &state.changes.total().to_string())],
+                                )
+                            } else {
+                                t("diff.submodule_clean")
+                            }),
+                    )
+                    .child(
+                        h_flex().child(
+                            Button::new("diff-open-submodule")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::FolderGit2))
+                                .label(t("diff.submodule_open"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(DiffViewEvent::OpenSubmodule(path.clone()));
+                                })),
+                        ),
+                    )
+            }
+            None => panel.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t("diff.submodule_not_initialized")),
+            ),
+        };
+        div().size_full().child(panel).into_any_element()
     }
 }
 
@@ -1855,6 +1977,18 @@ fn load_with(
         }
         (None, None) => reader.commit_file_diff(target.commit, &target.path, FULL_CONTEXT)?,
     };
+    if diff.submodule {
+        let submodule = reader.submodule_state(&diff.path).ok().flatten();
+        return Ok(Loaded {
+            diff,
+            files: Vec::new(),
+            old_image: None,
+            new_image: None,
+            lfs: None,
+            submodule,
+            whitespace_hidden: false,
+        });
+    }
     if diff.binary || diff.too_large {
         let image = |path: &std::path::Path, blob: Option<Oid>| -> Option<Arc<Image>> {
             if !preview::is_image(path) {
@@ -1873,6 +2007,7 @@ fn load_with(
             old_image,
             new_image,
             lfs: None,
+            submodule: None,
             whitespace_hidden: false,
         });
     }
@@ -1884,6 +2019,7 @@ fn load_with(
             diff,
             files: Vec::new(),
             lfs: Some(lfs),
+            submodule: None,
             whitespace_hidden: false,
         });
     }
@@ -1899,6 +2035,7 @@ fn load_with(
         old_image: None,
         new_image: None,
         lfs: None,
+        submodule: None,
         whitespace_hidden: ignore_whitespace,
     })
 }
