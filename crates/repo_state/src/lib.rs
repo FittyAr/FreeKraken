@@ -16,9 +16,10 @@ mod watch;
 pub use filter::{RefFilter, RefKey};
 pub use freekraken_git::{InProgress, InProgressKind};
 pub use freekraken_git_cli::{
-    CommitOptions, ConflictSide, ConflictVersions, FinishOptions, FlowKind, GitflowConfig,
-    LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseAction, RebaseStep, ResetMode,
-    Sequence, SignatureStatus, TaskMerge,
+    CommitOptions, CommitPreview, ConflictSide, ConflictVersions, FinishOptions, FlowKind,
+    GitflowConfig, LfsLock, LocalChanges, MergeMode, Progress, PullMode, PushOptions, RebaseAction,
+    RebaseStep, ResetMode, Sequence, SignatureStatus, SubmoduleState, SubmoduleStatus, TaskMerge,
+    squash_steps,
 };
 pub use ops::{JournalEntry, OpOutcome, Operation, RunningOp, TaskWorktree, sequence_of};
 pub use repository::{

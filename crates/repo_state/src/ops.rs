@@ -289,6 +289,30 @@ pub enum Operation {
     /// Repite una operación guardando antes los cambios locales en un stash
     /// que se vuelve a aplicar al terminar (BR-03).
     Autostash(Box<Operation>),
+    /// Revierte varios commits (del más nuevo al más antiguo).
+    RevertCommits(Vec<Oid>),
+    /// Crea la rama `name` en `start`, cambia a ella y aplica `commits`.
+    CherryPickToNewBranch {
+        name: String,
+        start: String,
+        commits: Vec<Oid>,
+        changes: LocalChanges,
+    },
+    /// Une varios commits en uno (rebase interactivo desde `base`).
+    SquashCommits {
+        base: String,
+        steps: Vec<RebaseStep>,
+    },
+    /// Inicializa o lleva un submódulo al commit registrado.
+    UpdateSubmodule(PathBuf),
+    /// Sigue un patrón con LFS (`.gitattributes`).
+    LfsTrack(String),
+    LfsUntrack(String),
+    LfsLock(PathBuf),
+    LfsUnlock {
+        path: PathBuf,
+        force: bool,
+    },
 }
 
 /// Worktree de una tarea que deshacer y rehacer quitan o vuelven a crear.
@@ -446,6 +470,26 @@ impl Operation {
             Operation::RewordHead { .. } => t("ops.reword_head"),
             Operation::SetLocalConfig { .. } => t("ops.set_local_config"),
             Operation::Autostash(op) => op.label(),
+            Operation::RevertCommits(commits) => count_label("ops.revert_many", commits.len()),
+            Operation::CherryPickToNewBranch { name, commits, .. } => freekraken_i18n::t_count(
+                "ops.cherry_pick_new_branch",
+                commits.len(),
+                &[("branch", name)],
+            ),
+            Operation::SquashCommits { steps, .. } => count_label(
+                "ops.squash_commits",
+                steps
+                    .iter()
+                    .filter(|s| s.action != freekraken_git_cli::RebaseAction::Pick)
+                    .count(),
+            ),
+            Operation::UpdateSubmodule(path) => {
+                one("ops.update_submodule", &path.display().to_string())
+            }
+            Operation::LfsTrack(pattern) => one("ops.lfs_track", pattern),
+            Operation::LfsUntrack(pattern) => one("ops.lfs_untrack", pattern),
+            Operation::LfsLock(path) => one("ops.lfs_lock", &path.display().to_string()),
+            Operation::LfsUnlock { path, .. } => one("ops.lfs_unlock", &path.display().to_string()),
         }
     }
 
@@ -481,10 +525,12 @@ impl Operation {
             Operation::Merge { .. } => "merge",
             Operation::Rebase { .. } => "rebase",
             Operation::RebaseInteractive { .. } => "rebase_interactive",
-            Operation::CherryPick(_) | Operation::CherryPickOnto { .. } => "cherry_pick",
+            Operation::CherryPick(_)
+            | Operation::CherryPickOnto { .. }
+            | Operation::CherryPickToNewBranch { .. } => "cherry_pick",
             Operation::FastForward { .. } => "fast_forward",
             Operation::MoveBranch { .. } => "move_branch",
-            Operation::Revert { .. } => "revert",
+            Operation::Revert { .. } | Operation::RevertCommits(_) => "revert",
             Operation::Reset { .. } => "reset",
             Operation::Continue(_) => "continue",
             Operation::ContinueEdit => "continue_edit",
@@ -496,7 +542,7 @@ impl Operation {
             Operation::ApplyPatchFile { .. } => "apply_patch_file",
             Operation::AddWorktree { .. } => "add_worktree",
             Operation::RemoveWorktree { .. } => "remove_worktree",
-            Operation::UpdateSubmodules => "update_submodules",
+            Operation::UpdateSubmodules | Operation::UpdateSubmodule(_) => "update_submodules",
             Operation::LfsPull => "lfs_pull",
             Operation::Maintenance => "maintenance",
             Operation::WriteCommitGraph => "write_commit_graph",
@@ -524,6 +570,11 @@ impl Operation {
             Operation::RewordHead { .. } => "reword_head",
             Operation::SetLocalConfig { .. } => "set_local_config",
             Operation::Autostash(op) => op.kind(),
+            Operation::SquashCommits { .. } => "squash_commits",
+            Operation::LfsTrack(_) => "lfs_track",
+            Operation::LfsUntrack(_) => "lfs_untrack",
+            Operation::LfsLock(_) => "lfs_lock",
+            Operation::LfsUnlock { .. } => "lfs_unlock",
         }
     }
 
@@ -563,6 +614,9 @@ impl Operation {
                 | Operation::MergeTask { .. }
                 | Operation::DiscardTask { .. }
                 | Operation::RewordHead { .. }
+                | Operation::RevertCommits(_)
+                | Operation::CherryPickToNewBranch { .. }
+                | Operation::SquashCommits { .. }
         )
     }
 
@@ -615,6 +669,9 @@ impl Operation {
                 | Operation::WriteCommitGraph
                 | Operation::FetchRefspec { .. }
                 | Operation::Unshallow
+                | Operation::UpdateSubmodule(_)
+                | Operation::LfsLock(_)
+                | Operation::LfsUnlock { .. }
         )
     }
 
@@ -722,7 +779,8 @@ impl Operation {
             Operation::Push(options) => git.push(options, cancel, on_progress),
             Operation::Merge { target, mode } => git.merge(target, *mode, None),
             Operation::Rebase { onto, branch } => git.rebase(onto, branch.as_deref()),
-            Operation::RebaseInteractive { base, steps } => git.rebase_interactive(base, steps),
+            Operation::RebaseInteractive { base, steps }
+            | Operation::SquashCommits { base, steps } => git.rebase_interactive(base, steps),
             Operation::CherryPick(commits) => git.cherry_pick(commits),
             Operation::CherryPickOnto {
                 branch,
@@ -831,6 +889,20 @@ impl Operation {
                     .with_config("merge.autoStash", "true");
                 op.execute(&git, cancel, on_progress)
             }
+            Operation::RevertCommits(commits) => git.revert_many(commits),
+            Operation::CherryPickToNewBranch {
+                name,
+                start,
+                commits,
+                changes,
+            } => git.cherry_pick_to_new_branch(name, start, commits, *changes),
+            Operation::UpdateSubmodule(path) => {
+                git.submodule_update_path(path, cancel, on_progress)
+            }
+            Operation::LfsTrack(pattern) => git.lfs_track(pattern),
+            Operation::LfsUntrack(pattern) => git.lfs_untrack(pattern),
+            Operation::LfsLock(path) => git.lfs_lock(path),
+            Operation::LfsUnlock { path, force } => git.lfs_unlock(path, *force),
         }
     }
 }

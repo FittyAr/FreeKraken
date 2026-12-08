@@ -839,6 +839,7 @@ impl Workspace {
                         },
                     ),
                 )));
+                entries.extend(self.submodule_entries(path, cx));
                 entries.push(Some((
                     t("menu.update_submodules"),
                     op(Operation::UpdateSubmodules),
@@ -946,6 +947,15 @@ pub(crate) fn graph_row_menu(view: Entity<Workspace>) -> freekraken_graph_view::
         let NodeId::Commit(oid) = node else {
             return popup;
         };
+        // Clic derecho dentro de una selección múltiple: acciones para todos.
+        let selection = view
+            .read(cx)
+            .active_tab()
+            .map_or_default(|tab| tab.repo.read(cx).selection());
+        if selection.len() > 1 && selection.contains(&oid) {
+            let entries = view.read(cx).multi_commit_entries(&selection, cx);
+            return fill_menu(&view, entries, popup);
+        }
         // Las filas de stash también son commits; su menú es el del stash.
         let stash = view.read(cx).snapshot_refs(cx).and_then(|s| {
             s.refs
