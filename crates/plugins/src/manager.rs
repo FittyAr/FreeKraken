@@ -392,6 +392,20 @@ impl PluginManager {
         )
     }
 
+    /// Descripción del plugin en el idioma de la app: `plugin.description`
+    /// de sus traducciones o, si no la tiene, la del manifiesto.
+    pub fn description(&self, plugin: &str) -> Option<String> {
+        let loaded = self.plugins.get(plugin)?;
+        let manifest = loaded.manifest.as_ref()?;
+        Some(
+            loaded
+                .texts
+                .get(&self.config.locale, "plugin.description")
+                .unwrap_or(&manifest.description)
+                .to_owned(),
+        )
+    }
+
     /// Ayuda del plugin en el idioma de la app.
     pub fn help(&self, plugin: &str) -> Option<String> {
         let loaded = self.plugins.get(plugin)?;

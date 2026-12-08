@@ -67,7 +67,7 @@ impl Fixture {
                 ),
                 (
                     "lang/es.toml",
-                    "greeting = \"Hola\"\n[commands]\nhello = \"Saludar\"\n",
+                    "greeting = \"Hola\"\n[commands]\nhello = \"Saludar\"\n[plugin]\ndescription = \"Plugin de prueba\"\n",
                 ),
                 ("help/es.md", "# Ayuda"),
             ],
@@ -119,6 +119,26 @@ fn call(manager: &PluginManager, id: &str) -> std::result::Result<Reply, String>
     };
     let rx = manager.call("demo", call, CallContext::default()).unwrap();
     futures::executor::block_on(rx).unwrap()
+}
+
+/// El detalle del gestor muestra la descripción traducida; sin traducción,
+/// la del manifiesto.
+#[test]
+fn the_description_follows_the_app_language() {
+    let fx = Fixture::new();
+    let manifest = fx.install();
+    let (manager, _events) = fx.manager();
+    assert_eq!(
+        manager.description("demo").as_deref(),
+        Some("Plugin de prueba")
+    );
+    let (mut english, _events) = PluginManager::new(RuntimeConfig {
+        locale: "en".into(),
+        ..fx.config()
+    });
+    english.scan();
+    assert_eq!(english.description("demo"), Some(manifest.description));
+    assert_eq!(manager.description("nadie"), None);
 }
 
 #[test]

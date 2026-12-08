@@ -431,7 +431,11 @@ impl Workspace {
                 .flex_wrap()
                 .text_xs()
                 .child(
+                    // Ancho completo para que el texto parta en líneas en
+                    // lugar de cortarse en un panel estrecho.
                     div()
+                        .w_full()
+                        .whitespace_normal()
                         .text_color(theme.warning)
                         .child(t_with("dictionaries.notice", &[("language", &language)])),
                 )

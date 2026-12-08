@@ -748,7 +748,7 @@ impl PluginManagerView {
         let Some(workspace) = self.workspace.upgrade() else {
             return div().into_any_element();
         };
-        let (values, help, labels) = {
+        let (values, help, labels, description) = {
             let ws = workspace.read(cx);
             let Some(manager) = &ws.plugins.manager else {
                 return div().into_any_element();
@@ -762,7 +762,12 @@ impl PluginManagerView {
                     })
                     .collect()
             });
-            (manager.settings(&name), manager.help(&name), labels)
+            (
+                manager.settings(&name),
+                manager.help(&name),
+                labels,
+                manager.description(&name),
+            )
         };
         let update = info.manifest.as_ref().and_then(|m| {
             let entry = self.index_entry(&name, cx)?;
@@ -791,7 +796,7 @@ impl PluginManagerView {
                     div()
                         .text_sm()
                         .whitespace_normal()
-                        .child(m.description.clone()),
+                        .child(description.unwrap_or_else(|| m.description.clone())),
                 )
                 .child(div().text_xs().text_color(muted).child(t_with(
                     "plugins.license",
