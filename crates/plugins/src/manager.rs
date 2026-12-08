@@ -110,6 +110,64 @@ pub struct PluginManager {
     blocklist: Blocklist,
     plugins: BTreeMap<String, Loaded>,
     events: UnboundedSender<PluginEvent>,
+    /// Sube al instalar o desinstalar: una recarga leída antes ya no vale.
+    revision: u64,
+}
+
+/// Recarga de los plugins preparada con [`PluginManager::rescan`]: leer los
+/// manifiestos de los plugins y comprobar las firmas y los hashes de cada plugin del
+/// registro lleva tiempo, así que [`Rescan::run`] se llama en un hilo de
+/// fondo y el resultado se aplica con [`PluginManager::apply_rescan`].
+#[derive(Debug, Clone)]
+pub struct Rescan {
+    config: RuntimeConfig,
+    state: StateFile,
+    blocklist: Blocklist,
+    revision: u64,
+}
+
+/// Plugins leídos y comprobados por [`Rescan::run`], aún sin arrancar.
+pub struct Scanned {
+    config: RuntimeConfig,
+    plugins: Vec<(String, Loaded)>,
+    revision: u64,
+}
+
+impl std::fmt::Debug for Scanned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scanned")
+            .field(
+                "plugins",
+                &self.plugins.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl Rescan {
+    /// Lee de disco los plugins instalados y comprueba su integridad. No
+    /// toca el gestor: se puede llamar desde cualquier hilo.
+    pub fn run(self) -> Scanned {
+        let mut plugins = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.config.plugins_dir) {
+            let mut names: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+                .filter(|(name, _)| !name.starts_with('.'))
+                .collect();
+            names.sort();
+            for (name, dir) in names {
+                let loaded = load_plugin(&self.config, &self.state, &self.blocklist, &name, dir);
+                plugins.push((name, loaded));
+            }
+        }
+        Scanned {
+            config: self.config,
+            plugins,
+            revision: self.revision,
+        }
+    }
 }
 
 impl std::fmt::Debug for PluginManager {
@@ -132,6 +190,7 @@ impl PluginManager {
             blocklist: Blocklist::default(),
             plugins: BTreeMap::new(),
             events,
+            revision: 0,
         };
         manager.blocklist = manager.cached_blocklist().unwrap_or_default();
         (manager, rx)
@@ -176,95 +235,68 @@ impl PluginManager {
     /// Lee los plugins instalados y arranca los activos. Se puede volver a
     /// llamar: para los hilos y empieza de nuevo.
     pub fn scan(&mut self) {
+        let scanned = self.rescan_as(self.config.clone()).run();
+        self.apply_rescan(scanned);
+    }
+
+    fn rescan_as(&self, config: RuntimeConfig) -> Rescan {
+        Rescan {
+            config,
+            state: self.state.clone(),
+            blocklist: self.blocklist.clone(),
+            revision: self.revision,
+        }
+    }
+
+    /// Prepara la recarga con otros límites, modo seguro, idioma o
+    /// interruptor global. `None` si nada cambia.
+    pub fn rescan(
+        &self,
+        enabled: bool,
+        safe_mode: bool,
+        limits: Limits,
+        locale: &str,
+    ) -> Option<Rescan> {
+        let changed = self.config.enabled != enabled
+            || self.config.safe_mode != safe_mode
+            || self.config.limits != limits
+            || self.config.locale != locale;
+        changed.then(|| {
+            let mut config = self.config.clone();
+            config.enabled = enabled;
+            config.safe_mode = safe_mode;
+            config.limits = limits;
+            locale.clone_into(&mut config.locale);
+            self.rescan_as(config)
+        })
+    }
+
+    /// Para los hilos y arranca los plugins de `scanned` con su
+    /// configuración. El estado de cada uno (permisos, activado, fallos,
+    /// lista de bloqueo) se recalcula con el de ahora, que pudo cambiar
+    /// mientras se leían. Devuelve `false` sin tocar nada si entretanto se
+    /// instaló o desinstaló un plugin: hay que leerlos de nuevo.
+    pub fn apply_rescan(&mut self, scanned: Scanned) -> bool {
+        if scanned.revision != self.revision {
+            return false;
+        }
+        self.config = scanned.config;
         self.plugins.clear();
-        let Ok(entries) = std::fs::read_dir(&self.config.plugins_dir) else {
-            return;
-        };
-        let mut names: Vec<(String, PathBuf)> = entries
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .filter(|(name, _)| !name.starts_with('.'))
-            .collect();
-        names.sort();
-        for (name, dir) in names {
-            let loaded = self.load(&name, dir);
+        for (name, mut loaded) in scanned.plugins {
+            if !matches!(loaded.status, PluginStatus::Invalid(_))
+                && let Some(manifest) = &loaded.manifest
+            {
+                let state = self.state.plugins.get(&name).cloned().unwrap_or_default();
+                loaded.status = status_for(&self.config, &self.blocklist, &name, manifest, &state);
+            }
             self.plugins.insert(name.clone(), loaded);
             self.start(&name);
         }
+        true
     }
 
     fn load(&self, name: &str, dir: PathBuf) -> Loaded {
-        let state = self.state.plugins.get(name).cloned().unwrap_or_default();
-        let invalid = |reason: String, manifest: Option<Manifest>| Loaded {
-            dir: dir.clone(),
-            texts: Texts::default(),
-            manifest,
-            status: PluginStatus::Invalid(reason),
-            worker: None,
-        };
-        let manifest = match Manifest::load(&dir) {
-            Ok(m) if m.name == name => m,
-            Ok(m) => return invalid(format!("la carpeta no se llama {}", m.name), Some(m)),
-            Err(err) => return invalid(err.to_string(), None),
-        };
-        if let Err(err) = self.check_integrity(&dir, &manifest, state.source) {
-            return invalid(err.to_string(), Some(manifest));
-        }
-        if !manifest.supports(&crate::app_version()) {
-            let min = manifest.min_freekraken.clone().unwrap_or_default();
-            return invalid(
-                PluginError::TooNew(name.to_owned(), min).to_string(),
-                Some(manifest),
-            );
-        }
-        let texts = Texts::load(&dir, &manifest);
-        let status = self.status_for(name, &manifest, &state);
-        Loaded {
-            dir,
-            manifest: Some(manifest),
-            texts,
-            status,
-            worker: None,
-        }
-    }
-
-    /// Un plugin del registro conserva la firma de su manifiesto y los
-    /// hashes de sus archivos: si alguien los cambió, no se carga.
-    fn check_integrity(&self, dir: &Path, manifest: &Manifest, source: Source) -> Result<()> {
-        if source == Source::Local {
-            return Ok(());
-        }
-        let data = std::fs::read(dir.join(MANIFEST_FILE))?;
-        let signature = std::fs::read_to_string(dir.join(SIGNATURE_FILE))
-            .map_err(|_| PluginError::Signature(format!("falta {SIGNATURE_FILE}")))?;
-        let key = freekraken_updater::parse_public_key(&self.config.public_key)
-            .map_err(|e| PluginError::Signature(e.to_string()))?;
-        crate::registry::verify_manifest(&key, &manifest.registry_path(), &data, &signature)?;
-        verify_installed(dir, manifest)
-    }
-
-    fn status_for(&self, name: &str, manifest: &Manifest, state: &PluginState) -> PluginStatus {
-        if let Some(reason) = self.blocklist.reason(name, &manifest.version) {
-            return PluginStatus::Blocked(reason.to_owned());
-        }
-        if let Some(reason) = &state.failure {
-            return PluginStatus::Failed(reason.clone());
-        }
-        let missing: Vec<String> = manifest
-            .permissions
-            .iter()
-            .filter(|p| !state.granted.contains(p))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            return PluginStatus::NeedsApproval(missing);
-        }
-        if state.enabled && self.config.enabled {
-            PluginStatus::Running
-        } else {
-            PluginStatus::Disabled
-        }
+        load_plugin(&self.config, &self.state, &self.blocklist, name, dir)
     }
 
     /// Arranca el hilo de `name` si le toca correr.
@@ -315,7 +347,9 @@ impl PluginManager {
         };
         let (dir, manifest) = (loaded.dir.clone(), loaded.manifest.clone());
         let state = self.state.plugins.get(name).cloned().unwrap_or_default();
-        let status = manifest.as_ref().map(|m| self.status_for(name, m, &state));
+        let status = manifest
+            .as_ref()
+            .map(|m| status_for(&self.config, &self.blocklist, name, m, &state));
         if let Some(loaded) = self.plugins.get_mut(name) {
             if let Some(status) = status
                 && !matches!(loaded.status, PluginStatus::Invalid(_))
@@ -590,10 +624,12 @@ impl PluginManager {
         let loaded = self.load(&manifest.name, dir);
         self.plugins.insert(manifest.name.clone(), loaded);
         self.start(&manifest.name);
+        self.revision += 1;
     }
 
     /// Desinstala: borra la carpeta y su estado.
     pub fn uninstall(&mut self, name: &str) -> Result<()> {
+        self.revision += 1;
         self.plugins.remove(name);
         self.state.plugins.remove(name);
         self.save();
@@ -671,8 +707,9 @@ impl PluginManager {
         blocked
     }
 
-    /// Cambia los límites, el modo seguro o el idioma y reinicia todo.
-    /// Devuelve si algo cambió (y los plugins se cargaron de nuevo).
+    /// Cambia los límites, el modo seguro o el idioma y reinicia todo en
+    /// este hilo ([`Self::rescan`] lo hace en otro). Devuelve si algo
+    /// cambió (y los plugins se cargaron de nuevo).
     pub fn reconfigure(
         &mut self,
         enabled: bool,
@@ -680,18 +717,99 @@ impl PluginManager {
         limits: Limits,
         locale: &str,
     ) -> bool {
-        let changed = self.config.enabled != enabled
-            || self.config.safe_mode != safe_mode
-            || self.config.limits != limits
-            || self.config.locale != locale;
-        if changed {
-            self.config.enabled = enabled;
-            self.config.safe_mode = safe_mode;
-            self.config.limits = limits;
-            locale.clone_into(&mut self.config.locale);
-            self.scan();
-        }
-        changed
+        self.rescan(enabled, safe_mode, limits, locale)
+            .is_some_and(|rescan| self.apply_rescan(rescan.run()))
+    }
+}
+
+/// Lee el plugin de `dir` y comprueba que se puede cargar.
+fn load_plugin(
+    config: &RuntimeConfig,
+    file: &StateFile,
+    blocklist: &Blocklist,
+    name: &str,
+    dir: PathBuf,
+) -> Loaded {
+    let state = file.plugins.get(name).cloned().unwrap_or_default();
+    let invalid = |reason: String, manifest: Option<Manifest>| Loaded {
+        dir: dir.clone(),
+        texts: Texts::default(),
+        manifest,
+        status: PluginStatus::Invalid(reason),
+        worker: None,
+    };
+    let manifest = match Manifest::load(&dir) {
+        Ok(m) if m.name == name => m,
+        Ok(m) => return invalid(format!("la carpeta no se llama {}", m.name), Some(m)),
+        Err(err) => return invalid(err.to_string(), None),
+    };
+    if let Err(err) = check_integrity(config, &dir, &manifest, state.source) {
+        return invalid(err.to_string(), Some(manifest));
+    }
+    if !manifest.supports(&crate::app_version()) {
+        let min = manifest.min_freekraken.clone().unwrap_or_default();
+        return invalid(
+            PluginError::TooNew(name.to_owned(), min).to_string(),
+            Some(manifest),
+        );
+    }
+    let texts = Texts::load(&dir, &manifest);
+    let status = status_for(config, blocklist, name, &manifest, &state);
+    Loaded {
+        dir,
+        manifest: Some(manifest),
+        texts,
+        status,
+        worker: None,
+    }
+}
+
+/// Un plugin del registro conserva la firma de su manifiesto y los hashes
+/// de sus archivos: si alguien los cambió, no se carga.
+fn check_integrity(
+    config: &RuntimeConfig,
+    dir: &Path,
+    manifest: &Manifest,
+    source: Source,
+) -> Result<()> {
+    if source == Source::Local {
+        return Ok(());
+    }
+    let data = std::fs::read(dir.join(MANIFEST_FILE))?;
+    let signature = std::fs::read_to_string(dir.join(SIGNATURE_FILE))
+        .map_err(|_| PluginError::Signature(format!("falta {SIGNATURE_FILE}")))?;
+    let key = freekraken_updater::parse_public_key(&config.public_key)
+        .map_err(|e| PluginError::Signature(e.to_string()))?;
+    crate::registry::verify_manifest(&key, &manifest.registry_path(), &data, &signature)?;
+    verify_installed(dir, manifest)
+}
+
+fn status_for(
+    config: &RuntimeConfig,
+    blocklist: &Blocklist,
+    name: &str,
+    manifest: &Manifest,
+    state: &PluginState,
+) -> PluginStatus {
+    if let Some(reason) = blocklist.reason(name, &manifest.version) {
+        return PluginStatus::Blocked(reason.to_owned());
+    }
+    if let Some(reason) = &state.failure {
+        return PluginStatus::Failed(reason.clone());
+    }
+    let missing: Vec<String> = manifest
+        .permissions
+        .iter()
+        .filter(|p| !state.granted.contains(p))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return PluginStatus::NeedsApproval(missing);
+    }
+    if state.enabled && config.enabled {
+        PluginStatus::Running
+    } else {
+        PluginStatus::Disabled
     }
 }
 

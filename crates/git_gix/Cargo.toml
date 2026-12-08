@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 freekraken-git.workspace = true
 gix.workspace = true
-imara-diff.workspace = true
 
 [dev-dependencies]
 freekraken-test-support.workspace = true

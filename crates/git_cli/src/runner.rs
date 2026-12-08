@@ -90,12 +90,25 @@ impl GitCli {
         }
     }
 
+    /// Distribución de WSL cuyo `git` corre los comandos: en Windows, la del
+    /// repo si está dentro de WSL.
+    pub fn wsl(&self) -> Option<crate::wsl::WslPath> {
+        crate::wsl::on_host(&self.workdir).filter(|_| self.program == Path::new("git"))
+    }
+
+    /// Ruta que escribió git en su salida, vista desde la app: con el `git`
+    /// de WSL, las rutas de Linux pasan a `\\wsl.localhost\…`.
+    pub fn output_path(&self, text: &str) -> PathBuf {
+        let text = text.trim_end_matches(['\r', '\n']);
+        match self.wsl() {
+            Some(wsl) => crate::wsl::host_path(&wsl.distro, Path::new(text)),
+            None => PathBuf::from(text),
+        }
+    }
+
     fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         // En Windows, un repo dentro de WSL usa el `git` de su distribución.
-        let wsl = cfg!(windows)
-            .then(|| crate::wsl::wsl_path(&self.workdir))
-            .flatten()
-            .filter(|_| self.program == Path::new("git"));
+        let wsl = self.wsl();
         let mut cmd = if let Some(path) = &wsl {
             let mut cmd = Command::new("wsl.exe");
             cmd.args(["-d", &path.distro, "--cd", &path.linux, "--exec", "git"]);

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 alacritty_terminal.workspace = true
 freekraken-complete.workspace = true
+freekraken-git.workspace = true
 freekraken-i18n.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true

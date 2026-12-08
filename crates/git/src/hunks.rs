@@ -1,10 +1,10 @@
 //! Construcción de hunks unificados a partir de un diff de líneas de imara-diff.
 
-use freekraken_git::{DiffLine, DiffLineKind, Hunk};
+use crate::{DiffLine, DiffLineKind, Hunk};
 use imara_diff::{Algorithm, Diff, InternedInput};
 
 /// Líneas añadidas y eliminadas.
-pub(crate) fn count_changes(before: &str, after: &str) -> (u32, u32) {
+pub fn count_changes(before: &str, after: &str) -> (u32, u32) {
     let input = InternedInput::new(before, after);
     let diff = Diff::compute(Algorithm::Histogram, &input);
     (diff.count_additions(), diff.count_removals())

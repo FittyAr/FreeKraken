@@ -305,7 +305,7 @@ impl GitCli {
         let out = self
             .run(&["rev-parse", "--git-path", &format!("hooks/{name}")], None)
             .ok()?;
-        let path = PathBuf::from(out.stdout.trim());
+        let path = self.output_path(out.stdout.trim());
         let path = if path.is_absolute() {
             path
         } else {

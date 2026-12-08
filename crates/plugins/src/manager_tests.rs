@@ -353,3 +353,48 @@ fn global_switch_and_new_permissions() {
     manager.reconfigure(true, true, Limits::default(), "es");
     assert_eq!(status(&manager), PluginStatus::Running);
 }
+
+#[test]
+fn rescans_are_read_elsewhere_and_applied_with_the_current_state() {
+    fn send<T: Send + 'static>(_: &T) {}
+    let fx = Fixture::new();
+    let manifest = fx.install();
+    let (mut manager, _events) = PluginManager::new(fx.config());
+    manager.installed(&manifest, Source::Registry, Vec::new());
+    manager.approve("demo").unwrap();
+    assert_eq!(status(&manager), PluginStatus::Running);
+    // Sin cambios no hay nada que recargar.
+    let config = manager.config().clone();
+    assert!(
+        manager
+            .rescan(
+                config.enabled,
+                config.safe_mode,
+                config.limits,
+                &config.locale
+            )
+            .is_none()
+    );
+
+    // Se lee en otro hilo; entretanto el usuario desactiva el plugin, y
+    // al aplicar manda lo de ahora.
+    let rescan = manager
+        .rescan(true, true, Limits::default(), "es")
+        .expect("cambia el modo seguro");
+    send(&rescan);
+    let scanned = std::thread::spawn(move || rescan.run()).join().unwrap();
+    manager.set_enabled("demo", false).unwrap();
+    assert!(manager.apply_rescan(scanned));
+    assert!(manager.config().safe_mode);
+    assert_eq!(status(&manager), PluginStatus::Disabled);
+
+    // Una desinstalación entretanto deja la lectura sin valor.
+    let rescan = manager
+        .rescan(true, false, Limits::default(), "es")
+        .unwrap();
+    let scanned = rescan.run();
+    manager.uninstall("demo").unwrap();
+    assert!(!manager.apply_rescan(scanned));
+    assert!(manager.config().safe_mode, "no se aplicó nada");
+    assert!(manager.plugins().is_empty());
+}

@@ -59,7 +59,7 @@ fn safe_relative(path: &str) -> Option<&Path> {
 }
 
 /// Escribe en `root` el contenido de la primera parte.
-fn write_files(root: &Path, files: &[(String, SplitContent)]) -> Result<()> {
+pub(crate) fn write_files(root: &Path, files: &[(String, SplitContent)]) -> Result<()> {
     for (path, content) in files {
         let rel = safe_relative(path)
             .ok_or_else(|| JjError::Parse(format!("ruta no válida en el split: {path}")))?;

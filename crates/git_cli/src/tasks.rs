@@ -95,7 +95,7 @@ impl GitCli {
         let mut path = None;
         for line in out.stdout.lines() {
             if let Some(rest) = line.strip_prefix("worktree ") {
-                path = Some(PathBuf::from(rest));
+                path = Some(self.output_path(rest));
             } else if line.strip_prefix("branch ") == Some(wanted.as_str()) {
                 return Ok(path);
             } else if line.is_empty() {

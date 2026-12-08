@@ -2764,7 +2764,6 @@ dependencies = [
  "freekraken-git",
  "freekraken-test-support",
  "gix",
- "imara-diff",
  "pretty_assertions",
 ]
 
@@ -2995,6 +2994,7 @@ version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "freekraken-complete",
+ "freekraken-git",
  "freekraken-i18n",
  "futures",
  "gpui-kit",

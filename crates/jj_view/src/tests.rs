@@ -20,7 +20,13 @@ struct FakeBackend {
     snapshot: Mutex<JjSnapshot>,
     commands: Mutex<Vec<JjCommand>>,
     fail: Mutex<Option<String>>,
+    /// Resoluciones guardadas: (revisión, ruta, contenido).
+    resolutions: Mutex<Vec<(String, String, Vec<u8>)>>,
 }
+
+/// Conflicto de dos lados con la base, como lo da jj con las marcas de git.
+const CONFLICT: &str =
+    "uno\n<<<<<<< Side #1\ndos\n||||||| Base\nbase\n=======\nDOS\n>>>>>>> Side #2\n";
 
 impl JjBackend for FakeBackend {
     fn root(&self) -> &std::path::Path {
@@ -61,6 +67,34 @@ impl JjBackend for FakeBackend {
                 status: FileStatus::Added,
             },
         ])
+    }
+
+    fn conflicted_files(&self, _: &str) -> freekraken_jj_cli::Result<Vec<String>> {
+        Ok(vec!["a.txt".into()])
+    }
+
+    fn conflict_text(&self, _: &str, _: &str) -> freekraken_jj_cli::Result<String> {
+        Ok(CONFLICT.into())
+    }
+
+    fn write_resolution(
+        &self,
+        revision: &str,
+        path: &str,
+        content: &[u8],
+    ) -> freekraken_jj_cli::Result<String> {
+        if let Some(stderr) = self.fail.lock().unwrap().take() {
+            return Err(freekraken_jj_cli::JjError::Command {
+                command: "x".into(),
+                code: Some(1),
+                stderr,
+            });
+        }
+        self.resolutions
+            .lock()
+            .unwrap()
+            .push((revision.into(), path.into(), content.to_vec()));
+        Ok("resuelto".into())
     }
 
     fn execute(&self, command: &JjCommand) -> freekraken_jj_cli::Result<String> {
@@ -128,6 +162,7 @@ fn sample() -> (TestRepo, Arc<FakeBackend>) {
         snapshot: Mutex::new(snapshot),
         commands: Mutex::default(),
         fail: Mutex::default(),
+        resolutions: Mutex::default(),
     });
     (repo, backend)
 }
@@ -276,6 +311,114 @@ fn errors_from_jj_are_shown(cx: &mut TestAppContext) {
         assert_eq!(
             v.error().map(ToString::to_string).as_deref(),
             Some("Error: algo salió mal")
+        );
+    });
+}
+
+#[gpui::test]
+fn conflicts_are_resolved_three_ways_in_their_change(cx: &mut TestAppContext) {
+    let (repo, backend) = sample();
+    backend.snapshot.lock().unwrap().changes[0].conflict = true;
+    let (view, cx) = open(cx, &repo, &backend);
+    let revision = view.read_with(cx, |v, _| {
+        assert_eq!(v.conflicted_files(), Some(&["a.txt".to_owned()][..]));
+        v.selected_change().unwrap().revset().to_owned()
+    });
+
+    view.update_in(cx, |v, window, cx| v.open_conflict("a.txt", window, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        let tool = v.conflict_tool().read(cx);
+        assert!(tool.is_open());
+        // Un bloque, sin decidir; el resultado empieza con las marcas.
+        assert_eq!(tool.counts(cx), (0, 1));
+        assert_eq!(tool.resolved_text(cx), None);
+    });
+
+    // Cada lado del bloque y luego un retoque a mano del resultado.
+    view.update_in(cx, |v, window, cx| {
+        v.conflict_tool().update(cx, |tool, cx| {
+            tool.resolve_all(freekraken_git::ConflictPick::Both, cx);
+            tool.set_output("uno\ndos y DOS\n".into(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let content = view.read_with(cx, |v, cx| v.conflict_tool().read(cx).resolved_text(cx));
+    assert_eq!(content.as_deref(), Some("uno\ndos y DOS\n"));
+    view.update_in(cx, |v, window, cx| {
+        v.on_conflict_event(
+            &freekraken_diff_view::ConflictEvent::Save {
+                path: "a.txt".into(),
+                content: content.unwrap(),
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *backend.resolutions.lock().unwrap(),
+        vec![(
+            revision.clone(),
+            "a.txt".to_owned(),
+            b"uno\ndos y DOS\n".to_vec()
+        )]
+    );
+    view.read_with(cx, |v, cx| assert!(!v.conflict_tool().read(cx).is_open()));
+
+    // Quedarse con un lado entero desde la herramienta usa `jj resolve`.
+    view.update_in(cx, |v, window, cx| v.open_conflict("a.txt", window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| {
+        v.on_conflict_event(
+            &freekraken_diff_view::ConflictEvent::TakeSide {
+                path: "a.txt".into(),
+                side: freekraken_diff_view::ConflictChoice::Theirs,
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        backend.commands.lock().unwrap().last(),
+        Some(&JjCommand::Resolve {
+            revision,
+            path: "a.txt".into(),
+            side: freekraken_jj_cli::ResolveSide::Theirs,
+        })
+    );
+    view.read_with(cx, |v, cx| assert!(!v.conflict_tool().read(cx).is_open()));
+}
+
+#[gpui::test]
+fn a_failed_resolution_keeps_the_tool_open(cx: &mut TestAppContext) {
+    let (repo, backend) = sample();
+    backend.snapshot.lock().unwrap().changes[0].conflict = true;
+    let (view, cx) = open(cx, &repo, &backend);
+    view.update_in(cx, |v, window, cx| v.open_conflict("a.txt", window, cx));
+    cx.run_until_parked();
+    *backend.fail.lock().unwrap() = Some("Error: no".into());
+    view.update_in(cx, |v, window, cx| {
+        v.on_conflict_event(
+            &freekraken_diff_view::ConflictEvent::Save {
+                path: "a.txt".into(),
+                content: "uno\n".into(),
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(backend.resolutions.lock().unwrap().is_empty());
+    view.read_with(cx, |v, cx| {
+        assert!(
+            v.conflict_tool().read(cx).is_open(),
+            "lo editado no se pierde"
+        );
+        assert_eq!(
+            v.error().map(ToString::to_string).as_deref(),
+            Some("Error: no")
         );
     });
 }

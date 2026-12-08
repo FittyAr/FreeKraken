@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use freekraken_git::{FileChange, FileDiff, FileStatus, GitError, Oid, Result};
 
 use crate::worktree::worktree_side;
-use crate::{Side, be, build_hunks, find_commit, hunks, load_side, path_of, to_oid};
+use crate::{Side, be, build_hunks, find_commit, load_side, path_of, to_oid};
 
 /// Lado nuevo de una ruta que puede diferir.
 enum NewSide {
@@ -143,7 +143,7 @@ pub(crate) fn compare(repo: &gix::Repository, base: Oid) -> Result<Vec<FileChang
         let (additions, deletions) = if binary {
             (0, 0)
         } else {
-            hunks::count_changes(&change.old.text(), &change.new.text())
+            freekraken_git::count_changes(&change.old.text(), &change.new.text())
         };
         files.push(FileChange {
             path: change.path,

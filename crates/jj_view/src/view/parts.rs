@@ -1,11 +1,14 @@
 //! Partes de la vista jj que van más allá del detalle básico: comparar un
 //! merge con cada padre, los conflictos de jj (listar, ver con sus
-//! marcadores y resolver con un lado) y el split por bloques o líneas.
+//! marcadores y resolverlos con un lado o a tres vías en la herramienta de
+//! conflictos) y el split por bloques o líneas (también de renombrados y
+//! borrados; los binarios, enteros).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use freekraken_diff_view::{ConflictChoice, ConflictEvent, ConflictView};
 use freekraken_git::{DiffLineKind, FULL_CONTEXT, FileDiff, FileStatus, Oid, RepoReader};
 use freekraken_i18n::{t, t_with};
 use freekraken_jj_cli::{
@@ -45,6 +48,8 @@ pub(super) enum Conflicts {
 pub(super) enum SplitDiff {
     Loading,
     Ready(Arc<FileDiff>),
+    /// Binario o demasiado grande: solo se separa entero.
+    WholeOnly,
     Failed(SharedString),
 }
 
@@ -93,10 +98,92 @@ fn blob(reader: &dyn RepoReader, oid: Option<Oid>) -> Result<Vec<u8>, JjError> {
         .ok_or_else(|| JjError::Parse(format!("falta el blob {oid}")))
 }
 
+/// Diff de `path` (un renombrado desde `source`) con el lado viejo tomado
+/// de `source` en el padre. jj y gix detectan los renombrados cada uno a su
+/// manera: si gix no los emparejó, el diff de `path` sale como archivo
+/// nuevo.
+fn renamed_diff(
+    reader: &dyn RepoReader,
+    parent: Oid,
+    commit: Oid,
+    path: &str,
+    source: &str,
+) -> Result<FileDiff, JjError> {
+    let diff = reader
+        .compare_file_diff(parent, commit, Path::new(path), FULL_CONTEXT)
+        .map_err(|err| JjError::Parse(err.to_string()))?;
+    if diff.old_blob.is_some() && diff.old_path.as_deref() == Some(Path::new(source)) {
+        return Ok(diff);
+    }
+    // Del change al padre, `source` aparece: su lado nuevo es el del padre.
+    let old_blob = reader
+        .compare_file_diff(commit, parent, Path::new(source), 0)
+        .map_err(|err| JjError::Parse(err.to_string()))?
+        .new_blob;
+    let old = blob(reader, old_blob)?;
+    let new = blob(reader, diff.new_blob)?;
+    let binary = is_binary(&old) || is_binary(&new);
+    let hunks = if binary {
+        Vec::new()
+    } else {
+        freekraken_git::build_hunks(
+            &String::from_utf8_lossy(&old),
+            &String::from_utf8_lossy(&new),
+            FULL_CONTEXT,
+        )
+    };
+    Ok(FileDiff {
+        old_path: Some(source.into()),
+        status: FileStatus::Renamed,
+        binary,
+        old_size: old.len() as u64,
+        old_blob,
+        hunks,
+        ..diff
+    })
+}
+
+/// Heurística de Git: un NUL en los primeros 8000 bytes.
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8000)].contains(&0)
+}
+
 /// Lo que se separa en la primera parte de un split parcial.
 struct Selection {
     whole: Vec<ChangedFile>,
     lines: Vec<(String, Arc<FileDiff>, BTreeSet<usize>)>,
+}
+
+/// Archivos de la primera parte para un archivo separado por líneas: en un
+/// renombrado, el origen desaparece (con el archivo nuevo va el
+/// renombrado); en un borrado, elegir todas las líneas es borrarlo.
+fn picked_files(
+    path: &str,
+    diff: &FileDiff,
+    picked: &BTreeSet<usize>,
+    old: &[u8],
+    new: &[u8],
+) -> Option<Vec<(String, SplitContent)>> {
+    let mut files = Vec::new();
+    if diff.status == FileStatus::Renamed
+        && let Some(source) = &diff.old_path
+    {
+        let source = source.to_string_lossy().replace('\\', "/");
+        if source != path {
+            files.push((source, SplitContent::Absent));
+        }
+    }
+    let changed = flat_lines(diff)
+        .iter()
+        .filter(|l| l.kind != DiffLineKind::Context)
+        .count();
+    let content = if diff.status == FileStatus::Deleted && picked.len() >= changed {
+        SplitContent::Absent
+    } else {
+        SplitContent::Bytes(partial_content(old, new, diff, picked)?)
+    };
+    files.push((path.to_owned(), content));
+    Some(files)
 }
 
 /// Archivos de la primera parte con su contenido.
@@ -123,9 +210,9 @@ fn build_plan_files(
     for (path, diff, picked) in &selection.lines {
         let old = blob(reader, diff.old_blob)?;
         let new = blob(reader, diff.new_blob)?;
-        let content = partial_content(&old, &new, diff, picked)
+        let picked = picked_files(path, diff, picked, &old, &new)
             .ok_or_else(|| JjError::Parse(format!("no se pudo separar {path} por líneas")))?;
-        files.push((path.clone(), SplitContent::Bytes(content)));
+        files.extend(picked);
     }
     Ok(files)
 }
@@ -138,12 +225,41 @@ impl JjView {
         self.split_tasks.clear();
     }
 
-    /// El archivo admite elegir bloques o líneas: change con un solo padre,
-    /// archivo de texto modificado o nuevo.
+    /// El archivo admite elegir bloques o líneas: change con un solo padre
+    /// (los binarios se despliegan para elegirlos enteros).
     pub(super) fn can_pick_lines(&self, file: &ChangedFile) -> bool {
         self.selected_change().is_some_and(|c| c.parents.len() == 1)
-            && file.source.is_none()
-            && matches!(file.status, FileStatus::Modified | FileStatus::Added)
+            && matches!(
+                file.status,
+                FileStatus::Modified
+                    | FileStatus::Added
+                    | FileStatus::Deleted
+                    | FileStatus::Renamed
+                    | FileStatus::Copied
+            )
+    }
+
+    /// El archivo es un renombrado: (origen).
+    fn rename_source(&self, path: &str) -> Option<String> {
+        self.files()?
+            .iter()
+            .find(|f| f.path == path && f.status == FileStatus::Renamed)
+            .and_then(|f| f.source.clone())
+    }
+
+    /// Separa solo el renombrado de `path` (sin líneas), o deja de hacerlo.
+    fn toggle_split_rename(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.split_paths.remove(path);
+        match self.split_lines.get(path) {
+            Some(lines) if lines.is_empty() => {
+                self.split_lines.remove(path);
+            }
+            Some(_) => {}
+            None => {
+                self.split_lines.insert(path.to_owned(), BTreeSet::new());
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn toggle_split_expanded(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -170,8 +286,14 @@ impl JjView {
         self.split_diffs.insert(path.to_owned(), SplitDiff::Loading);
         let reader = self.reader.clone();
         let file = path.to_owned();
+        let source = self.rename_source(path);
         let task = cx.background_spawn(async move {
-            reader.compare_file_diff(parent, commit, Path::new(&file), FULL_CONTEXT)
+            match source {
+                Some(source) => renamed_diff(reader.as_ref(), parent, commit, &file, &source),
+                None => reader
+                    .compare_file_diff(parent, commit, Path::new(&file), FULL_CONTEXT)
+                    .map_err(|err| JjError::Parse(err.to_string())),
+            }
         });
         let file = path.to_owned();
         self.split_tasks.push(cx.spawn(async move |this, cx| {
@@ -181,8 +303,8 @@ impl JjView {
                     return;
                 }
                 let state = match result {
-                    Ok(diff) if diff.binary || diff.too_large => {
-                        SplitDiff::Failed(t("jj.split_binary").into())
+                    Ok(diff) if diff.binary || diff.too_large || diff.submodule => {
+                        SplitDiff::WholeOnly
                     }
                     Ok(diff) => SplitDiff::Ready(Arc::new(diff)),
                     Err(err) => SplitDiff::Failed(err.to_string().into()),
@@ -398,6 +520,158 @@ impl JjView {
         );
     }
 
+    /// Abre `path` del change elegido en la herramienta de conflictos: los
+    /// bloques con la base y cada lado, y el resultado editable.
+    pub fn open_conflict(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(change) = self.selected_change() else {
+            return;
+        };
+        let revision = change.revset().to_owned();
+        let files: Arc<[PathBuf]> = self
+            .conflicted_files()
+            .map_or_default(|files| files.iter().map(PathBuf::from).collect());
+        self.text = None;
+        self.conflict_revision = Some(revision.clone());
+        let backend = self.backend.clone();
+        let file = path.to_owned();
+        let task = cx.background_spawn({
+            let revision = revision.clone();
+            async move { backend.conflict_text(&revision, &file) }
+        });
+        let file = path.to_owned();
+        self.conflict_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.conflict_revision.as_deref() != Some(revision.as_str()) {
+                    return;
+                }
+                let path = PathBuf::from(&file);
+                this.conflict.update(cx, |tool, cx| match result {
+                    Ok(text) => tool.open(path, &text, files, window, cx),
+                    Err(err) => tool.fail(path, err.to_string(), cx),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn close_conflict(&mut self, cx: &mut Context<Self>) {
+        self.conflict_revision = None;
+        self.conflict_task = None;
+        self.conflict.update(cx, ConflictView::close);
+    }
+
+    /// La herramienta de conflictos, si está abierta.
+    pub fn conflict_tool(&self) -> &gpui::Entity<ConflictView> {
+        &self.conflict
+    }
+
+    pub(crate) fn on_conflict_event(
+        &mut self,
+        event: &ConflictEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(revision) = self.conflict_revision.clone() else {
+            return;
+        };
+        let text = |path: &PathBuf| path.to_string_lossy().replace('\\', "/");
+        match event {
+            ConflictEvent::Closed => {
+                self.conflict_revision = None;
+                cx.notify();
+            }
+            ConflictEvent::Open(path) => self.open_conflict(&text(path), window, cx),
+            ConflictEvent::TakeSide { path, side } => {
+                let side = match side {
+                    ConflictChoice::Ours => ResolveSide::Ours,
+                    ConflictChoice::Theirs => ResolveSide::Theirs,
+                };
+                let path = text(path);
+                self.close_conflict(cx);
+                self.run(
+                    JjCommand::Resolve {
+                        revision,
+                        path,
+                        side,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            ConflictEvent::Save { path, content } => {
+                if self.running.is_some() {
+                    return;
+                }
+                let path = text(path);
+                let content = content.clone();
+                self.saving_conflict = Some(path.clone());
+                self.run_job(
+                    t("jj.op.resolve"),
+                    JobKind::Other,
+                    Box::new(move |backend| {
+                        backend.write_resolution(&revision, &path, content.as_bytes())
+                    }),
+                    window,
+                    cx,
+                );
+            }
+            // Solo tienen sentido con el índice de Git: la vista no los
+            // muestra.
+            ConflictEvent::MarkResolved(_)
+            | ConflictEvent::External(_)
+            | ConflictEvent::OpenVersion { .. } => {}
+        }
+    }
+
+    /// Cabecera y herramienta de conflictos, en lugar de la lista y el
+    /// detalle.
+    pub(super) fn render_conflict_tool(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.conflict.read(cx).is_open() {
+            return None;
+        }
+        let theme = cx.theme();
+        let revision = self.conflict_revision.clone().unwrap_or_default();
+        let short = revision.get(..12).unwrap_or(&revision).to_owned();
+        let busy = self.running.is_some();
+        Some(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    h_flex()
+                        .h(px(32.))
+                        .px_2()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .bg(theme.title_bar)
+                        .text_sm()
+                        .child(
+                            Button::new("jj-conflict-back")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ArrowLeft))
+                                .label(t("jj.back_to_detail"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.close_conflict(cx))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(t_with("jj.conflict_tool_title", &[("id", &short)])),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().child(self.conflict.clone()))
+                .into_any_element(),
+        )
+    }
+
     /// Archivos en conflicto del change elegido, si ya se cargaron.
     pub fn conflicted_files(&self) -> Option<&[String]> {
         match &self.conflicts {
@@ -479,15 +753,26 @@ impl JjView {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(theme.primary))
                                 .child(path.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_conflict(&open, window, cx);
+                                })),
+                        )
+                        .child({
+                            let show = path.clone();
+                            Button::new(("jj-conflict-markers", ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::FileText))
+                                .hint(t("jj.conflict_markers"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_text(
                                         TextKind::Conflict,
                                         revision.clone(),
-                                        open.clone(),
+                                        show.clone(),
                                         cx,
                                     );
-                                })),
-                        )
+                                }))
+                        })
                         .children(self.resolve_buttons(ix, path, mutable, cx))
                         .into_any_element()
                 }))
@@ -655,6 +940,7 @@ impl JjView {
 
     // --- Split por bloques o líneas ---------------------------------------
 
+    #[allow(clippy::too_many_lines, reason = "elementos de la interfaz")]
     pub(super) fn render_split_blocks(
         &self,
         path: &str,
@@ -680,6 +966,32 @@ impl JjView {
                     .child(err.clone())
                     .into_any_element();
             }
+            Some(SplitDiff::WholeOnly) => {
+                let whole = path.to_owned();
+                let checked = self.split_paths.contains(path);
+                return h_flex()
+                    .pl_6()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(theme.muted_foreground)
+                            .child(t("jj.split_binary")),
+                    )
+                    .child(
+                        Button::new(("jj-split-whole", file_ix))
+                            .xsmall()
+                            .outline()
+                            .label(t("jj.split_whole"))
+                            .selected(checked)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_split_path(&whole, !checked, cx);
+                            })),
+                    )
+                    .into_any_element();
+            }
             Some(SplitDiff::Ready(diff)) => diff.clone(),
         };
         let picked = self.split_lines.get(path);
@@ -687,6 +999,31 @@ impl JjView {
         let mono = theme.mono_font_family.clone();
         let mut shown = 0;
         let mut out = v_flex().pl_6().gap_1();
+        if diff.status == FileStatus::Renamed
+            && let Some(source) = &diff.old_path
+        {
+            // Las líneas de un renombrado llevan el renombrado consigo; sin
+            // líneas, se puede separar solo el renombrado.
+            let with_lines = picked.is_some_and(|p| !p.is_empty());
+            let toggle = path.to_owned();
+            out = out.child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .child(
+                        Checkbox::new(SharedString::from(format!("jj-split-rename-{file_ix}")))
+                            .checked(picked.is_some())
+                            .disabled(busy || with_lines)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_split_rename(&toggle, cx);
+                            })),
+                    )
+                    .child(div().text_color(theme.muted_foreground).child(t_with(
+                        "jj.split_rename",
+                        &[("from", &source.to_string_lossy()), ("to", path)],
+                    ))),
+            );
+        }
         for (bix, block) in blocks(&diff).into_iter().enumerate() {
             if shown >= MAX_PICK_LINES {
                 out = out.child(
@@ -790,5 +1127,129 @@ fn line_style(kind: TextKind, line: &str, theme: &gpui::component::Theme) -> (gp
                 (theme.foreground, false)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+    use freekraken_git_gix::GixRepo;
+    use freekraken_test_support::TestRepo;
+    use pretty_assertions::assert_eq;
+
+    fn all(diff: &FileDiff) -> BTreeSet<usize> {
+        flat_lines(diff)
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind != DiffLineKind::Context)
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
+    fn content(files: &[(String, SplitContent)], path: &str) -> Option<SplitContent> {
+        files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, c)| c.clone())
+    }
+
+    /// Un renombrado que gix no empareja (cambia casi todo) y que jj sí
+    /// marca: el lado viejo sale del origen en el padre.
+    #[test]
+    fn renamed_files_are_split_with_their_source() {
+        let repo = TestRepo::new();
+        let parent = repo.commit("viejo.txt", "uno\ndos\ntres\ncuatro\n", "Base");
+        repo.git(&["mv", "viejo.txt", "nuevo.txt"]);
+        repo.write("nuevo.txt", "UNO\nDOS\nTRES\ncuatro\n");
+        repo.git(&["add", "-A"]);
+        let commit = repo.commit_staged("Renombra y cambia");
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let (parent, commit): (Oid, Oid) = (
+            parent.trim().parse().unwrap(),
+            commit.trim().parse().unwrap(),
+        );
+        let diff = renamed_diff(&reader, parent, commit, "nuevo.txt", "viejo.txt").unwrap();
+        assert_eq!(diff.old_path.as_deref(), Some(Path::new("viejo.txt")));
+        assert!(diff.old_blob.is_some());
+        let old = blob(&reader, diff.old_blob).unwrap();
+        let new = blob(&reader, diff.new_blob).unwrap();
+        assert_eq!(old, b"uno\ndos\ntres\ncuatro\n");
+
+        // Solo el renombrado: el contenido del origen con el nombre nuevo.
+        let files = picked_files("nuevo.txt", &diff, &BTreeSet::new(), &old, &new).unwrap();
+        assert_eq!(content(&files, "viejo.txt"), Some(SplitContent::Absent));
+        assert_eq!(
+            content(&files, "nuevo.txt"),
+            Some(SplitContent::Bytes(old.clone()))
+        );
+        // El renombrado con el borrado de la primera línea.
+        let first: BTreeSet<usize> = flat_lines(&diff)
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind == DiffLineKind::Removed && l.text.starts_with("uno"))
+            .map(|(ix, _)| ix)
+            .collect();
+        assert_eq!(first.len(), 1);
+        let files = picked_files("nuevo.txt", &diff, &first, &old, &new).unwrap();
+        assert_eq!(content(&files, "viejo.txt"), Some(SplitContent::Absent));
+        assert_eq!(
+            content(&files, "nuevo.txt"),
+            Some(SplitContent::Bytes(b"dos\ntres\ncuatro\n".to_vec()))
+        );
+        // Todo: el archivo nuevo entero.
+        let files = picked_files("nuevo.txt", &diff, &all(&diff), &old, &new).unwrap();
+        assert_eq!(content(&files, "nuevo.txt"), Some(SplitContent::Bytes(new)));
+    }
+
+    #[test]
+    fn deleted_files_can_lose_some_lines_or_disappear() {
+        let repo = TestRepo::new();
+        let parent = repo.commit("borrado.txt", "a\nb\nc\n", "Base");
+        repo.git(&["rm", "-q", "borrado.txt"]);
+        let commit = repo.commit_staged("Borra");
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let (parent, commit): (Oid, Oid) = (
+            parent.trim().parse().unwrap(),
+            commit.trim().parse().unwrap(),
+        );
+        let diff = reader
+            .compare_file_diff(parent, commit, Path::new("borrado.txt"), FULL_CONTEXT)
+            .unwrap();
+        assert_eq!(diff.status, FileStatus::Deleted);
+        let old = blob(&reader, diff.old_blob).unwrap();
+        // Quitar solo «b»: el archivo sigue, sin esa línea.
+        let b: BTreeSet<usize> = [1].into();
+        let files = picked_files("borrado.txt", &diff, &b, &old, &[]).unwrap();
+        assert_eq!(
+            files,
+            vec![(
+                "borrado.txt".into(),
+                SplitContent::Bytes(b"a\nc\n".to_vec())
+            )]
+        );
+        // Todas las líneas: la primera parte borra el archivo.
+        let files = picked_files("borrado.txt", &diff, &all(&diff), &old, &[]).unwrap();
+        assert_eq!(files, vec![("borrado.txt".into(), SplitContent::Absent)]);
+    }
+
+    #[test]
+    fn binary_renames_are_detected() {
+        let repo = TestRepo::new();
+        repo.write_bytes("dato.bin", b"\0\x01\x02");
+        repo.git(&["add", "-A"]);
+        let parent = repo.commit_staged("Base");
+        repo.git(&["mv", "dato.bin", "otro.bin"]);
+        repo.write_bytes("otro.bin", b"\0\x09");
+        repo.git(&["add", "-A"]);
+        let commit = repo.commit_staged("Renombra");
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let (parent, commit): (Oid, Oid) = (
+            parent.trim().parse().unwrap(),
+            commit.trim().parse().unwrap(),
+        );
+        let diff = renamed_diff(&reader, parent, commit, "otro.bin", "dato.bin").unwrap();
+        assert!(diff.binary, "solo se separa entero");
     }
 }

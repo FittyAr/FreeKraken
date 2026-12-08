@@ -5,7 +5,6 @@
 
 mod authors;
 mod history;
-mod hunks;
 mod search;
 mod topo;
 mod workdir;
@@ -22,7 +21,7 @@ use freekraken_git::{
 };
 use gix::bstr::ByteSlice as _;
 
-pub use hunks::build_hunks;
+pub use freekraken_git::build_hunks;
 
 /// Bytes de la caché de objetos de cada vista local (acelera el recorrido).
 const OBJECT_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -55,9 +54,9 @@ impl GixRepo {
             ));
         }
         let info = RepoInfo {
-            workdir: repo.workdir().map(Path::to_path_buf),
-            git_dir: repo.git_dir().to_path_buf(),
-            common_dir: repo.common_dir().to_path_buf(),
+            workdir: repo.workdir().map(host_path),
+            git_dir: host_path(repo.git_dir()),
+            common_dir: host_path(repo.common_dir()),
             is_bare: repo.is_bare(),
             is_shallow: repo.is_shallow().unwrap_or(false),
         };
@@ -504,7 +503,7 @@ fn read_worktrees(repo: &gix::Repository, info: &RepoInfo) -> Vec<Worktree> {
     {
         let head = read_head(&main).ok();
         out.push(Worktree {
-            path: path.to_path_buf(),
+            path: host_path(path),
             branch: head
                 .as_ref()
                 .and_then(|h| h.branch_name().map(str::to_owned)),
@@ -516,7 +515,9 @@ fn read_worktrees(repo: &gix::Repository, info: &RepoInfo) -> Vec<Worktree> {
     if let Ok(proxies) = repo.worktrees() {
         for proxy in proxies {
             let locked = proxy.is_locked();
-            let Ok(path) = proxy.base() else { continue };
+            let Ok(path) = proxy.base().map(|p| host_path(&p)) else {
+                continue;
+            };
             let wt_repo = proxy.into_repo_with_possibly_inaccessible_worktree().ok();
             let head = wt_repo.as_ref().and_then(|r| read_head(r).ok());
             out.push(Worktree {
@@ -535,6 +536,17 @@ fn read_worktrees(repo: &gix::Repository, info: &RepoInfo) -> Vec<Worktree> {
         out.clear();
     }
     out
+}
+
+/// Ruta de un repo o worktree dentro de WSL con su forma de Windows. Los
+/// worktrees enlazados guardan su `gitdir` como ruta absoluta de Linux, y gix
+/// la une a la carpeta `\\wsl.localhost\<distro>` mezclando las barras (o
+/// la deja en `\mnt\c` si el worktree está en una unidad de Windows).
+fn host_path(path: &Path) -> PathBuf {
+    match freekraken_git::wsl::on_host(path) {
+        Some(wsl) => freekraken_git::wsl::windows_path(&wsl.distro, &wsl.linux),
+        None => path.to_path_buf(),
+    }
 }
 
 fn read_submodules(repo: &gix::Repository) -> Vec<Submodule> {
@@ -786,7 +798,7 @@ fn summarize_changes(
         let (additions, deletions) = if binary {
             (0, 0)
         } else {
-            hunks::count_changes(&old.text(), &new.text())
+            freekraken_git::count_changes(&old.text(), &new.text())
         };
         files.push(FileChange {
             path: path_of(change.location()),
