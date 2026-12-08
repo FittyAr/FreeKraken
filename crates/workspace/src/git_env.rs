@@ -1,6 +1,6 @@
 //! Entorno de git que depende de las preferencias: proxy (AUTH-06), Git
-//! Credential Manager (AUTH-07) y variables del shell de inicio de sesión
-//! para los hooks (HOOK-01). Se aplica a los servicios (clonar, acciones en
+//! Credential Manager (AUTH-07), el credential helper propio (AUTH-01) y
+//! variables del shell de inicio de sesión para los hooks (HOOK-01). Se aplica a los servicios (clonar, acciones en
 //! lote…) y a cada repo abierto, y se recalcula al cambiar las preferencias.
 
 use freekraken_git_cli::environment;
@@ -18,15 +18,30 @@ pub(crate) struct GitEnvState {
     shell: Option<Vec<(String, String)>>,
     /// Proxy del sistema detectado al arrancar.
     system_proxy: Option<String>,
+    /// El sistema elige el proxy con un PAC o por WPAD (AUTH-06).
+    pac: bool,
+    /// Proxy de cada servidor de los remotos según el PAC.
+    pac_proxies: std::collections::BTreeMap<String, String>,
+    /// Servidores ya resueltos o en curso.
+    pac_asked: std::collections::HashSet<String>,
 }
 
 /// Configuración de git según las preferencias.
 fn config_entries(
     settings: &GitSettings,
     system_proxy: Option<&str>,
+    pac: &std::collections::BTreeMap<String, String>,
     manager: Option<Vec<(String, String)>>,
+    helper: Option<String>,
 ) -> Vec<(String, String)> {
     let mut entries = Vec::new();
+    // Proxy automático: uno por servidor (vacío, conexión directa).
+    if settings.proxy == ProxyMode::System && system_proxy.is_none() {
+        entries.extend(
+            pac.iter()
+                .map(|(origin, proxy)| (format!("http.{origin}.proxy"), proxy.clone())),
+        );
+    }
     let proxy = match settings.proxy {
         ProxyMode::Git => None,
         ProxyMode::None => Some(String::new()),
@@ -46,12 +61,31 @@ fn config_entries(
     {
         entries.extend(manager);
     }
+    // El propio, el último: git pregunta antes a los del usuario.
+    if let Some(helper) = helper {
+        entries.push(("credential.helper".to_owned(), helper));
+    }
     entries
+}
+
+/// `credential.helper` del ejecutable de la app, si hace de askpass (su
+/// ruta es la de `GIT_ASKPASS`).
+fn own_helper(app_env: &[(String, String)]) -> Option<String> {
+    app_env
+        .iter()
+        .find(|(k, v)| k == "GIT_ASKPASS" && !v.is_empty())
+        .map(|(_, program)| {
+            freekraken_askpass::helper::helper_config(std::path::Path::new(program))
+        })
 }
 
 /// Variables de entorno completas: las del shell (si están activadas) y la
 /// configuración.
-fn env_for(state: &GitEnvState, settings: &GitSettings) -> Vec<(String, String)> {
+fn env_for(
+    state: &GitEnvState,
+    settings: &GitSettings,
+    helper: Option<String>,
+) -> Vec<(String, String)> {
     let manager = settings
         .credential_manager
         .then(environment::credential_manager_config)
@@ -68,7 +102,13 @@ fn env_for(state: &GitEnvState, settings: &GitSettings) -> Vec<(String, String)>
                 .cloned(),
         );
     }
-    let config = config_entries(settings, state.system_proxy.as_deref(), manager);
+    let config = config_entries(
+        settings,
+        state.system_proxy.as_deref(),
+        &state.pac_proxies,
+        manager,
+        helper,
+    );
     env.extend(environment::config_env(&config));
     env
 }
@@ -84,19 +124,64 @@ impl Workspace {
         let want_shell = self.settings.git.login_shell_env;
         let task = cx.background_spawn(async move {
             let proxy = environment::system_proxy();
+            let pac = proxy.is_none() && environment::system_uses_pac();
             let shell = want_shell
                 .then(|| environment::login_shell_env(std::time::Duration::from_secs(5)))
                 .flatten();
-            (proxy, shell)
+            (proxy, pac, shell)
         });
         cx.spawn(async move |this, cx| {
-            let (proxy, shell) = task.await;
+            let (proxy, pac, shell) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if shell.is_none() && want_shell && !cfg!(windows) {
                     tracing::warn!("no se pudo leer el entorno del shell de login");
                 }
                 this.git_env.system_proxy = proxy;
+                this.git_env.pac = pac;
                 this.git_env.shell = shell;
+                this.apply_git_env(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Con un proxy automático (PAC o WPAD), resuelve en segundo plano el
+    /// de cada servidor HTTP(S) de los remotos abiertos que aún no se
+    /// conozca y lo pasa a git (AUTH-06).
+    pub(crate) fn refresh_pac(&mut self, cx: &mut Context<Self>) {
+        if !self.git_env.pac || self.settings.git.proxy != ProxyMode::System {
+            return;
+        }
+        let mut origins: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.repo.read(cx).snapshot().cloned())
+            .flat_map(|snapshot| {
+                snapshot
+                    .refs
+                    .remotes
+                    .iter()
+                    .filter_map(|r| r.url.as_deref().and_then(environment::http_origin))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|origin| !self.git_env.pac_asked.contains(origin))
+            .collect();
+        origins.sort();
+        origins.dedup();
+        if origins.is_empty() {
+            return;
+        }
+        self.git_env.pac_asked.extend(origins.iter().cloned());
+        let task = cx.background_spawn(async move {
+            environment::pac_proxies(&origins, std::time::Duration::from_secs(10))
+        });
+        cx.spawn(async move |this, cx| {
+            let resolved = task.await;
+            if resolved.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.git_env.pac_proxies.extend(resolved);
                 this.apply_git_env(cx);
             });
         })
@@ -105,7 +190,9 @@ impl Workspace {
 
     /// Aplica el entorno de git de las preferencias actuales.
     pub(crate) fn apply_git_env(&mut self, cx: &mut Context<Self>) {
-        let env = env_for(&self.git_env, &self.settings.git);
+        let helper = own_helper(&self.services.git_env);
+        let env = env_for(&self.git_env, &self.settings.git, helper);
+        self.refresh_pac(cx);
         let previous = std::mem::replace(&mut self.git_env.applied, env.clone());
         if previous == env {
             return;
@@ -144,7 +231,8 @@ mod tests {
     #[test]
     fn proxy_follows_the_preferences() {
         let mut settings = GitSettings::default();
-        let entries = |s: &GitSettings| config_entries(s, Some("http://sys:1"), None);
+        let none = std::collections::BTreeMap::new();
+        let entries = |s: &GitSettings| config_entries(s, Some("http://sys:1"), &none, None, None);
         assert_eq!(
             entries(&settings),
             [("http.proxy".to_owned(), "http://sys:1".to_owned())]
@@ -164,6 +252,71 @@ mod tests {
         );
         settings.credential_manager = true;
         let manager = vec![("credential.helper".to_owned(), "gcm".to_owned())];
-        assert_eq!(config_entries(&settings, None, Some(manager)).len(), 2);
+        assert_eq!(
+            config_entries(&settings, None, &none, Some(manager), None).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn pac_proxies_are_scoped_by_server() {
+        let pac = std::collections::BTreeMap::from([
+            (
+                "https://git.casa.test".to_owned(),
+                "http://proxy:3128".to_owned(),
+            ),
+            ("https://github.com".to_owned(), String::new()),
+        ]);
+        let settings = GitSettings::default();
+        assert_eq!(settings.proxy, ProxyMode::System);
+        assert_eq!(
+            config_entries(&settings, None, &pac, None, None),
+            [
+                (
+                    "http.https://git.casa.test.proxy".to_owned(),
+                    "http://proxy:3128".to_owned()
+                ),
+                ("http.https://github.com.proxy".to_owned(), String::new()),
+            ]
+        );
+        // Un proxy fijo del sistema o elegido a mano manda.
+        assert_eq!(
+            config_entries(&settings, Some("http://sys:1"), &pac, None, None),
+            [("http.proxy".to_owned(), "http://sys:1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn own_helper_goes_last() {
+        let app_env = vec![("GIT_ASKPASS".to_owned(), "/opt/fk/freekraken".to_owned())];
+        let helper = own_helper(&app_env);
+        assert_eq!(
+            helper.as_deref(),
+            Some("!'/opt/fk/freekraken' --git-credential")
+        );
+        let settings = GitSettings {
+            proxy: ProxyMode::Git,
+            credential_manager: true,
+            ..GitSettings::default()
+        };
+        let manager = vec![
+            ("credential.helper".to_owned(), String::new()),
+            ("credential.helper".to_owned(), "gcm".to_owned()),
+        ];
+        let entries = config_entries(
+            &settings,
+            None,
+            &std::collections::BTreeMap::new(),
+            Some(manager),
+            helper,
+        );
+        assert_eq!(
+            entries.last(),
+            Some(&(
+                "credential.helper".to_owned(),
+                "!'/opt/fk/freekraken' --git-credential".to_owned()
+            ))
+        );
+        assert_eq!(own_helper(&[]), None);
     }
 }

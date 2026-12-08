@@ -1960,3 +1960,39 @@ fn files_are_created_and_deleted_inside_the_repo_only() {
         "{unstaged:?}"
     );
 }
+
+// ── Cuarta tanda de la Fase 2 ─────────────────────────────────────────────
+
+/// TAG-02: los tags del remoto se leen con `ls-remote`, sin preguntar.
+#[test]
+fn remote_tags_lists_only_what_was_pushed() {
+    let (repo, _remote) = repo_with_remote();
+    let git = cli(&repo);
+    repo.git(&["tag", "v1"]);
+    repo.git(&["tag", "-a", "v2", "-m", "Anotado"]);
+    repo.git(&["push", "-q", "origin", "v1", "v2"]);
+    repo.git(&["tag", "v3"]);
+    let tags = git
+        .remote_tags("origin", std::time::Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(
+        tags.into_iter().collect::<Vec<_>>(),
+        ["v1".to_owned(), "v2".to_owned()]
+    );
+    assert!(
+        git.remote_tags("no-existe", std::time::Duration::from_secs(30))
+            .is_err()
+    );
+}
+
+/// ERR-01: los errores de papelera y de git ausente se reconocen.
+#[test]
+fn trash_and_missing_git_errors_are_recognised() {
+    let missing = GitCli::new(std::env::temp_dir())
+        .with_program("freekraken-no-existe-este-git")
+        .run(&["--version"], None)
+        .unwrap_err();
+    assert!(crate::git_not_found(&missing.to_string()));
+    assert!(!crate::git_not_found("fatal: not a git repository"));
+    assert!(!crate::trash_failed(&missing));
+}

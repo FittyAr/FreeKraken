@@ -38,7 +38,7 @@ pub fn credential_manager_config() -> Option<Vec<(String, String)>> {
 
 /// Proxy configurado en el sistema: variables de entorno y, si no hay, la
 /// configuración del escritorio (GNOME, KDE, Windows, macOS). Los proxies
-/// automáticos (PAC) no se pueden pasar a git y se ignoran.
+/// automáticos (PAC) dependen de la URL: van aparte, con [`pac_proxies`].
 pub fn system_proxy() -> Option<String> {
     for key in [
         "HTTPS_PROXY",
@@ -262,10 +262,98 @@ fn parse_env(env: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+// ── Proxy automático (PAC, WPAD) ───────────────────────────────────────
+
+/// Si el sistema elige el proxy con un script PAC o por descubrimiento
+/// (WPAD), en cuyo caso depende de cada URL.
+pub fn system_uses_pac() -> bool {
+    proxyres::config::auto_config_url().is_some() || proxyres::config::auto_discover()
+}
+
+/// Servidor de una URL HTTP(S) (`https://host:puerto`), que es como git
+/// acota la configuración `http.<url>.proxy`. `None` para ssh y otros.
+pub fn http_origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+}
+
+/// Proxy para git a partir de uno de la lista del PAC (`http://h:p`,
+/// `socks5://h:p`, `direct://`). Directo es el valor vacío, que en git
+/// anula cualquier proxy.
+fn git_proxy(entry: &str) -> Option<String> {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return None;
+    }
+    if entry.eq_ignore_ascii_case("direct://") || entry.eq_ignore_ascii_case("direct") {
+        return Some(String::new());
+    }
+    let (scheme, rest) = entry.split_once("://").unwrap_or(("http", entry));
+    let scheme = match scheme.to_ascii_lowercase().as_str() {
+        "socks" => "socks5".to_owned(),
+        other => other.to_owned(),
+    };
+    Some(format!("{scheme}://{rest}"))
+}
+
+/// Resuelve con el PAC (o WPAD) del sistema el proxy de cada servidor de
+/// `origins` y devuelve `(servidor, proxy)` para `http.<servidor>.proxy`
+/// (proxy vacío: conexión directa). Los que no se resuelven en `timeout`
+/// se omiten. Bloquea: llamarla en segundo plano.
+pub fn pac_proxies(origins: &[String], timeout: Duration) -> Vec<(String, String)> {
+    origins
+        .iter()
+        .filter_map(|origin| {
+            let mut resolver = proxyres::resolver::Resolver::new();
+            if let Err(err) = resolver.get_proxies_for_url(&format!("{origin}/")) {
+                tracing::debug!(%err, "no se pudo resolver el proxy automático");
+                return None;
+            }
+            if !resolver.wait(Some(timeout)) {
+                tracing::debug!("el proxy automático tardó demasiado");
+                return None;
+            }
+            let first = resolver.proxies().into_iter().find_map(git_proxy)?;
+            Some((origin.clone(), first))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn pac_results_become_git_proxies() {
+        assert_eq!(
+            http_origin("https://ana@git.casa.test:8443/org/repo.git").as_deref(),
+            Some("https://git.casa.test:8443")
+        );
+        assert_eq!(
+            http_origin("HTTP://github.com/x").as_deref(),
+            Some("http://github.com")
+        );
+        assert_eq!(http_origin("git@github.com:org/repo.git"), None);
+        assert_eq!(http_origin("ssh://git@github.com/org/repo"), None);
+        assert_eq!(git_proxy("direct://").as_deref(), Some(""));
+        assert_eq!(
+            git_proxy("http://proxy.casa:3128").as_deref(),
+            Some("http://proxy.casa:3128")
+        );
+        assert_eq!(
+            git_proxy("socks://10.0.0.1:1080").as_deref(),
+            Some("socks5://10.0.0.1:1080")
+        );
+        assert_eq!(git_proxy("proxy:80").as_deref(), Some("http://proxy:80"));
+        assert_eq!(git_proxy(" "), None);
+    }
 
     #[test]
     fn config_entries_become_variables() {

@@ -53,7 +53,7 @@ impl Workspace {
     }
 
     fn launch_external(
-        &self,
+        &mut self,
         kind: AppKind,
         path: &Path,
         window: &mut Window,
@@ -64,22 +64,26 @@ impl Workspace {
             AppKind::Terminal => self.settings.tools.terminal.as_deref(),
         };
         let Some(app) = preferred_app(kind, choice) else {
-            let key = match kind {
-                AppKind::Editor => "tools.no_editor",
-                AppKind::Terminal => "tools.no_terminal",
+            // Sin ninguna detectada ni elegida (ERR-01).
+            let retry: MenuAction = {
+                let path = path.to_path_buf();
+                Rc::new(move |this: &mut Self, window, cx| {
+                    this.launch_external(kind, &path, window, cx);
+                })
             };
-            crate::view::notify_error(window, t(key), cx);
+            self.offer_missing_app(
+                &crate::error_dialogs::MissingApp::NotFound(kind),
+                Some(retry),
+                window,
+                cx,
+            );
             return;
         };
         self.launch_app(&app, path, window, cx);
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "método de la vista para usar desde los menús"
-    )]
     fn launch_app(
-        &self,
+        &mut self,
         app: &ExternalApp,
         path: &Path,
         window: &mut Window,
@@ -91,14 +95,26 @@ impl Workspace {
                 "{}",
                 t_with("tools.opened", &[("app", &app.name)])
             ),
-            Err(err) => crate::view::notify_error(
-                window,
-                t_with(
-                    "tools.failed",
-                    &[("app", &app.name), ("error", &err.to_string())],
-                ),
-                cx,
-            ),
+            // La app elegida no arranca (desinstalada, ruta mal escrita…):
+            // se ofrece reintentar o elegir otra (ERR-01).
+            Err(err) => {
+                let retry: MenuAction = {
+                    let (app, path) = (app.clone(), path.to_path_buf());
+                    Rc::new(move |this: &mut Self, window, cx| {
+                        this.launch_app(&app, &path, window, cx);
+                    })
+                };
+                self.offer_missing_app(
+                    &crate::error_dialogs::MissingApp::Failed {
+                        kind: app.kind,
+                        name: app.name.clone(),
+                        error: err.to_string(),
+                    },
+                    Some(retry),
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -280,12 +296,25 @@ impl Workspace {
     /// Borra `path` del repo activo; si estaba abierto en el editor, lo
     /// cierra sin guardar.
     pub fn delete_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let trash = self.services.git_trash;
+        self.delete_file_with(path, trash, window, cx);
+    }
+
+    /// Borra `path`, a la papelera o no. Si la papelera falla, ofrece
+    /// reintentar o borrarlo definitivamente (ERR-01).
+    fn delete_file_with(
+        &mut self,
+        path: &Path,
+        trash: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.active_tab() else { return };
         let (repo, editor) = (tab.repo.clone(), tab.editor.clone());
         let root = repo.read(cx).path().to_path_buf();
         let relative = path.strip_prefix(&root).unwrap_or(path).to_path_buf();
         let mut git = repo.read(cx).git().clone();
-        if !self.services.git_trash {
+        if !trash {
             git = git.without_trash();
         }
         match git.delete_file(&relative) {
@@ -300,6 +329,23 @@ impl Workspace {
                     t_with("editor.deleted", &[("path", &relative.display().to_string())])
                 );
                 repo.update(cx, freekraken_repo_state::Repository::refresh_status);
+            }
+            Err(err) if freekraken_git_cli::trash_failed(&err) => {
+                let absolute = root.join(&relative);
+                let attempt = |trash: bool| -> MenuAction {
+                    let absolute = absolute.clone();
+                    Rc::new(move |this: &mut Self, window, cx| {
+                        this.delete_file_with(&absolute, trash, window, cx);
+                    })
+                };
+                self.offer_trash_failed(
+                    relative.display().to_string(),
+                    err.to_string(),
+                    attempt(true),
+                    attempt(false),
+                    window,
+                    cx,
+                );
             }
             Err(err) => crate::view::notify_error(
                 window,

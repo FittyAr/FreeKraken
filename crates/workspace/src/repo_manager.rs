@@ -229,6 +229,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let trash = self.services.git_trash;
+        self.remove_repo_folder(id, path, trash, window, cx);
+    }
+
+    /// Borra la carpeta del repo (a la papelera o no) y lo quita del
+    /// gestor. Si la papelera falla, ofrece reintentar o borrarla
+    /// definitivamente (ERR-01).
+    fn remove_repo_folder(
+        &mut self,
+        id: i32,
+        path: PathBuf,
+        trash: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let target = crate::tabs::normalize(&path);
         while let Some(ix) = self
             .tabs
@@ -242,24 +257,44 @@ impl Workspace {
             .parent()
             .map_or_else(|| path.clone(), Path::to_path_buf);
         let git = freekraken_git_cli::GitCli::new(parent);
-        let git = if self.services.git_trash {
-            git
-        } else {
-            git.without_trash()
-        };
+        let git = if trash { git } else { git.without_trash() };
+        let folder = path.clone();
         let task = cx.background_spawn(async move {
-            git.move_to_trash(&path).map_err(|err| err.to_string())?;
-            repositories::remove(&db, id).map_err(|err| err.to_string())
+            if let Err(err) = git.move_to_trash(&folder) {
+                return Err((freekraken_git_cli::trash_failed(&err), err.to_string()));
+            }
+            repositories::remove(&db, id).map_err(|err| (false, err.to_string()))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Err(err) = result {
-                    crate::view::notify_error(
+                match result {
+                    Err((true, err)) => {
+                        let name = path.file_name().map_or_else(
+                            || path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        let attempt = |trash: bool| -> crate::ref_menu::MenuAction {
+                            let path = path.clone();
+                            Rc::new(move |this: &mut Self, window, cx| {
+                                this.remove_repo_folder(id, path.clone(), trash, window, cx);
+                            })
+                        };
+                        this.offer_trash_failed(
+                            name,
+                            err,
+                            attempt(true),
+                            attempt(false),
+                            window,
+                            cx,
+                        );
+                    }
+                    Err((false, err)) => crate::view::notify_error(
                         window,
                         t_with("home.trash_failed", &[("error", &err)]),
                         cx,
-                    );
+                    ),
+                    Ok(()) => {}
                 }
                 this.reload_repos(cx);
             });

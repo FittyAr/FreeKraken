@@ -186,12 +186,14 @@ impl GitCli {
     }
 
     /// Como [`Self::commit`], pero se puede cancelar mientras corren los
-    /// hooks (HOOK-02): el mensaje va por un archivo en `.git` porque la
-    /// entrada estándar no queda disponible.
+    /// hooks y su salida llega en vivo a `on_progress` (HOOK-02): el
+    /// mensaje va por un archivo en `.git` porque la entrada estándar no
+    /// queda disponible.
     pub fn commit_cancelable(
         &self,
         options: &CommitOptions,
         cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(crate::Progress),
     ) -> Result<CmdOutput> {
         let file = self.git_dir()?.join("FREEKRAKEN_COMMIT_MSG");
         std::fs::write(&file, options.message.as_bytes()).map_err(GitError::Io)?;
@@ -209,7 +211,7 @@ impl GitCli {
         if options.allow_empty {
             args.push("--allow-empty");
         }
-        let result = self.run_with_progress(&args, cancel, &mut |_| {});
+        let result = self.run_with_output(&args, cancel, on_progress);
         let _ = std::fs::remove_file(&file);
         result
     }

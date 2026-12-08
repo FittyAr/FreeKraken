@@ -20,7 +20,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | REPO-10 | Opciones de clonado: shallow (rama, profundidad, desde fecha), blobless, sparse checkout, flags personalizados | 3 |
 | REPO-11 | Clonar desde la lista de repos de una cuenta conectada (agrupados por propietario, archivados marcados) | 4 |
 | REPO-12 | Publicar un repo local en un proveedor (cuenta, organización, nombre, descripción, privado) | 4 |
-| REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, comportamiento de fork; hecho: identidad local, `core.hooksPath`, URL de remotos y abrir el .gitignore (paleta «Ajustes del repo»); pendiente: cuenta asignada y comportamiento de fork | 2 |
+| REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, comportamiento de fork (paleta «Ajustes del repo»: identidad local, `core.hooksPath`, URL de remotos, abrir el .gitignore, cuenta del proveedor o la automática y uso del fork) | 2 |
 | REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa; renombrar y eliminar el grupo; un repo puede estar en varios a la vez | 5 |
 | REPO-15 | Mantenimiento del repo (`git maintenance run`, gc) y mantenimiento programado (`git maintenance start`/`unregister`) desde el menú de la pestaña | 5 |
 | REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa; pendiente: la herramienta de diff externa para todo el repo | 2 |
@@ -78,7 +78,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | LEFT-04 | Remotos con icono del proveedor; «+» añade un remoto (URL o elegir de la lista de forks); pendiente: el icono del proveedor y elegir de la lista de forks | 2 |
 | LEFT-05 | Iconos de ocultar y solo por elemento; ocultar o mostrar todo por sección | 1 |
 | LEFT-06 | Mostrar u ocultar secciones (clic derecho en un encabezado); doble clic maximiza una sección; redimensionar | 1 |
-| LEFT-07 | Multiselección (Shift / Ctrl) para acciones masivas, por ejemplo borrar ramas; hecho: ramas locales con borrado en masa; pendiente: otras secciones y acciones | 2 |
+| LEFT-07 | Multiselección (Shift / Ctrl) para acciones masivas: borrar ramas locales, borrar ramas remotas en su remoto, publicar o borrar tags y descartar stashes, cada sección con su barra | 2 |
 | LEFT-08 | Doble clic en una rama hace checkout; en un tag, salta a su commit | 1/2 |
 | LEFT-09 | Tooltips: PR asociado, revisores, estado de CI, anotación del tag, ruta del worktree | 1/4 |
 | LEFT-10 | Panel plegable (Ctrl+J) | 1 |
@@ -88,7 +88,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ID | Función | F |
 |---|---|---|
 | STAGE-01 | Listas de archivos sin stagear y stageados, con icono de estado (modificado, nuevo, borrado, renombrado, conflicto), etiqueta LFS y submódulos; pendiente: submódulos | 2 |
-| STAGE-02 | Vista por ruta o por árbol; «ver todos los archivos» con filtro; pendiente: «ver todos los archivos» | 2 |
+| STAGE-02 | Vista por ruta o por árbol; «ver todos los archivos» con filtro (todos los de `HEAD` en árbol bajo la lista de cambios; un clic abre el historial, y el menú, el blame o el editor) | 2 |
 | STAGE-03 | Stagear o quitar del stage por archivo (hover, tecla S/U), todo (Ctrl+Shift+S / Ctrl+Shift+U) o por selección múltiple | 2 |
 | STAGE-04 | Stagear, quitar del stage o descartar por **hunk** y por **línea** (clic, arrastrar rango, asa de hunk en el margen); pendiente: descartar desde el asa del hunk | 2 |
 | STAGE-05 | Descartar archivo, selección o todo: los archivos se mueven a la papelera del SO (recuperable), con confirmación configurable | 2 |
@@ -102,7 +102,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | COMMIT-03 | Co-autores como campo propio (trailers `Co-authored-by`): selector del historial y del `.mailmap`, entrada manual de autores desconocidos y recuperación al enmendar, con avatares | 2 |
 | COMMIT-04 | Opciones: amend, push tras el commit (recordado por repo), saltar hooks (`--no-verify`), signoff, commit vacío, corrector ortográfico (diccionarios Hunspell del sistema o de la carpeta `dictionaries`; no se incluye ninguno) | 2 |
 | COMMIT-05 | Plantilla de mensaje de commit por repo | 2 |
-| COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge»); pendiente: «Commit y merge» | 2 |
+| COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge» con un merge a medias sin conflictos) | 2 |
 | COMMIT-07 | Editar el mensaje de HEAD en el panel de detalle (amend de solo mensaje) | 2 |
 | COMMIT-08 | Deshacer el último commit (soft reset; el mensaje vuelve al cuadro) | 2 |
 | COMMIT-09 | Avisos: rama protegida, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta; pendiente: reglas de rama de Bitbucket y Azure DevOps | 4 |
@@ -201,7 +201,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ID | Función | F |
 |---|---|---|
 | TAG-01 | Crear tag ligero o anotado en un commit; anotar uno existente | 2 |
-| TAG-02 | Push de tags (individual o `--follow-tags`); indicador de tags sin publicar; hecho: `--follow-tags` (preferencia) y marca de los tags que apuntan a commits sin publicar; pendiente: tags de commits publicados que faltan en el remoto (necesita `ls-remote`) | 2 |
+| TAG-02 | Push de tags (individual o `--follow-tags`); indicador de tags sin publicar: los que apuntan a commits sin publicar y los que faltan en el remoto por defecto (`git ls-remote --tags` en segundo plano, sin preguntar credenciales) | 2 |
 | TAG-03 | Borrar tag local, remoto o ambos | 2 |
 | TAG-04 | Crear rama desde un tag; merge o rebase desde un tag; anotación al hover | 2/3 |
 | TAG-05 | Sugerencia del siguiente tag a partir del anterior (semver) | 5 |
@@ -225,12 +225,12 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| AUTH-01 | Shim askpass y credential helper propios; respuestas desde el llavero o con un diálogo; nunca prompts en operaciones en segundo plano; pendiente: credential helper propio | 2 |
+| AUTH-01 | Shim askpass y credential helper propios (el ejecutable se registra como último `credential.helper`: responde solo con lo que la app ya sabe y olvida lo rechazado); respuestas desde el llavero o con un diálogo; nunca prompts en operaciones en segundo plano | 2 |
 | AUTH-02 | Credenciales HTTPS genéricas por host (usuario + contraseña o token) guardadas en el llavero cuando git no tiene credential helper, solo si la operación sale bien; «olvidar todas» | 2 |
 | AUTH-03 | SSH: passphrases de claves (opcionalmente guardadas), hosts desconocidos con huella, uso del ssh-agent del sistema | 2 |
 | AUTH-04 | Gestión de claves SSH: generar ed25519, copiar la clave pública, subirla al proveedor conectado | 4 |
 | AUTH-05 | Certificados autofirmados: confiar por sesión o de forma persistente (por servidor, con aviso), CA propia global o por repo (`http.sslCAInfo`); lo que se acepta es el certificado concreto (clave pública fijada) y el aviso sale también al clonar | 2 |
-| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git; hecho: variables de entorno, GNOME, KDE, Windows y macOS, o proxy manual o ninguno (preferencias › Red); pendiente: PAC | 2 |
+| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git: variables de entorno, GNOME, KDE, Windows y macOS, o proxy manual o ninguno (preferencias › Red); con PAC o WPAD, el proxy de cada servidor de los remotos abiertos (`http.<servidor>.proxy`, con `proxyres`; en Linux necesita JavaScriptCoreGTK) | 2 |
 | AUTH-07 | Opción de usar Git Credential Manager | 2 |
 | AUTH-08 | Firma GPG, SSH y X.509: selector de clave, firmar commits y tags por defecto, ruta del programa GPG, allowed-signers, generar clave GPG | 3 |
 
@@ -246,7 +246,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | LFS-02 | Seguir un patrón (menú contextual → .gitattributes, o el diálogo Git LFS de la pestaña, que también deja de seguirlos); bloquear y desbloquear archivos (también forzando); pull y prune; etiqueta LFS en archivos; progreso de LFS | 3 |
 | LFS-03 | Aviso de archivos que deberían estar en LFS | 3 |
 | HOOK-01 | Ejecutar hooks (pre-commit, prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-push) con el entorno del shell de login del usuario (opcionalmente cacheado) | 2 |
-| HOOK-02 | Progreso en vivo del hook con botón de abortar; diálogo de fallo (abortar o ignorar); salida en el Activity Log; hecho: abortar el commit desde la barra de estado y diálogo de fallo con la salida y «Commit sin hooks»; pendiente: salida del hook en vivo | 2 |
+| HOOK-02 | Progreso en vivo del hook con botón de abortar (la última línea de salida del commit o del push en la barra de estado y la completa en un diálogo); diálogo de fallo (abortar o «Commit sin hooks»); salida en el Activity Log | 2 |
 | HOOK-03 | `core.hooksPath` o ruta de hooks por repo | 2 |
 
 ## 15. Integraciones de hosting
@@ -335,7 +335,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | ONB-03 | Repo tutorial guiado: stagear → commit → merge → push → rama → publicarla → integrarla como un PR, contra un remoto bare local, con la parte de la interfaz resaltada y avance al detectar el paso hecho | 5 |
 | UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda; en macOS se reemplaza el `.app` entero; aviso con «Reiniciar ahora» tras actualizar; paquete MSIX para la tienda en el flujo de release | 5 |
 | UPD-02 | Diálogo «Acerca de» (paleta y versión de la barra de estado): versión, plataforma y git, enlaces de soporte, copiar la información para un reporte, buscar actualizaciones a mano, licencia propia y lista filtrable de librerías de terceros con su licencia | 5 |
-| ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado, safe.directory, editor o shell no encontrado, fallo al mover a la papelera (reintentar o borrar); hechos el lock file, el hook fallido, safe.directory y los cambios locales que se sobrescribirían; pendiente: git no encontrado, editor o shell no encontrado y fallo de la papelera | 2 |
+| ERR-01 | Diálogos de error con acciones: lock file, hook fallido, git no encontrado (descargar o volver a comprobar), safe.directory, editor o shell no encontrado (reintentar o abrir Preferencias), fallo al mover a la papelera (reintentar o borrar definitivamente) | 2 |
 
 ## 20. Agentes, Jujutsu y plugins
 

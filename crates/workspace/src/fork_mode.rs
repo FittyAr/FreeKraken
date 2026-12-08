@@ -42,7 +42,7 @@ impl ForkMode {
         }
     }
 
-    fn label_key(self) -> &'static str {
+    pub(crate) fn label_key(self) -> &'static str {
         match self {
             Self::Contribute => "fork.contribute",
             Self::Own => "fork.own",
@@ -62,7 +62,7 @@ impl Workspace {
     }
 
     /// Cambia el modo del repo activo y vuelve a cargar sus PRs e issues.
-    fn set_fork_mode(&mut self, mode: ForkMode, cx: &mut Context<Self>) {
+    pub(crate) fn set_fork_mode(&mut self, mode: ForkMode, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else {
             return;
         };

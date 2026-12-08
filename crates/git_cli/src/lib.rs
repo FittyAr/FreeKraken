@@ -19,6 +19,7 @@ mod multi;
 mod ops;
 mod progress;
 mod rejection;
+mod remote_tags;
 mod runner;
 mod tasks;
 mod worktrees;
@@ -44,11 +45,15 @@ pub use modules::{
     lfs_patterns_in, parse_lfs_locks, parse_submodule_status,
 };
 pub use multi::{CommitPreview, reorder_steps, squash_steps};
-pub use ops::{CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message};
+pub use ops::{
+    CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message,
+    git_not_found, trash_failed,
+};
 pub use progress::{OverallProgress, Progress, ProgressKind, ProgressParser};
 pub use rejection::{
     BlockedSecret, PushProtection, push_denied, push_missing_scope, push_protection,
 };
+pub use remote_tags::parse_ls_remote_tags;
 pub use runner::{CmdOutput, GitCli};
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ref};
 pub use worktrees::{parse_worktree_locks, renamed_worktree_path};
