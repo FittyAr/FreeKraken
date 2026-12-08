@@ -65,7 +65,7 @@ pub fn system_proxy() -> Option<String> {
 
 /// Salida de un programa del sistema, con un tiempo máximo.
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program)
+    let output = freekraken_git::hide_console(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

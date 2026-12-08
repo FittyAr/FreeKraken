@@ -126,7 +126,7 @@ impl PluginManagerView {
                 cx.notify();
             }
         })];
-        let mut this = Self {
+        let this = Self {
             workspace,
             page: Page::Installed,
             search,
@@ -139,7 +139,9 @@ impl PluginManagerView {
             image_tasks: HashMap::new(),
             _subscriptions: subscriptions,
         };
-        this.load_installed_images(cx);
+        // Se crea dentro de una actualización del `Workspace`, que todavía no
+        // se puede leer: las imágenes se piden cuando esa termina.
+        cx.defer_in(window, |this, _, cx| this.load_installed_images(cx));
         this
     }
 
@@ -1279,5 +1281,49 @@ mod tests {
         assert!(is_newer("1.2.0", "1.1.9"));
         assert!(!is_newer("1.0.0", "1.0.0"));
         assert!(!is_newer("nope", "1.0.0"));
+    }
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use freekraken_settings::Settings;
+    use gpui::base::Root;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::Services;
+
+    /// El gestor se abre aunque el registro no esté disponible. Antes leía el
+    /// `Workspace` mientras este lo creaba, y eso era un panic (en Windows,
+    /// la app se cerraba).
+    #[gpui::test]
+    fn the_manager_opens_without_reading_the_busy_workspace(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            freekraken_ui::init(cx);
+            crate::init(cx);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::for_tests(dir.path()).unwrap();
+        services.load_plugins = true;
+        let mut settings = Settings::default();
+        settings.plugins.enabled = true;
+        settings.plugins.registry = Some(dir.path().join("registro").display().to_string());
+        let mut workspace = None;
+        let window = cx.add_window(|window, cx| {
+            let ws = cx.new(|cx| Workspace::new(services, settings, window, cx));
+            workspace = Some(ws.clone());
+            Root::new(ws, window, cx)
+        });
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        cx.run_until_parked();
+        let ws = workspace.unwrap();
+        assert!(ws.read_with(cx, |ws, _| ws.plugins.manager.is_some()));
+
+        ws.update_in(cx, |ws, window, cx| ws.open_plugin_manager(window, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, cx| window.has_active_dialog(cx)),
+            "el diálogo del gestor no se abrió"
+        );
     }
 }

@@ -39,6 +39,9 @@ notify-rust.workspace = true
 gpui-kit.workspace = true
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

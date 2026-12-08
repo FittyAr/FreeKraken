@@ -1022,7 +1022,7 @@ fn run_program(
     timeout: Duration,
 ) -> Result<(i32, String, String), String> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(program)
+    let mut child = freekraken_git::hide_console(&mut Command::new(program))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())

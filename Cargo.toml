@@ -130,6 +130,10 @@ chardetng = "1"
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
 # Emulador de terminal (PTY y rejilla VT) de la terminal integrada.
 alacritty_terminal = "0.26"
+# Consola de la terminal padre en Windows (salida de `--help` y `plugin`).
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+# PATH del registro de Windows («Volver a comprobar» tras instalar git).
+winreg = "0.56"
 
 # Tests
 tempfile = "3"

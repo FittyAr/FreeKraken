@@ -11,6 +11,7 @@ mod history;
 mod hunks;
 mod lfs;
 mod oid;
+mod process;
 mod progress_state;
 mod query;
 mod refs;
@@ -30,6 +31,7 @@ pub use history::{Blame, BlameHunk, FileRevision};
 pub use hunks::{build_hunks, count_changes};
 pub use lfs::{LfsPointer, MAX_POINTER_BYTES};
 pub use oid::{Oid, ParseOidError};
+pub use process::hide_console;
 pub use progress_state::{InProgress, InProgressKind};
 pub use query::{CommitQuery, DeepQuery};
 pub use refs::{

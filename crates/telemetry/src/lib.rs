@@ -16,6 +16,7 @@ pub mod audit;
 mod collector;
 pub mod crash;
 pub mod events;
+pub mod panic_log;
 #[cfg(feature = "otlp")]
 mod upload;
 
@@ -175,6 +176,7 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
         .with(layers)
         .try_init()
         .map_err(|e| TelemetryError::Install(e.to_string()))?;
+    panic_log::install(config.logs_dir.clone());
 
     Ok(TelemetryGuard {
         reload,

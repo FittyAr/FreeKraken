@@ -26,6 +26,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 
+mod console;
 mod notices;
 mod plugin_cli;
 mod updates;
@@ -339,12 +340,18 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
     let started = Instant::now();
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        // `--help`, `--version` y los errores de uso imprimen y terminan.
+        console::attach_parent();
+        error.exit()
+    });
     if let Some(Command::Plugin(command)) = cli.command {
+        console::attach_parent();
         return plugin_cli::run(command);
     }
 
     if cli.print_settings_schema {
+        console::attach_parent();
         #[allow(clippy::print_stdout)]
         {
             println!("{}", freekraken_settings::json_schema());

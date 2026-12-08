@@ -106,6 +106,7 @@ impl JjCli {
 
     fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut cmd = Command::new(&self.program);
+        freekraken_git::hide_console(&mut cmd);
         cmd.current_dir(&self.root)
             .args(global_args())
             .args(self.config.iter().map(|c| format!("--config={c}")))

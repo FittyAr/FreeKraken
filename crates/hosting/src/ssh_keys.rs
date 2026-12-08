@@ -98,7 +98,11 @@ pub fn generate(dir: &Path, name: &str, comment: &str) -> Result<SshKey, KeygenE
         use std::os::unix::fs::PermissionsExt as _;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    let output = Command::new("ssh-keygen")
+    let mut keygen = Command::new("ssh-keygen");
+    // Sin ventana de consola en Windows (la app es de subsistema gráfico).
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut keygen, 0x0800_0000);
+    let output = keygen
         .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
         .arg(&path)
         .output()

@@ -8,7 +8,10 @@
 //! Reglas:
 //! - Un carril conserva su color mientras sigue la cadena de primeros padres.
 //! - Si varios hijos esperan al mismo padre, sus carriles convergen en él.
-//! - Un padre que ya tiene carril reutiliza ese carril (no se duplican líneas).
+//! - Un padre que ya tiene carril reutiliza ese carril (no se duplican líneas),
+//!   salvo el primer padre cuando ese carril está a la derecha: entonces la
+//!   cadena de primeros padres conserva su columna y el otro carril converge
+//!   en el padre.
 //! - Los carriles nuevos ocupan el primer hueco libre; los huecos finales se
 //!   recortan, así que los carriles existentes nunca se desplazan de columna.
 
@@ -177,7 +180,14 @@ impl<Id: Copy + Eq> GraphLayout<Id> {
 
         for (n, parent) in node.parents.iter().enumerate() {
             let keep_pinned = self.pinned && n == 0 && node_lane == 0;
-            if let Some(j) = self.lane_expecting(*parent).filter(|_| !keep_pinned) {
+            // El primer padre sigue en el carril del hijo si el que ya lo
+            // espera está más a la derecha: ese converge al llegar al padre y
+            // la cadena de primeros padres no cambia de columna.
+            let keep_first = n == 0 && self.lane_expecting(*parent).is_some_and(|j| j > node_lane);
+            if let Some(j) = self
+                .lane_expecting(*parent)
+                .filter(|_| !keep_pinned && !keep_first)
+            {
                 // El padre ya tiene carril: la línea converge en él.
                 let lane_color = self.lanes[j].map_or(color, |l| l.color);
                 edges.push(Edge {

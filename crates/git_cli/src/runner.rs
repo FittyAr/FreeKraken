@@ -119,11 +119,17 @@ impl GitCli {
         let wsl = self.wsl();
         let mut cmd = if let Some(path) = &wsl {
             let mut cmd = Command::new("wsl.exe");
+            freekraken_git::hide_console(&mut cmd);
             cmd.args(["-d", &path.distro, "--cd", &path.linux, "--exec", "git"]);
             cmd
         } else {
             let mut cmd = Command::new(&self.program);
+            freekraken_git::hide_console(&mut cmd);
             cmd.current_dir(&self.workdir);
+            // Con el PATH releído, `git` se busca también en él.
+            if let Some(path) = crate::system_path::child_path() {
+                cmd.env("PATH", path);
+            }
             cmd
         };
         for (key, value) in &self.config {

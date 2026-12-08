@@ -90,6 +90,23 @@ fn merge_and_fork_snapshot() {
 }
 
 #[test]
+fn first_parent_chain_keeps_its_column() {
+    // 7 fusiona 6 (rama lateral); 6 salió de 4, que también es ancestro de 5.
+    let nodes = [
+        node(7, &[5, 6]),
+        node(6, &[4]),
+        node(5, &[4]),
+        node(4, &[3]),
+        node(3, &[]),
+    ];
+    let rows = layout(&nodes);
+    assert_connected(&nodes, &rows);
+    let main: Vec<u16> = [0, 2, 3, 4].iter().map(|&i| rows[i].lane).collect();
+    assert_eq!(main, [0, 0, 0, 0]);
+    assert_eq!(rows[1].lane, 1);
+}
+
+#[test]
 fn pinned_branch_stays_in_lane_zero() {
     // `9` es la punta fijada aunque aparece después de otra rama.
     let nodes = [node(10, &[1]), node(9, &[8]), node(8, &[1]), node(1, &[])];

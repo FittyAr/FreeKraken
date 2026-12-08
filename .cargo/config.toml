@@ -1,0 +1,8 @@
+# En Windows, el runtime de C (VCRUNTIME140.dll) va enlazado de forma
+# estática: así el ejecutable arranca en un Windows recién instalado sin el
+# paquete redistribuible de Visual C++, que ni el instalador ni el MSIX traen.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

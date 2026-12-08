@@ -120,6 +120,8 @@ impl Workspace {
     #[allow(clippy::unused_self, reason = "acción del Workspace")]
     fn recheck_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move {
+            // En Windows, git pudo instalarse con la app abierta.
+            freekraken_git_cli::refresh_system_path();
             let dir = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
             freekraken_git_cli::GitCli::new(dir).version()
         });

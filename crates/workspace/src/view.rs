@@ -594,6 +594,10 @@ impl Workspace {
             let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
             h_flex()
                 .id(("repo-tab", ix))
+                // En Windows la barra de título responde como zona de
+                // arrastre del sistema salvo donde algo la tapa: sin esto, el
+                // clic movería la ventana en vez de activar la pestaña.
+                .occlude()
                 .h(px(28.))
                 .pl_3()
                 .pr_1()
@@ -703,15 +707,17 @@ impl Workspace {
                             .child(Icon::new(IconName::FolderGit2).text_color(cx.theme().primary))
                             .child(div().text_sm().pr_2().child(t("app.name")))
                             .child(
-                                Button::new("tab-launchpad")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Inbox))
-                                    .label(t("tabs.launchpad"))
-                                    .selected(self.hosting.launchpad.open)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_launchpad(cx);
-                                    })),
+                                div().occlude().child(
+                                    Button::new("tab-launchpad")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Inbox))
+                                        .label(t("tabs.launchpad"))
+                                        .selected(self.hosting.launchpad.open)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_launchpad(cx);
+                                        })),
+                                ),
                             )
                             .children(tabs)
                             .when(self.home.open && !self.tabs.is_empty(), |this| {
@@ -730,20 +736,24 @@ impl Workspace {
                                 )
                             })
                             .child(
-                                Button::new("tab-new")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Plus))
-                                    .hint(t("tabs.new_tab"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_home(window, cx);
-                                    })),
+                                div().occlude().child(
+                                    Button::new("tab-new")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Plus))
+                                        .hint(t("tabs.new_tab"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.show_home(window, cx);
+                                        })),
+                                ),
                             ),
                     )
                     .child(
                         h_flex()
                             .gap_1()
                             .flex_shrink_0()
+                            // Solo botones: no es zona de arrastre (ver las pestañas).
+                            .occlude()
                             .when(self.services.profiles.is_some(), |this| {
                                 // El perfil en uso, con su avatar: abre el
                                 // selector de perfiles.

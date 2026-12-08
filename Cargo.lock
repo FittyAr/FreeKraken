@@ -2619,6 +2619,7 @@ dependencies = [
  "notify-rust",
  "tempfile",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2756,6 +2757,7 @@ dependencies = [
  "tracing",
  "trash",
  "which",
+ "winreg",
 ]
 
 [[package]]

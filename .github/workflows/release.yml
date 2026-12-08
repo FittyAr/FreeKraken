@@ -115,6 +115,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          ./scripts/check-windows-deps.ps1 target/release/freekraken.exe
           New-Item -ItemType Directory -Force stage, dist | Out-Null
           Copy-Item target/release/freekraken.exe, LICENSE-MIT, LICENSE-APACHE stage/
           Compress-Archive -Path stage/* `
@@ -155,6 +156,7 @@ jobs:
         run: |
           cargo build --release --locked -p freekraken --features msstore
           if ($LASTEXITCODE -ne 0) { throw 'cargo build (msstore) falló' }
+          ./scripts/check-windows-deps.ps1 target\release\freekraken.exe
           ./scripts/msix.ps1 -Version $env:VERSION -Exe target\release\freekraken.exe -OutDir dist-msix
 
       - if: runner.os == 'Windows'
