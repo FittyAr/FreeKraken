@@ -28,9 +28,13 @@ pub struct Services {
     /// Lanzar un shell real en cada terminal integrada. Los tests lo
     /// desactivan: el hilo del PTY despertaría tareas de GPUI.
     pub spawn_shells: bool,
-    /// Cargar y arrancar los plugins instalados. Los tests lo desactivan:
-    /// cada plugin corre en su propio hilo.
+    /// Cargar y arrancar los plugins instalados. Los tests lo desactivan
+    /// salvo los de plugins, que además usan [`Self::synchronous_plugins`].
     pub load_plugins: bool,
+    /// Cada llamada a un plugin termina antes de volver y sus avisos llegan
+    /// desde el hilo de la interfaz: el hilo del plugin no despierta tareas
+    /// de GPUI, algo que el planificador de test no admite.
+    pub synchronous_plugins: bool,
     /// Variables extra para cada `git` (los tests aíslan la configuración).
     pub git_env: Vec<(String, String)>,
     /// Mover a la papelera lo que se descarta (los tests lo borran).
@@ -190,6 +194,7 @@ impl Services {
             watch_files: false,
             spawn_shells: false,
             load_plugins: false,
+            synchronous_plugins: true,
             git_env: Vec::new(),
             git_trash: false,
             askpass: None,

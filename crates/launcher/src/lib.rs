@@ -11,7 +11,7 @@ mod instance;
 mod link;
 
 pub use agent::agent_command;
-pub use agent_processes::{agent_program, find_agents};
+pub use agent_processes::{FoundAgents, agent_program, find_agents};
 pub use apps::{AppKind, ExternalApp, custom_app, detect, open_default, reveal};
 pub use instance::{Instance, Listening, acquire, listen, socket_name};
 pub use link::{LinkTarget, Request, clone_request, parse_args, parse_link};

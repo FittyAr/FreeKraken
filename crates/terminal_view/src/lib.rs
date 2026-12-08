@@ -210,23 +210,23 @@ impl Focusable for TerminalView {
 /// Programa y argumentos que se lanzan en el PTY; `None` es el shell por
 /// defecto del sistema. En una carpeta de WSL (`wsl`), el shell es el de la
 /// distribución, ya en la carpeta: el shell configurado es de Windows y no
-/// sabría trabajar en ella. El programa de `command` (un agente) se lanza tal
-/// cual, en cualquier carpeta.
+/// sabría trabajar en ella. El programa de `command` (un agente) se lanza
+/// tal cual; en WSL, dentro de la distribución y con el `PATH` de su shell.
 fn program_for(
     options: &TerminalOptions,
     wsl: Option<&freekraken_git::wsl::WslPath>,
 ) -> Option<(String, Vec<String>)> {
-    if let Some(command) = &options.command {
-        return command
-            .split_first()
-            .map(|(program, args)| (program.clone(), args.to_vec()));
+    if let Some(command) = options.command.as_ref().filter(|c| !c.is_empty()) {
+        return Some(match wsl {
+            Some(wsl) => (
+                "wsl.exe".to_owned(),
+                freekraken_git::wsl::command_args(wsl, command),
+            ),
+            None => (command[0].clone(), command[1..].to_vec()),
+        });
     }
     if let Some(wsl) = wsl {
-        let args = ["-d", &wsl.distro, "--cd", &wsl.linux];
-        return Some((
-            "wsl.exe".to_owned(),
-            args.into_iter().map(str::to_owned).collect(),
-        ));
+        return Some(("wsl.exe".to_owned(), freekraken_git::wsl::shell_args(wsl)));
     }
     let mut words = options
         .shell
@@ -1275,12 +1275,20 @@ mod tests {
             program_for(&opts, None),
             Some(("pwsh.exe".to_owned(), words(&["-NoLogo"])))
         );
-        // Un agente se lanza tal cual.
+        // Un agente se lanza tal cual fuera de WSL y, en WSL, dentro de la
+        // distribución.
         opts.command = Some(words(&["agente", "tarea"]));
         assert_eq!(
-            program_for(&opts, wsl.as_ref()),
+            program_for(&opts, None),
             Some(("agente".to_owned(), words(&["tarea"])))
         );
+        let (program, args) = program_for(&opts, wsl.as_ref()).unwrap();
+        assert_eq!(program, "wsl.exe");
+        assert_eq!(
+            args[..5],
+            words(&["-d", "Ubuntu", "--cd", "/home/ana/repo", "-e"])
+        );
+        assert_eq!(args[args.len() - 2..], words(&["agente", "tarea"]));
         assert_eq!(program_for(&options("/srv/repo"), None), None);
     }
 

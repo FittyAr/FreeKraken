@@ -1,5 +1,6 @@
 //! Herramienta de conflictos (CONF-02): arriba, cada bloque en conflicto
-//! con la parte actual a la izquierda y la entrante a la derecha, para
+//! con la parte actual a la izquierda y la entrante a la derecha (y los
+//! demás lados al lado, en los conflictos de Jujutsu con más de dos), para
 //! elegir por bloque o línea a línea; abajo, el resultado en un editor que
 //! se puede retocar a mano antes de guardar y marcarlo resuelto.
 //!
@@ -46,6 +47,20 @@ pub(crate) enum Side {
     Ours,
     Theirs,
     Base,
+    /// Un lado a partir del tercero (índice desde cero entre los extra).
+    Extra(usize),
+}
+
+impl Side {
+    /// El lado número `ix` (0 el actual, 1 el entrante, 2 en adelante los
+    /// demás).
+    fn nth(ix: usize) -> Self {
+        match ix {
+            0 => Side::Ours,
+            1 => Side::Theirs,
+            n => Side::Extra(n - 2),
+        }
+    }
 }
 
 /// Una línea de los bloques en conflicto: bloque, lado y número de línea.
@@ -62,6 +77,12 @@ pub(crate) fn find_in_conflicts(doc: &ConflictDoc, query: &str) -> Vec<Match<Lin
     let lines = doc.conflicts().enumerate().flat_map(|(hunk, h)| {
         side_lines(hunk, Side::Ours, &h.ours)
             .chain(side_lines(hunk, Side::Theirs, &h.theirs))
+            .chain(
+                h.extra
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(n, lines)| side_lines(hunk, Side::Extra(n), lines)),
+            )
             .chain(side_lines(
                 hunk,
                 Side::Base,
@@ -569,9 +590,30 @@ impl ConflictView {
     /// Conserva o quita una línea del bloque `ix` (`theirs` para la
     /// entrante).
     pub fn toggle_line(&mut self, ix: usize, theirs: bool, line: usize, cx: &mut Context<Self>) {
+        self.toggle_side_line(ix, usize::from(theirs), line, cx);
+    }
+
+    /// Conserva o quita una línea del lado `side` del bloque `ix` (0 el
+    /// actual, 1 el entrante, 2 en adelante los demás).
+    pub fn toggle_side_line(
+        &mut self,
+        ix: usize,
+        side: usize,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.update_choices(cx, |choices| {
             if let Some(choice) = choices.get_mut(ix) {
-                choice.toggle(theirs, line);
+                choice.toggle_side(side, line);
+            }
+        });
+    }
+
+    /// Resuelve el bloque `ix` con el lado `side` entero.
+    pub fn resolve_block_side(&mut self, ix: usize, side: usize, cx: &mut Context<Self>) {
+        self.update_choices(cx, |choices| {
+            if let Some(choice) = choices.get_mut(ix) {
+                choice.pick_side(side);
             }
         });
     }
@@ -645,6 +687,7 @@ impl ConflictView {
                     *choice = HunkChoice {
                         ours: vec![false; choice.ours.len()],
                         theirs: vec![false; choice.theirs.len()],
+                        extra: choice.extra.iter().map(|s| vec![false; s.len()]).collect(),
                         ..HunkChoice::default()
                     };
                 }
@@ -871,26 +914,29 @@ impl ConflictView {
         let theme = cx.theme().clone();
         let current = choice.as_pick();
         let suggestion = suggestion.map(|(s, state)| Self::render_suggestion(ix, s, *state, cx));
-        let block = |key: &'static str, pick: ConflictPick, cx: &mut Context<Self>| {
-            Button::new(ElementId::NamedInteger(key.into(), ix as u64))
-                .xsmall()
-                .ghost()
-                .label(t(key))
-                .selected(current == Some(pick))
-                .on_click(cx.listener(move |this, _, _, cx| this.resolve_block(ix, pick, cx)))
-        };
-        let side = |theirs: bool,
+        let block =
+            |key: &'static str, label: String, pick: ConflictPick, cx: &mut Context<Self>| {
+                Button::new(ElementId::NamedInteger(key.into(), ix as u64))
+                    .xsmall()
+                    .ghost()
+                    .label(label)
+                    .selected(current == Some(pick))
+                    .on_click(cx.listener(move |this, _, _, cx| this.resolve_block(ix, pick, cx)))
+            };
+        let many = hunk.side_count() > 2;
+        let colors = [theme.success, theme.info, theme.warning, theme.primary];
+        let side = |side_ix: usize,
                     lines: &[String],
                     picks: &[bool],
                     cx: &mut Context<Self>|
          -> AnyElement {
-            let (title, color) = if theirs {
-                (t("conflict.theirs"), theme.info)
-            } else {
-                (t("conflict.ours"), theme.success)
+            let title = match side_ix {
+                _ if many => side_label(side_ix),
+                0 => t("conflict.ours"),
+                _ => t("conflict.theirs"),
             };
-            let id: SharedString =
-                format!("conflict-{}-{ix}", if theirs { "b" } else { "a" }).into();
+            let color = colors[side_ix % colors.len()];
+            let id: SharedString = format!("conflict-{side_ix}-{ix}").into();
             v_flex()
                 .flex_1()
                 .min_w_0()
@@ -917,7 +963,7 @@ impl ConflictView {
                     let checked = picks.get(line).copied().unwrap_or(false);
                     let found = hit(LinePos {
                         hunk: ix,
-                        side: if theirs { Side::Theirs } else { Side::Ours },
+                        side: Side::nth(side_ix),
                         line,
                     });
                     h_flex()
@@ -935,7 +981,7 @@ impl ConflictView {
                         })
                         .hover(|row| row.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_line(ix, theirs, line, cx);
+                            this.toggle_side_line(ix, side_ix, line, cx);
                         }))
                         .child(
                             Checkbox::new(ElementId::NamedInteger(
@@ -945,7 +991,7 @@ impl ConflictView {
                             .checked(checked)
                             .on_click(cx.listener(
                                 move |this, _: &bool, _, cx| {
-                                    this.toggle_line(ix, theirs, line, cx);
+                                    this.toggle_side_line(ix, side_ix, line, cx);
                                 },
                             )),
                         )
@@ -963,8 +1009,40 @@ impl ConflictView {
                 }))
                 .into_any_element()
         };
-        let ours = side(false, &hunk.ours, &choice.ours, cx);
-        let theirs = side(true, &hunk.theirs, &choice.theirs, cx);
+        let columns: Vec<AnyElement> = (0..hunk.side_count())
+            .map(|n| {
+                let picks: &[bool] = match n {
+                    0 => &choice.ours,
+                    1 => &choice.theirs,
+                    n => choice.extra.get(n - 2).map_or(&[], Vec::as_slice),
+                };
+                side(n, hunk.side(n), picks, cx)
+            })
+            .collect();
+        // Con más de dos lados, un botón por cada lado a partir del tercero.
+        let picked_side = choice.picked_side();
+        let extra_buttons: Vec<Button> = (2..hunk.side_count())
+            .map(|n| {
+                Button::new(ElementId::NamedInteger(
+                    format!("conflict-pick-side-{n}").into(),
+                    ix as u64,
+                ))
+                .xsmall()
+                .ghost()
+                .label(side_label(n))
+                .selected(picked_side == Some(n))
+                .on_click(cx.listener(move |this, _, _, cx| this.resolve_block_side(ix, n, cx)))
+            })
+            .collect();
+        let (ours_label, theirs_label, both_label) = if many {
+            (side_label(0), side_label(1), t("conflict.pick_all"))
+        } else {
+            (
+                t("conflict.pick_ours"),
+                t("conflict.pick_theirs"),
+                t("conflict.pick_both"),
+            )
+        };
         v_flex()
             .id(("conflict-hunk", ix))
             .m_2()
@@ -993,20 +1071,34 @@ impl ConflictView {
                                 &[("n", &(ix + 1).to_string()), ("total", &total.to_string())],
                             )),
                     )
-                    .child(block("conflict.pick_ours", ConflictPick::Ours, cx))
-                    .child(block("conflict.pick_theirs", ConflictPick::Theirs, cx))
-                    .child(block("conflict.pick_both", ConflictPick::Both, cx))
-                    .child(block("conflict.pick_neither", ConflictPick::Neither, cx)),
+                    .child(block(
+                        "conflict.pick_ours",
+                        ours_label,
+                        ConflictPick::Ours,
+                        cx,
+                    ))
+                    .child(block(
+                        "conflict.pick_theirs",
+                        theirs_label,
+                        ConflictPick::Theirs,
+                        cx,
+                    ))
+                    .children(extra_buttons)
+                    .child(block(
+                        "conflict.pick_both",
+                        both_label,
+                        ConflictPick::Both,
+                        cx,
+                    ))
+                    .child(block(
+                        "conflict.pick_neither",
+                        t("conflict.pick_neither"),
+                        ConflictPick::Neither,
+                        cx,
+                    )),
             )
             .children(suggestion)
-            .child(
-                h_flex()
-                    .items_start()
-                    .py_1()
-                    .gap_1()
-                    .child(ours)
-                    .child(theirs),
-            )
+            .child(h_flex().items_start().py_1().gap_1().children(columns))
             .when_some(
                 hunk.base.as_ref().filter(|b| !b.is_empty()),
                 |this, base| {
@@ -1437,6 +1529,11 @@ impl ConflictView {
 }
 
 /// Clave del nombre de cada tipo de conflicto.
+/// Nombre del lado número `ix` (desde cero) de un conflicto de más de dos.
+fn side_label(ix: usize) -> String {
+    t_with("conflict.side", &[("n", &(ix + 1).to_string())])
+}
+
 fn kind_key(kind: ConflictKind) -> &'static str {
     match kind {
         ConflictKind::Text => "conflict.kind_text",

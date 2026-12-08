@@ -1,11 +1,19 @@
 //! Hilo de un plugin: una cola acotada de llamadas que se ejecutan en
 //! orden sobre su máquina Lua. Si una llamada falla o supera un límite, el
 //! hilo avisa con [`PluginEvent::Failed`] y termina.
+//!
+//! En modo síncrono (los tests de la interfaz), quien encola una llamada
+//! espera a que el hilo la termine, y los avisos del plugin se reenvían
+//! desde el hilo que llamó: ni la respuesta ni los avisos despiertan una
+//! tarea desde otro hilo, algo que el planificador de test de GPUI no
+//! admite. La máquina Lua sigue en su hilo porque no se puede mover entre
+//! hilos.
 
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
 
 use crate::call::{Call, CallContext, PluginEvent, Reply};
@@ -27,14 +35,60 @@ struct Job {
 pub(crate) struct Worker {
     tx: crossbeam_channel::Sender<Job>,
     alive: Arc<AtomicBool>,
+    sync: Option<SyncMode>,
+}
+
+/// Lo del modo síncrono.
+struct SyncMode {
+    /// El hilo terminó de cargar o de una llamada (o acabó: el canal se
+    /// cierra).
+    done: crossbeam_channel::Receiver<()>,
+    /// Avisos del plugin, que se reenvían a `forward` desde quien llama.
+    events: Mutex<UnboundedReceiver<PluginEvent>>,
+    forward: Option<UnboundedSender<PluginEvent>>,
+}
+
+impl SyncMode {
+    /// Espera a que el hilo termine lo que hace y reenvía sus avisos.
+    fn wait(&self) {
+        let _ = self.done.recv();
+        let Ok(mut events) = self.events.lock() else {
+            return;
+        };
+        while let Ok(event) = events.try_recv() {
+            if let Some(forward) = &self.forward {
+                let _ = forward.unbounded_send(event);
+            }
+        }
+    }
 }
 
 impl Worker {
-    pub(crate) fn spawn(setup: Setup) -> std::io::Result<Self> {
+    /// Arranca el hilo del plugin. Con `synchronous`, carga el plugin antes
+    /// de volver y cada llamada termina antes de que [`Self::send`] vuelva.
+    pub(crate) fn spawn(mut setup: Setup, synchronous: bool) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::bounded::<Job>(QUEUE);
         let alive = Arc::new(AtomicBool::new(true));
         let flag = alive.clone();
         let name = setup.name.clone();
+        let (sync, done) = if synchronous {
+            let (done_tx, done_rx) = crossbeam_channel::unbounded();
+            let (events_tx, events_rx) = unbounded();
+            let forward = setup.events.replace(events_tx);
+            let mode = SyncMode {
+                done: done_rx,
+                events: Mutex::new(events_rx),
+                forward,
+            };
+            (Some(mode), Some(done_tx))
+        } else {
+            (None, None)
+        };
+        let signal = move || {
+            if let Some(done) = &done {
+                let _ = done.send(());
+            }
+        };
         std::thread::Builder::new()
             .name(format!("plugin-{name}"))
             .spawn(move || {
@@ -55,6 +109,7 @@ impl Worker {
                         Ok(Err(reason)) => return fail(reason),
                         Err(_) => return fail("pánico al cargar".to_owned()),
                     };
+                signal();
                 while let Ok(job) = rx.recv() {
                     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         runtime.call(&job.call, &job.ctx)
@@ -68,9 +123,13 @@ impl Worker {
                     if let Some(reason) = failed {
                         return fail(reason);
                     }
+                    signal();
                 }
             })?;
-        Ok(Self { tx, alive })
+        if let Some(sync) = &sync {
+            sync.wait();
+        }
+        Ok(Self { tx, alive, sync })
     }
 
     pub(crate) fn is_alive(&self) -> bool {
@@ -91,6 +150,9 @@ impl Worker {
                     "el plugin no está activo".to_owned()
                 }
             })?;
+        if let Some(sync) = &self.sync {
+            sync.wait();
+        }
         Ok(rx)
     }
 }
@@ -116,24 +178,38 @@ mod tests {
         futures::channel::mpsc::UnboundedReceiver<PluginEvent>,
         tempfile::TempDir,
     ) {
+        spawn_with(source, false)
+    }
+
+    fn spawn_with(
+        source: &str,
+        synchronous: bool,
+    ) -> (
+        Worker,
+        futures::channel::mpsc::UnboundedReceiver<PluginEvent>,
+        tempfile::TempDir,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.lua"), source).unwrap();
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        let worker = Worker::spawn(Setup {
-            name: "w".into(),
-            version: "1.0.0".into(),
-            dir: dir.path().to_path_buf(),
-            policy: Policy::default(),
-            texts: Texts::default(),
-            locale: "es".into(),
-            settings: BTreeMap::new(),
-            panels: Vec::new(),
-            limits: Limits {
-                call_timeout: Duration::from_millis(200),
-                ..Limits::default()
+        let worker = Worker::spawn(
+            Setup {
+                name: "w".into(),
+                version: "1.0.0".into(),
+                dir: dir.path().to_path_buf(),
+                policy: Policy::default(),
+                texts: Texts::default(),
+                locale: "es".into(),
+                settings: BTreeMap::new(),
+                panels: Vec::new(),
+                limits: Limits {
+                    call_timeout: Duration::from_millis(200),
+                    ..Limits::default()
+                },
+                events: Some(tx),
             },
-            events: Some(tx),
-        })
+            synchronous,
+        )
         .unwrap();
         (worker, rx, dir)
     }
@@ -223,5 +299,35 @@ mod tests {
         }
         assert!(rejected > 0);
         drop(pending);
+    }
+
+    #[test]
+    fn synchronous_calls_are_done_when_send_returns() {
+        let (worker, mut events, _dir) = spawn_with(
+            "return { commands = {
+                 hola = function() freekraken.notify('hola') end,
+                 boom = function() error('roto') end } }",
+            true,
+        );
+        let mut rx = worker
+            .send(command("hola"), CallContext::default())
+            .unwrap();
+        // La respuesta y el aviso ya están: nada despierta a nadie después.
+        assert_eq!(rx.try_recv().unwrap(), Some(Ok(Reply::Done)));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PluginEvent::Notify { ref message, .. }) if message == "hola"
+        ));
+        let mut rx = worker
+            .send(command("boom"), CallContext::default())
+            .unwrap();
+        assert!(rx.try_recv().unwrap().unwrap().is_err());
+        assert!(matches!(events.try_recv(), Ok(PluginEvent::Failed { .. })));
+        assert!(!worker.is_alive());
+
+        // Un plugin que no carga avisa antes de que `spawn` vuelva.
+        let (worker, mut events, _dir) = spawn_with("syntax error here", true);
+        assert!(matches!(events.try_recv(), Ok(PluginEvent::Failed { .. })));
+        assert!(!worker.is_alive());
     }
 }

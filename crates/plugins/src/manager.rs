@@ -35,6 +35,10 @@ pub struct RuntimeConfig {
     pub locale: String,
     /// Clave pública con la que se firmó el registro.
     pub public_key: String,
+    /// Cada llamada termina antes de volver y los avisos llegan desde el
+    /// hilo que llama: para los tests de la
+    /// interfaz, donde un hilo externo no puede despertar tareas.
+    pub synchronous: bool,
 }
 
 impl RuntimeConfig {
@@ -46,6 +50,7 @@ impl RuntimeConfig {
             limits: Limits::default(),
             locale: "en".to_owned(),
             public_key: freekraken_updater::RELEASE_PUBLIC_KEY.to_owned(),
+            synchronous: false,
         }
     }
 
@@ -335,7 +340,7 @@ impl PluginManager {
             limits: self.config.limits,
             events: Some(self.events.clone()),
         };
-        match Worker::spawn(setup) {
+        match Worker::spawn(setup, self.config.synchronous) {
             Ok(worker) => loaded.worker = Some(worker),
             Err(err) => loaded.status = PluginStatus::Failed(err.to_string()),
         }

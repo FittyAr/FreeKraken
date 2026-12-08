@@ -197,7 +197,8 @@ impl Workspace {
         if !self.services.load_plugins {
             return;
         }
-        let config = runtime_config(&self.settings, self.services.paths.plugins_dir());
+        let mut config = runtime_config(&self.settings, self.services.paths.plugins_dir());
+        config.synchronous = self.services.synchronous_plugins;
         let task = cx.background_spawn(async move {
             let (mut manager, events) = PluginManager::new(config);
             manager.scan();
@@ -1113,3 +1114,7 @@ mod tests {
         assert_eq!(limits.memory, 16 * 1024 * 1024);
     }
 }
+
+#[cfg(test)]
+#[path = "plugins_tests.rs"]
+mod gpui_tests;

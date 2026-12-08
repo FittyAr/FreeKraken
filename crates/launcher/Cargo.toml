@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+freekraken-git.workspace = true
 interprocess.workspace = true
 opener.workspace = true
 serde.workspace = true

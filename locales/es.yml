@@ -1013,6 +1013,10 @@ conflict:
   list_title: "Archivos en conflicto"
   pending: "pendiente"
   resolved: "resuelto"
+  side: "Lado %{n}"
+  pick_all: "Todos"
+  choose_file: "Elegir archivo…"
+  choose_file_title: "Elegir el archivo con la resolución"
 rebase:
   title_one: "Rebase interactivo de %{count} commit desde %{base}"
   title_other: "Rebase interactivo de %{count} commits desde %{base}"
@@ -1813,6 +1817,8 @@ agents:
   discard_body: "Se quitarán el worktree %{path} y la rama %{branch}. Los cambios sin commitear se guardan para que Deshacer los recupere."
   detected: "Agente en marcha (lanzado a mano)"
   loading: "Cargando…"
+  discard_keep_ignored: "Descartar y guardar los ignorados"
+  discard_ignored_hint: "Los archivos ignorados (salidas de compilación) se pierden al descartar, salvo que se guarden: entonces Deshacer también los recupera, aunque pueden ocupar mucho."
 bulk:
   open: "Abrir todos"
   fetch: "Fetch"
@@ -2150,7 +2156,7 @@ jj:
   compare_combined_hint: "Como jj: contra la fusión automática de todos los padres"
   compare_parent: "Padre %{n} · %{id}"
   conflicts: "Conflictos"
-  conflicts_hint: "jj guarda los conflictos dentro del change. Abre un archivo para resolverlo a tres vías (base y cada lado a la vista, resultado editable), o quédate con un lado entero."
+  conflicts_hint: "jj guarda los conflictos dentro del change. Abre un archivo para resolverlo a tres vías (base y cada lado a la vista, resultado editable), o quédate con un lado entero o con un archivo del disco."
   resolve_ours: "Lado 1"
   resolve_ours_hint: "Resolver quedándose con el primer lado (:ours)"
   resolve_theirs: "Lado 2"

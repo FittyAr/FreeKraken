@@ -279,6 +279,7 @@ mod tests {
                     branch: "task/x".into(),
                     base: Some("main".into()),
                     task: Some("Hacer x".into()),
+                    keep_ignored: false,
                 },
                 cx,
             );

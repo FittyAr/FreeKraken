@@ -9,9 +9,11 @@
 //!
 //! Las mismas tarjetas, en pequeño, están en la sección «Agentes» del panel
 //! izquierdo. Además de los agentes que lanza la app, se detectan los que
-//! alguien lanzó a mano en un shell de la terminal integrada: cada pocos
-//! segundos, mientras se ven las tarjetas, se buscan sus programas entre los
-//! procesos de cada terminal ([`freekraken_launcher::find_agents`]).
+//! alguien lanzó a mano: cada pocos segundos, mientras se ven las tarjetas,
+//! se buscan sus programas entre los procesos de cada terminal integrada y
+//! entre los que tienen su carpeta de trabajo dentro de un worktree (una
+//! terminal externa, o la distribución de un worktree de WSL)
+//! ([`freekraken_launcher::find_agents`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -311,29 +313,36 @@ impl Workspace {
                     }
                     Some(this.agent_shells(cx))
                 });
-                let Ok(Some((shells, lines))) = shells else {
+                let Ok(Some((shells, worktrees, lines))) = shells else {
                     break;
                 };
                 let pids: Vec<u32> = shells.iter().map(|(_, pid)| *pid).collect();
+                let roots = worktrees.clone();
                 let found = cx
-                    .background_spawn(
-                        async move { freekraken_launcher::find_agents(&pids, &lines) },
-                    )
+                    .background_spawn(async move {
+                        freekraken_launcher::find_agents(&pids, &roots, &lines)
+                    })
                     .await;
                 let alive = this.update(cx, |this, cx| {
-                    let detected: HashMap<PathBuf, String> = shells
+                    let by_shell = shells
                         .iter()
-                        .filter_map(|(path, pid)| {
-                            let agent = this.settings.tools.agents.get(*found.get(pid)?)?;
-                            let name = if agent.name.trim().is_empty() {
-                                freekraken_launcher::agent_program(&agent.command)
-                                    .unwrap_or_default()
-                            } else {
-                                agent.name.clone()
-                            };
-                            Some((path.clone(), name))
-                        })
-                        .collect();
+                        .filter_map(|(path, pid)| Some((path, *found.shells.get(pid)?)));
+                    let by_folder = found
+                        .worktrees
+                        .iter()
+                        .filter_map(|(ix, agent)| Some((worktrees.get(*ix)?, *agent)));
+                    let mut detected: HashMap<PathBuf, String> = HashMap::new();
+                    for (path, agent) in by_shell.chain(by_folder) {
+                        let Some(agent) = this.settings.tools.agents.get(agent) else {
+                            continue;
+                        };
+                        let name = if agent.name.trim().is_empty() {
+                            freekraken_launcher::agent_program(&agent.command).unwrap_or_default()
+                        } else {
+                            agent.name.clone()
+                        };
+                        detected.entry(path.clone()).or_insert(name);
+                    }
                     if detected != this.agents.detected {
                         this.agents.detected = detected;
                         cx.notify();
@@ -354,9 +363,10 @@ impl Workspace {
         }));
     }
 
-    /// Shells vivos de las terminales (carpeta del worktree y pid) y las
-    /// líneas de los agentes configurados.
-    fn agent_shells(&self, cx: &App) -> (Vec<(PathBuf, u32)>, Vec<String>) {
+    /// Shells vivos de las terminales (carpeta del worktree y pid), las
+    /// carpetas de los worktrees del repo activo (para los agentes de una
+    /// terminal externa o de WSL) y las líneas de los agentes configurados.
+    fn agent_shells(&self, cx: &App) -> (Vec<(PathBuf, u32)>, Vec<PathBuf>, Vec<String>) {
         let shells = self
             .tabs
             .iter()
@@ -381,7 +391,8 @@ impl Workspace {
             .iter()
             .map(|a| a.command.clone())
             .collect();
-        (shells, lines)
+        let worktrees = self.agents.cards.iter().map(|c| c.path.clone()).collect();
+        (shells, worktrees, lines)
     }
 
     // ── Crear una tarea ────────────────────────────────────────────────────
@@ -654,7 +665,12 @@ impl Workspace {
         else {
             return;
         };
-        let Some(command) = freekraken_launcher::agent_command(&tool.command, &path, task) else {
+        // En WSL el agente corre dentro de la distribución: `{path}` es su
+        // ruta de Linux.
+        let agent_path =
+            freekraken_git::wsl::on_host(&path).map_or(path, |wsl| PathBuf::from(wsl.linux));
+        let Some(command) = freekraken_launcher::agent_command(&tool.command, &agent_path, task)
+        else {
             crate::view::notify_error(
                 window,
                 t_with("agents.bad_command", &[("agent", &tool.name)]),
@@ -828,7 +844,15 @@ impl Workspace {
     }
 
     /// Quita el worktree de la tarea y su rama (cierra antes su pestaña).
-    pub fn discard_task(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    /// Con `keep_ignored`, guarda también sus archivos ignorados para que
+    /// deshacer los devuelva.
+    pub fn discard_task(
+        &mut self,
+        path: &Path,
+        keep_ignored: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(card) = self.card(path).filter(|c| !c.is_main) else {
             return;
         };
@@ -840,6 +864,7 @@ impl Workspace {
             branch,
             base: card.base.clone(),
             task: card.task.clone(),
+            keep_ignored,
         };
         // Sin otra pestaña del repo, primero se abre el principal para que
         // la operación (y su deshacer) tenga dónde correr.
@@ -930,7 +955,7 @@ impl Workspace {
             return;
         };
         if window.root::<gpui::base::Root>().flatten().is_none() {
-            self.discard_task(path, window, cx);
+            self.discard_task(path, false, window, cx);
             return;
         }
         let this = cx.entity().downgrade();
@@ -943,13 +968,40 @@ impl Workspace {
             ],
         );
         let title = t_with("agents.discard_title", &[("task", &card.title())]);
+        let cx_muted = cx.theme().muted_foreground;
         window.open_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            let path = path.clone();
+            let discard_button = |id: &'static str, label: &str, keep_ignored: bool| {
+                let this = this.clone();
+                let path = path.clone();
+                let button = Button::new(id)
+                    .label(t(label))
+                    .on_click(move |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.discard_task(&path, keep_ignored, window, cx);
+                        });
+                        window.close_dialog(cx);
+                    });
+                if keep_ignored {
+                    button
+                } else {
+                    button.danger()
+                }
+            };
             dialog
                 .title(title.clone())
-                .w(px(480.))
-                .child(div().text_sm().whitespace_normal().child(body.clone()))
+                .w(px(520.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .whitespace_normal()
+                        .child(body.clone())
+                        .child(
+                            div()
+                                .text_color(cx_muted)
+                                .child(t("agents.discard_ignored_hint")),
+                        ),
+                )
                 .footer(
                     h_flex()
                         .w_full()
@@ -960,17 +1012,12 @@ impl Workspace {
                                 .label(t("wip.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(
-                            Button::new("discard-task-ok")
-                                .danger()
-                                .label(t("agents.discard"))
-                                .on_click(move |_, window, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.discard_task(&path, window, cx);
-                                    });
-                                    window.close_dialog(cx);
-                                }),
-                        ),
+                        .child(discard_button(
+                            "discard-task-keep-ignored",
+                            "agents.discard_keep_ignored",
+                            true,
+                        ))
+                        .child(discard_button("discard-task-ok", "agents.discard", false)),
                 )
         });
     }
