@@ -7,6 +7,7 @@
 
 mod azure;
 mod bitbucket;
+mod bitbucket_server;
 mod credentials;
 mod device;
 mod gitea;
@@ -17,6 +18,7 @@ mod merged;
 mod refresh;
 mod remote;
 mod ssh_keys;
+mod stack;
 mod store;
 mod suggestion;
 mod tracker;
@@ -36,9 +38,12 @@ pub use merged::{merged_pull_number, pull_web_url};
 pub use refresh::{RefreshInfo, connect_stored, load_refresh, save_refresh, stored_token};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use ssh_keys::{KeygenError, SshKey, generate as generate_ssh_key, list_keys as list_ssh_keys};
+pub use stack::pull_stack;
 pub use store::{KeyringStore, MemoryStore, TokenStore};
-pub use suggestion::{Suggestion, apply_suggestion, suggestions};
-pub use tracker::{TrackerConfig, TrackerKind, tracker_issues};
+pub use suggestion::{Suggestion, apply_suggestion, apply_suggestions, suggestions};
+pub use tracker::{
+    TrackerConfig, TrackerKind, create_tracker_issue, jira_project_hint, tracker_issues,
+};
 pub use watch::{PullFilter, WatchEvent, Watched, watch_events};
 pub use web::{WebTarget, web_url};
 
@@ -55,13 +60,17 @@ pub enum ProviderKind {
     AzureDevOps,
     /// Gitea y Forgejo (misma API).
     Gitea,
+    /// Bitbucket Data Center (y Server): instalación propia con la API REST
+    /// 1.0, distinta de la de Bitbucket Cloud.
+    BitbucketServer,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 5] = [
+    pub const ALL: [ProviderKind; 6] = [
         ProviderKind::GitHub,
         ProviderKind::GitLab,
         ProviderKind::Bitbucket,
+        ProviderKind::BitbucketServer,
         ProviderKind::AzureDevOps,
         ProviderKind::Gitea,
     ];
@@ -74,6 +83,7 @@ impl ProviderKind {
             ProviderKind::Bitbucket => "bitbucket",
             ProviderKind::AzureDevOps => "azure",
             ProviderKind::Gitea => "gitea",
+            ProviderKind::BitbucketServer => "bitbucket-server",
         }
     }
 
@@ -89,10 +99,12 @@ impl ProviderKind {
             ProviderKind::Bitbucket => "Bitbucket",
             ProviderKind::AzureDevOps => "Azure DevOps",
             ProviderKind::Gitea => "Gitea / Forgejo",
+            ProviderKind::BitbucketServer => "Bitbucket Data Center",
         }
     }
 
-    /// Host público por defecto.
+    /// Host público por defecto (vacío si el proveedor solo existe como
+    /// instalación propia).
     pub fn default_host(self) -> &'static str {
         match self {
             ProviderKind::GitHub => "github.com",
@@ -100,6 +112,7 @@ impl ProviderKind {
             ProviderKind::Bitbucket => "bitbucket.org",
             ProviderKind::AzureDevOps => "dev.azure.com",
             ProviderKind::Gitea => "codeberg.org",
+            ProviderKind::BitbucketServer => "",
         }
     }
 
@@ -124,6 +137,7 @@ impl ProviderKind {
             ProviderKind::GitHub | ProviderKind::Gitea => Some(format!("pull/{number}/head")),
             ProviderKind::GitLab => Some(format!("merge-requests/{number}/head")),
             ProviderKind::AzureDevOps => Some(format!("pull/{number}/merge")),
+            ProviderKind::BitbucketServer => Some(format!("refs/pull-requests/{number}/from")),
             ProviderKind::Bitbucket => None,
         }
     }
@@ -711,7 +725,82 @@ pub fn connect(account: &Account, token: &str) -> Arc<dyn Host> {
         ProviderKind::Bitbucket => Arc::new(bitbucket::Bitbucket::new(account, token)),
         ProviderKind::AzureDevOps => Arc::new(azure::Azure::new(account, token)),
         ProviderKind::Gitea => Arc::new(gitea::Gitea::new(account, token)),
+        ProviderKind::BitbucketServer => {
+            Arc::new(bitbucket_server::BitbucketServer::new(account, token))
+        }
     }
+}
+
+/// Si `name` cumple el patrón `pattern`, donde `*` vale cualquier texto
+/// (también `/`) y `?` un carácter. Es la forma de los patrones de ramas de
+/// Bitbucket y de las listas de emails de Azure DevOps.
+pub(crate) fn glob_match(pattern: &str, name: &str) -> bool {
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // Recorrido con retroceso al último `*`.
+    let (mut pi, mut ni) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ni < n.len() {
+        match p.get(pi) {
+            Some('*') => {
+                star = Some((pi, ni));
+                pi += 1;
+            }
+            Some(c) if *c == '?' || *c == n[ni] => {
+                pi += 1;
+                ni += 1;
+            }
+            _ => match star {
+                Some((sp, sn)) => {
+                    pi = sp + 1;
+                    ni = sn + 1;
+                    star = Some((sp, sn + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// Patrones con comodines (`*@empresa.com`, `!*@gmail.com`) como una regla
+/// de expresión regular: los positivos permiten y los que empiezan por `!`
+/// excluyen. Con ambos se usan solo los positivos (la regla admite una
+/// sola condición).
+pub(crate) fn wildcard_rule(patterns: &[String]) -> Option<RulePattern> {
+    let to_regex = |glob: &str| {
+        glob.chars()
+            .map(|c| match c {
+                '*' => ".*".to_owned(),
+                '?' => ".".to_owned(),
+                c => regex::escape(&c.to_string()),
+            })
+            .collect::<String>()
+    };
+    let (excluded, allowed): (Vec<&str>, Vec<&str>) = patterns
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .partition(|p| p.starts_with('!'));
+    let (list, negate) = if allowed.is_empty() {
+        (
+            excluded
+                .iter()
+                .map(|p| p.trim_start_matches('!'))
+                .collect::<Vec<_>>(),
+            true,
+        )
+    } else {
+        (allowed, false)
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let alternatives: Vec<String> = list.iter().map(|p| to_regex(p)).collect();
+    Some(RulePattern {
+        operator: PatternOperator::Regex,
+        pattern: format!("(?i)^(?:{})$", alternatives.join("|")),
+        negate,
+    })
 }
 
 /// Fecha ISO 8601 de la API en segundos Unix (0 si no se entiende).

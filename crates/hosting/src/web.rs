@@ -46,6 +46,7 @@ pub fn web_url(repo: &RepoRef, target: WebTarget) -> String {
         ProviderKind::GitLab => gitlab(repo, target),
         ProviderKind::Bitbucket => bitbucket(repo, target),
         ProviderKind::AzureDevOps => azure(repo, target),
+        ProviderKind::BitbucketServer => bitbucket_server(repo, target),
     }
 }
 
@@ -143,6 +144,42 @@ fn bitbucket(repo: &RepoRef, target: WebTarget) -> String {
             encode_path(from)
         ),
         WebTarget::NewIssue => format!("{base}/issues/new"),
+    }
+}
+
+/// Bitbucket Data Center: `projects/CLAVE/repos/slug` (o `users/usuario`
+/// en los repos personales, cuyo dueño es `~usuario`) y la revisión en
+/// `?at=`. No tiene issues: «issue nueva» abre el repo. Se supone el
+/// servidor en la raíz del host (sin ruta de contexto).
+fn bitbucket_server(repo: &RepoRef, target: WebTarget) -> String {
+    let owner = match repo.owner.strip_prefix('~') {
+        Some(user) => format!("users/{}", encode_segment(user)),
+        None => format!("projects/{}", encode_segment(&repo.owner)),
+    };
+    let base = format!(
+        "https://{}/{owner}/repos/{}",
+        repo.host,
+        encode_segment(&repo.name)
+    );
+    let at = |rev: &str| {
+        if looks_like_sha(rev) {
+            encode_segment(rev)
+        } else {
+            encode_segment(&format!("refs/heads/{rev}"))
+        }
+    };
+    match target {
+        WebTarget::Repo | WebTarget::NewIssue => base,
+        WebTarget::Branch(branch) => format!("{base}/browse?at={}", at(branch)),
+        WebTarget::Commit(sha) => format!("{base}/commits/{}", encode_segment(sha)),
+        WebTarget::File { rev, path } => {
+            format!("{base}/browse/{}?at={}", encode_path(path), at(rev))
+        }
+        WebTarget::Compare { base: from, head } => format!(
+            "{base}/compare/diff?sourceBranch={}&targetBranch={}",
+            at(head),
+            at(from)
+        ),
     }
 }
 
@@ -284,6 +321,40 @@ mod tests {
                 "https://gitlab.com/grupo/sub/app/-/compare/main...feature/x".to_owned(),
                 "https://gitlab.com/grupo/sub/app/-/issues/new".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn bitbucket_server_urls() {
+        let r = repo(
+            ProviderKind::BitbucketServer,
+            "git.empresa.test",
+            "PROY",
+            "app",
+        );
+        assert_eq!(
+            all(&r),
+            [
+                "https://git.empresa.test/projects/PROY/repos/app".to_owned(),
+                "https://git.empresa.test/projects/PROY/repos/app/browse?at=refs%2Fheads%2Ffeature%2Fx%20y"
+                    .to_owned(),
+                format!("https://git.empresa.test/projects/PROY/repos/app/commits/{SHA}"),
+                "https://git.empresa.test/projects/PROY/repos/app/browse/src/a%20b.rs?at=refs%2Fheads%2Fmain"
+                    .to_owned(),
+                "https://git.empresa.test/projects/PROY/repos/app/compare/diff?sourceBranch=refs%2Fheads%2Ffeature%2Fx&targetBranch=refs%2Fheads%2Fmain"
+                    .to_owned(),
+                "https://git.empresa.test/projects/PROY/repos/app".to_owned(),
+            ]
+        );
+        let personal = repo(
+            ProviderKind::BitbucketServer,
+            "git.empresa.test",
+            "~ana",
+            "x",
+        );
+        assert_eq!(
+            web_url(&personal, WebTarget::Repo),
+            "https://git.empresa.test/users/ana/repos/x"
         );
     }
 

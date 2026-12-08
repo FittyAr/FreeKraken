@@ -654,6 +654,9 @@ ops:
   output: "View output"
   output_title: "Output of %{name}"
   output_close: "Close"
+  commit_paths_one: "Commit of %{count} file"
+  commit_paths_other: "Commit of %{count} files"
+  rebase_stack: "Rebase stack %{top} onto %{onto}"
 wip:
   large_files: "Files over 100 MiB: %{files}. Many servers reject them on push; consider tracking them with Git LFS (git lfs track) before committing."
   markers_title: "Conflict markers left"
@@ -1216,6 +1219,17 @@ pulls:
   saved_none: "No saved filters"
   save_filter: "Save current filter…"
   saved_filters: "Saved filters"
+  stack: "PR stack (%{count})"
+  stack_rebase: "Rebase the stack"
+  stack_rebase_missing: "Every branch of the stack must exist locally."
+  stack_rebase_body: "%{onto} will be fetched and the whole stack (%{branches}) rebased onto it, moving every branch; uncommitted changes are stashed and restored. Without conflicts, the branches are pushed to %{remote} with a safe force push (--force-with-lease). Ctrl+Z restores the local branches; what was pushed is not undone."
+  stack_rebase_ok: "Rebase and push"
+  suggestions_commit: "Apply %{count} in one commit"
+  suggestions_message: "Apply review suggestions from PR #%{number}"
+  suggestions_commit_title: "Apply suggestions in one commit"
+  suggestions_commit_body: "%{count} suggestions will be applied:\n%{list}\n\nThen a commit with only those files and the message “%{message}” is created. Anything else you have staged stays out."
+  suggestions_commit_ok: "Apply and commit"
+  suggestions_conflict: "The suggestions for %{path} no longer fit the file or overlap: none was applied."
 
 launchpad:
   title: "Launchpad"
@@ -2255,6 +2269,13 @@ trackers:
   keep_token: "Leave the token empty to keep the saved one."
   jira_hint: "On Jira Cloud, an API token of your account with your email; on Data Center, a personal token without email. The token goes to the system keyring."
   trello_hint: "The API key and token come from Trello's developer page. The board's open cards are shown. The token goes to the system keyring."
+  new: "New issue or card"
+  new_jira: "New Jira issue"
+  new_trello: "New Trello card"
+  jira_project: "Project key (APP)"
+  new_jira_hint: "It is created with the project's “Task” type (or the first one that is not a sub-task)."
+  new_trello_hint: "The card goes to the top of the board's first open list."
+  created: "Created %{issue} in the external tracker."
 
 worktree:
   rename: "Rename…"

@@ -28,6 +28,12 @@ pub fn merged_pull_number(kind: ProviderKind, summary: &str, body: &str) -> Opti
         }
         // «Merged PR 12: título».
         ProviderKind::AzureDevOps => summary.strip_prefix("Merged PR ").and_then(leading_number),
+        // «Merge pull request #12 in PROY/repo from rama to main» o, con
+        // squash, «Pull request #12: título».
+        ProviderKind::BitbucketServer => summary
+            .strip_prefix("Merge pull request #")
+            .or_else(|| summary.strip_prefix("Pull request #"))
+            .and_then(leading_number),
     }
 }
 
@@ -38,7 +44,9 @@ pub fn pull_web_url(repo: &RepoRef, number: u64) -> String {
         ProviderKind::GitHub => format!("{base}/pull/{number}"),
         ProviderKind::Gitea => format!("{base}/pulls/{number}"),
         ProviderKind::GitLab => format!("{base}/-/merge_requests/{number}"),
-        ProviderKind::Bitbucket => format!("{base}/pull-requests/{number}"),
+        ProviderKind::Bitbucket | ProviderKind::BitbucketServer => {
+            format!("{base}/pull-requests/{number}")
+        }
         ProviderKind::AzureDevOps => format!("{base}/pullrequest/{number}"),
     }
 }
@@ -90,6 +98,18 @@ mod tests {
             Some(5)
         );
         assert_eq!(n(AzureDevOps, "Merged PR 77: Arregla", ""), Some(77));
+        assert_eq!(
+            n(
+                BitbucketServer,
+                "Merge pull request #9 in PROY/app from tema to main",
+                ""
+            ),
+            Some(9)
+        );
+        assert_eq!(
+            n(BitbucketServer, "Pull request #10: Arregla", ""),
+            Some(10)
+        );
         assert_eq!(n(AzureDevOps, "Merge pull request #1", ""), None);
     }
 

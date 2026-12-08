@@ -72,6 +72,28 @@ fn remotes_of_every_provider() {
         ProviderKind::Gitea
     );
     assert_eq!(parse("/ruta/local/repo"), None);
+    // Bitbucket Data Center: `scm/CLAVE/repo` por https (con ruta de
+    // contexto o sin ella) y `CLAVE/repo` por ssh.
+    let dc = |host: &str| (host == "git.dc.test").then_some(ProviderKind::BitbucketServer);
+    let expected = RepoRef {
+        kind: ProviderKind::BitbucketServer,
+        host: "git.dc.test".into(),
+        owner: "PROY".into(),
+        name: "app".into(),
+    };
+    for url in [
+        "https://ana@git.dc.test/scm/proy/app.git",
+        "https://git.dc.test/bitbucket/scm/PROY/app.git",
+        "ssh://git@git.dc.test:7999/proy/app.git",
+    ] {
+        assert_eq!(parse_remote(url, &dc).as_ref(), Some(&expected), "{url}");
+    }
+    assert_eq!(
+        parse_remote("https://git.dc.test/scm/~ana/x.git", &dc)
+            .unwrap()
+            .owner,
+        "~ana"
+    );
 }
 
 #[test]
@@ -1824,4 +1846,246 @@ fn bitbucket_and_azure_send_reviewers_and_labels() {
     let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body["reviewers"], serde_json::json!([{"id": "id-ana"}]));
     assert_eq!(body["labels"], serde_json::json!([{"name": "ui"}]));
+}
+
+#[test]
+fn globs_and_wildcard_email_rules() {
+    use crate::{glob_match, wildcard_rule};
+    assert!(glob_match("release/*", "release/2.0"));
+    assert!(glob_match("*", "main"));
+    assert!(glob_match("ma?n", "main"));
+    assert!(glob_match("*/x*", "a/b/xy"));
+    assert!(!glob_match("release/*", "main"));
+    assert!(!glob_match("main", "main2"));
+    let only_company = wildcard_rule(&["*@empresa.test".into()]).unwrap();
+    assert!(only_company.allows("ana@empresa.test"));
+    assert!(only_company.allows("ANA@Empresa.test"));
+    assert!(!only_company.allows("ana@gmail.com"));
+    let not_gmail = wildcard_rule(&["!*@gmail.com".into()]).unwrap();
+    assert!(not_gmail.allows("ana@empresa.test"));
+    assert!(!not_gmail.allows("ana@gmail.com"));
+    assert_eq!(wildcard_rule(&[" ".into()]), None);
+}
+
+#[test]
+fn bitbucket_pipeline_steps_and_push_restrictions() {
+    let s = MockServer::start();
+    let base = "/repositories/eq/app";
+    s.route(
+        "GET",
+        &format!("{base}/pullrequests/7"),
+        200,
+        r#"{"id":7,"source":{"commit":{"hash":"abc"}}}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pullrequests/7/comments"),
+        200,
+        r#"{"values":[]}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pullrequests/7/statuses"),
+        200,
+        r#"{"values":[{"key":"p","name":"Pipeline #42","state":"FAILED",
+            "url":"https://bitbucket.org/eq/app/addon/pipelines/home#!/results/42"},
+            {"key":"x","state":"SUCCESSFUL","url":"https://ci.example/9"}]}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pipelines/42"),
+        200,
+        r#"{"uuid":"{p-1}","build_number":42}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pipelines/%7Bp-1%7D/steps"),
+        200,
+        r#"{"values":[
+            {"uuid":"{s-1}","name":"Compilar","state":{"name":"COMPLETED","result":{"name":"SUCCESSFUL"}}},
+            {"uuid":"{s-2}","name":"Tests","state":{"name":"COMPLETED","result":{"name":"FAILED"}}},
+            {"uuid":"{s-3}","name":"Desplegar","state":{"name":"PENDING"}}]}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/branch-restrictions"),
+        200,
+        r#"{"values":[
+            {"kind":"force","branch_match_kind":"glob","pattern":"*"},
+            {"kind":"push","branch_match_kind":"glob","pattern":"main"},
+            {"kind":"push","branch_match_kind":"branching_model","branch_type":"release"}]}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/branching-model"),
+        200,
+        r#"{"development":{"name":"develop"},
+            "branch_types":[{"kind":"release","prefix":"release/"}]}"#,
+    );
+    let bb = connect(&account(ProviderKind::Bitbucket, &s), "t");
+    let target = repo(ProviderKind::Bitbucket, "eq", "app");
+    let detail = bb.pull_request(&target, 7).unwrap();
+    assert_eq!(detail.checks[0].id.as_deref(), Some("42"));
+    assert_eq!(detail.checks[1].id, None);
+    let steps = bb.check_steps(&target, &detail.checks[0]).unwrap();
+    let summary: Vec<(&str, CheckStatus)> =
+        steps.iter().map(|s| (s.name.as_str(), s.status)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("Compilar", CheckStatus::Success),
+            ("Tests", CheckStatus::Failure),
+            ("Desplegar", CheckStatus::Pending)
+        ]
+    );
+    assert!(
+        steps[1]
+            .url
+            .as_deref()
+            .unwrap()
+            .ends_with("/eq/app/pipelines/results/42/steps/{s-2}")
+    );
+    assert_eq!(
+        bb.check_steps(&target, &detail.checks[1]),
+        Err(HostError::Unsupported)
+    );
+    assert!(bb.branch_rules(&target, "main").unwrap().protected);
+    assert!(bb.branch_rules(&target, "release/1.0").unwrap().protected);
+    // `force` solo impide reescribir: no cuenta.
+    assert!(!bb.branch_rules(&target, "tema").unwrap().protected);
+}
+
+#[test]
+fn azure_build_steps_and_branch_policies() {
+    let s = MockServer::start();
+    let base = "/Proyecto/_apis/git/repositories/app";
+    s.route(
+        "GET",
+        &format!("{base}/pullrequests/3"),
+        200,
+        r#"{"pullRequestId":3,"lastMergeSourceCommit":{"commitId":"abc"}}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pullrequests/3/threads"),
+        200,
+        r#"{"value":[]}"#,
+    );
+    s.route(
+        "GET",
+        &format!("{base}/pullrequests/3/statuses"),
+        200,
+        r#"{"value":[{"context":{"name":"CI"},"state":"failed",
+            "targetUrl":"https://dev.azure.com/org/Proyecto/_build/results?buildId=123"}]}"#,
+    );
+    s.route(
+        "GET",
+        "/Proyecto/_apis/build/builds/123/timeline",
+        200,
+        r#"{"records":[
+            {"id":"j1","type":"Job","name":"Job","order":1,"state":"completed","result":"failed"},
+            {"id":"t2","parentId":"j1","type":"Task","name":"Tests","order":2,"state":"completed","result":"failed"},
+            {"id":"t1","parentId":"j1","type":"Task","name":"Compilar","order":1,"state":"completed","result":"succeeded"},
+            {"id":"s1","type":"Stage","name":"Etapa","order":1,"state":"completed","result":"failed"}]}"#,
+    );
+    s.route("GET", base, 200, r#"{"id":"guid-1","name":"app"}"#);
+    s.route(
+        "GET",
+        "/Proyecto/_apis/git/policy/configurations",
+        200,
+        r#"{"value":[
+            {"isEnabled":true,"isBlocking":true,"type":{"id":"fa4e907d-c16b-4a4c-9dfa-4906e5d171dd"},
+             "settings":{"scope":[{"refName":"refs/heads/main","matchKind":"Exact"}]}},
+            {"isEnabled":true,"isBlocking":true,"type":{"id":"77ed4bd3-b063-4689-934a-175e4d0a78d7"},
+             "settings":{"authorEmailPatterns":["*@empresa.test"],"scope":[{"repositoryId":null}]}},
+            {"isEnabled":false,"isBlocking":true,"type":{"id":"otra"},
+             "settings":{"scope":[{"refName":"refs/heads/","matchKind":"Prefix"}]}}]}"#,
+    );
+    let mut acc = account(ProviderKind::AzureDevOps, &s);
+    acc.username = "org".into();
+    let az = connect(&acc, "pat");
+    let target = repo(ProviderKind::AzureDevOps, "org/Proyecto", "app");
+    let detail = az.pull_request(&target, 3).unwrap();
+    assert_eq!(detail.checks[0].id.as_deref(), Some("123"));
+    // Un solo job: sus tareas, en orden.
+    let steps = az.check_steps(&target, &detail.checks[0]).unwrap();
+    let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Compilar", "Tests"]);
+    assert_eq!(steps[1].status, CheckStatus::Failure);
+    assert!(
+        steps[1]
+            .url
+            .as_deref()
+            .unwrap()
+            .ends_with("&view=logs&t=t2")
+    );
+    let rules = az.branch_rules(&target, "main").unwrap();
+    assert!(rules.protected);
+    let email = rules.email_pattern.unwrap();
+    assert!(email.allows("ana@empresa.test") && !email.allows("ana@gmail.com"));
+    let other = az.branch_rules(&target, "tema").unwrap();
+    assert!(!other.protected);
+    let sent = s.requests();
+    let query = sent
+        .iter()
+        .find(|r| r.target.contains("policy/configurations"))
+        .unwrap();
+    assert!(query.target.contains("repositoryId=guid-1"));
+    assert!(query.target.contains("refName=refs%2Fheads%2Fmain"));
+}
+
+#[test]
+fn gitea_action_steps() {
+    let s = MockServer::start();
+    s.route(
+        "GET",
+        "/repos/o/r/pulls/2",
+        200,
+        r#"{"number":2,"head":{"ref":"tema","sha":"abc"},"base":{"ref":"main"}}"#,
+    );
+    s.route("GET", "/repos/o/r/issues/2/comments", 200, "[]");
+    s.route(
+        "GET",
+        "/repos/o/r/commits/abc/status",
+        200,
+        r#"{"statuses":[{"context":"ci / test","status":"failure",
+            "target_url":"https://codeberg.org/o/r/actions/runs/12/jobs/1"}]}"#,
+    );
+    s.route(
+        "GET",
+        "/repos/o/r/actions/runs",
+        200,
+        r#"{"workflow_runs":[{"id":900,"run_number":12}]}"#,
+    );
+    s.route(
+        "GET",
+        "/repos/o/r/actions/runs/900/jobs",
+        200,
+        r#"{"jobs":[{"name":"build","status":"completed","conclusion":"success","steps":[]},
+            {"name":"test","status":"completed","conclusion":"failure",
+             "html_url":"https://codeberg.org/o/r/actions/runs/12/jobs/1",
+             "steps":[{"name":"Checkout","status":"completed","conclusion":"success"},
+                      {"name":"cargo test","status":"completed","conclusion":"failure"}]}]}"#,
+    );
+    let gitea = connect(&account(ProviderKind::Gitea, &s), "t");
+    let target = repo(ProviderKind::Gitea, "o", "r");
+    let detail = gitea.pull_request(&target, 2).unwrap();
+    assert_eq!(detail.checks[0].id.as_deref(), Some("12/1"));
+    let steps = gitea.check_steps(&target, &detail.checks[0]).unwrap();
+    let summary: Vec<(&str, CheckStatus)> =
+        steps.iter().map(|s| (s.name.as_str(), s.status)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("Checkout", CheckStatus::Success),
+            ("cargo test", CheckStatus::Failure)
+        ]
+    );
+    // Un servidor sin API de Actions.
+    let old = MockServer::start();
+    let gitea = connect(&account(ProviderKind::Gitea, &old), "t");
+    assert_eq!(
+        gitea.check_steps(&target, &detail.checks[0]),
+        Err(HostError::Unsupported)
+    );
 }

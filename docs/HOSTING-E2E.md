@@ -21,8 +21,8 @@ FREEKRAKEN_E2E_WRITE=1 cargo nextest run -p freekraken-hosting --run-ignored onl
 ```
 
 Cada proveedor se activa con sus variables; si falta alguna, su prueba
-avisa y no hace nada. `<P>` es `GITHUB`, `GITLAB`, `BITBUCKET`, `AZURE` o
-`GITEA`:
+avisa y no hace nada. `<P>` es `GITHUB`, `GITLAB`, `BITBUCKET`,
+`BITBUCKET_SERVER` (Data Center), `AZURE` o `GITEA`:
 
 | Variable | Contenido |
 |---|---|
@@ -78,7 +78,23 @@ publicada distinta de la principal.
   *Workspace membership* (lectura, para el usuario y los colaboradores),
   *Repositories*, *Pull requests* e *Issues* (lectura y escritura).
 - `_USER` es el nombre de usuario (no el correo).
-- Bitbucket Data Center no está cubierto (su API es otra; ver `docs/PLAN.md`).
+
+### Bitbucket Data Center (y Server)
+
+- Servidor propio con un proyecto y un repo de prueba. `_HOST` es el host
+  del servidor (obligatorio: no hay uno público) y `_REPO` es
+  `CLAVE/repo` (la clave del proyecto, o `~usuario/repo` para un repo
+  personal).
+- Token HTTP de acceso personal con permisos de *Repositorio* (escritura,
+  para los PRs y comentarios) y *Proyecto* (lectura); se envía como
+  *Bearer*. También vale `usuario:contraseña` (autenticación básica).
+- `_USER` es el nombre de usuario (sin él, la app lo toma de la cabecera
+  `X-AUSERNAME` del servidor).
+- Si el servidor no está en la raíz del host, `_API` con su URL
+  (`https://servidor/bitbucket`); vale también la de la API
+  (`…/rest/api/1.0`).
+- No tiene issues propias (se enlaza con Jira): las pruebas de issues se
+  omiten.
 
 ### Azure DevOps (Services)
 

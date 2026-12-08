@@ -654,6 +654,9 @@ ops:
   output: "Ver la salida"
   output_title: "Salida de %{name}"
   output_close: "Cerrar"
+  commit_paths_one: "Commit de %{count} archivo"
+  commit_paths_other: "Commit de %{count} archivos"
+  rebase_stack: "Rebase de la pila %{top} sobre %{onto}"
 wip:
   large_files: "Archivos de más de 100 MiB: %{files}. Muchos servidores los rechazan en el push; conviene llevarlos con Git LFS (git lfs track) antes de commitear."
   markers_title: "Hay marcas de conflicto"
@@ -1216,6 +1219,17 @@ pulls:
   saved_none: "No hay filtros guardados"
   save_filter: "Guardar el filtro actual…"
   saved_filters: "Filtros guardados"
+  stack: "Pila de PRs (%{count})"
+  stack_rebase: "Rebasear la pila"
+  stack_rebase_missing: "Hace falta tener en local todas las ramas de la pila."
+  stack_rebase_body: "Se traerá %{onto} y se hará rebase de toda la pila sobre ella (%{branches}), moviendo cada rama; los cambios sin confirmar se guardan y se restauran. Si no hay conflictos, las ramas se publican en %{remote} con push forzado seguro (--force-with-lease). Ctrl+Z devuelve las ramas locales; lo publicado no se deshace."
+  stack_rebase_ok: "Rebasear y publicar"
+  suggestions_commit: "Aplicar %{count} en un commit"
+  suggestions_message: "Aplica sugerencias de la revisión del PR #%{number}"
+  suggestions_commit_title: "Aplicar sugerencias en un commit"
+  suggestions_commit_body: "Se aplicarán %{count} sugerencias:\n%{list}\n\nY se hará un commit con solo esos archivos y el mensaje «%{message}». Lo demás que tengas preparado no entra."
+  suggestions_commit_ok: "Aplicar y hacer commit"
+  suggestions_conflict: "Las sugerencias de %{path} ya no encajan con el archivo o se pisan entre sí: no se aplicó ninguna."
 
 launchpad:
   title: "Launchpad"
@@ -2255,6 +2269,13 @@ trackers:
   keep_token: "Deja el token vacío para conservar el guardado."
   jira_hint: "En Jira Cloud, un token de API de tu cuenta con tu email; en Data Center, un token personal sin email. El token va al llavero del sistema."
   trello_hint: "La clave y el token de la API salen de la página de desarrolladores de Trello. Se muestran las tarjetas abiertas del tablero. El token va al llavero del sistema."
+  new: "Nueva issue o tarjeta"
+  new_jira: "Nueva issue en Jira"
+  new_trello: "Nueva tarjeta en Trello"
+  jira_project: "Clave del proyecto (APP)"
+  new_jira_hint: "Se crea con el tipo «Tarea» del proyecto (o el primero que no sea subtarea)."
+  new_trello_hint: "La tarjeta va arriba de la primera lista abierta del tablero."
+  created: "Creada %{issue} en el gestor externo."
 
 worktree:
   rename: "Renombrar…"

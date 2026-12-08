@@ -59,6 +59,9 @@ pub fn parse_remote(url: &str, known: &dyn Fn(&str) -> Option<ProviderKind>) -> 
     if kind == ProviderKind::AzureDevOps {
         return parse_azure(&host, &parts);
     }
+    if kind == ProviderKind::BitbucketServer {
+        return parse_bitbucket_server(host, &parts);
+    }
     let (name, owner) = parts.split_last()?;
     if owner.is_empty() {
         return None;
@@ -67,6 +70,30 @@ pub fn parse_remote(url: &str, known: &dyn Fn(&str) -> Option<ProviderKind>) -> 
         kind,
         host,
         owner: owner.join("/"),
+        name: (*name).to_owned(),
+    })
+}
+
+/// Bitbucket Data Center: `…/scm/CLAVE/repo` por https (con o sin ruta de
+/// contexto delante) y `CLAVE/repo` por ssh. Las claves de proyecto van en
+/// mayúsculas en la API; los repos personales (`~usuario`) se dejan igual.
+fn parse_bitbucket_server(host: String, parts: &[&str]) -> Option<RepoRef> {
+    let parts = match parts.iter().rposition(|p| *p == "scm") {
+        Some(at) => &parts[at + 1..],
+        None => parts,
+    };
+    let [owner, name] = parts else {
+        return None;
+    };
+    let owner = if owner.starts_with('~') {
+        (*owner).to_owned()
+    } else {
+        owner.to_ascii_uppercase()
+    };
+    Some(RepoRef {
+        kind: ProviderKind::BitbucketServer,
+        host,
+        owner,
         name: (*name).to_owned(),
     })
 }

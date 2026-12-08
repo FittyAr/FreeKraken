@@ -18,6 +18,7 @@ mod moves;
 mod multi;
 mod ops;
 mod progress;
+mod pulls;
 mod rejection;
 mod remote_tags;
 mod runner;

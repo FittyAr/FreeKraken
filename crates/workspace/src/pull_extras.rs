@@ -4,12 +4,15 @@
 
 use std::rc::Rc;
 
-use freekraken_hosting::{CheckStatus, CheckStep, ReviewComment, Suggestion, apply_suggestion};
+use freekraken_hosting::{
+    CheckStatus, CheckStep, ReviewComment, Suggestion, apply_suggestion, apply_suggestions,
+};
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Operation;
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::IconName;
-use gpui::component::button::Button;
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::checkbox::Checkbox;
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -124,7 +127,12 @@ impl Workspace {
     // ── Sugerencias de código (PR-03) ──────────────────────────────────────
 
     /// Sugerencias de los comentarios de revisión del PR abierto, con
-    /// «Aplicar» si la rama del PR es la activa.
+    /// «Aplicar» si la rama del PR es la activa, y casillas para aplicar
+    /// varias en un commit.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "cabecera con el commit en lote y una fila por sugerencia"
+    )]
     pub(crate) fn render_suggestions(
         &self,
         source_branch: &str,
@@ -153,6 +161,12 @@ impl Workspace {
             .as_deref()
             .is_some_and(|head| head == source_branch || head == crate::pulls::pull_branch(number));
         let theme = cx.theme().clone();
+        let picked: std::collections::BTreeSet<usize> = self
+            .hosting
+            .view
+            .as_ref()
+            .map_or_default(|v| v.picked.clone());
+        let picked_count = picked.len();
         let rows = suggestions.into_iter().enumerate().map(|(ix, suggestion)| {
             let lines = if suggestion.start == suggestion.end {
                 suggestion.end.to_string()
@@ -173,6 +187,22 @@ impl Workspace {
                 .child(
                     h_flex()
                         .gap_2()
+                        .when(checked_out, |this| {
+                            this.child(
+                                Checkbox::new(("pull-suggestion-pick", ix))
+                                    .checked(picked.contains(&ix))
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                        if let Some(view) = &mut this.hosting.view {
+                                            if *checked {
+                                                view.picked.insert(ix);
+                                            } else {
+                                                view.picked.remove(&ix);
+                                            }
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -203,13 +233,152 @@ impl Workspace {
                         .child(replacement),
                 )
         });
+        let rows: Vec<_> = rows.collect();
         Some(
             v_flex()
                 .gap_2()
-                .child(section_title(&t("pulls.suggestions"), cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(section_title(&t("pulls.suggestions"), cx))
+                        .child(div().flex_1())
+                        .when(checked_out && picked_count > 0, |this| {
+                            this.child(
+                                Button::new("pull-suggestions-commit")
+                                    .xsmall()
+                                    .primary()
+                                    .label(t_with(
+                                        "pulls.suggestions_commit",
+                                        &[("count", &picked_count.to_string())],
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_picked_suggestions(number, window, cx);
+                                    })),
+                            )
+                        }),
+                )
                 .children(rows)
                 .into_any_element(),
         )
+    }
+
+    /// Pide confirmar las sugerencias marcadas y las aplica en un solo
+    /// commit con solo sus archivos.
+    fn confirm_picked_suggestions(
+        &mut self,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &self.hosting.view else {
+            return;
+        };
+        let all: Vec<Suggestion> = view
+            .review_comments
+            .iter()
+            .flat_map(freekraken_hosting::suggestions)
+            .collect();
+        let picked: Vec<Suggestion> = view
+            .picked
+            .iter()
+            .filter_map(|ix| all.get(*ix).cloned())
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let list = picked
+            .iter()
+            .map(|s| format!("• {}:{}-{} · {}", s.path, s.start, s.end, s.author))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let message = t_with(
+            "pulls.suggestions_message",
+            &[("number", &number.to_string())],
+        );
+        let body = t_with(
+            "pulls.suggestions_commit_body",
+            &[
+                ("count", &picked.len().to_string()),
+                ("list", &list),
+                ("message", &message),
+            ],
+        );
+        let picked = Rc::new(picked);
+        self.confirm(
+            t("pulls.suggestions_commit_title"),
+            body,
+            t("pulls.suggestions_commit_ok"),
+            false,
+            Rc::new(move |this, window, cx| {
+                this.commit_suggestions(picked.as_ref().clone(), message.clone(), window, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Escribe las sugerencias (las de un mismo archivo, juntas) y hace un
+    /// commit con solo esos archivos. Si alguna ya no cabe o se pisa con
+    /// otra, no se toca nada.
+    fn commit_suggestions(
+        &mut self,
+        picked: Vec<Suggestion>,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let repo = tab.repo.clone();
+        let root = repo.read(cx).path().to_path_buf();
+        let task = cx.background_spawn(async move {
+            let mut by_path: std::collections::BTreeMap<String, Vec<&Suggestion>> =
+                std::collections::BTreeMap::new();
+            for suggestion in &picked {
+                by_path
+                    .entry(suggestion.path.clone())
+                    .or_default()
+                    .push(suggestion);
+            }
+            // Primero se calcula todo; solo si todo cabe se escribe.
+            let mut pending = Vec::with_capacity(by_path.len());
+            for (path, list) in &by_path {
+                let file = root.join(path);
+                let content = std::fs::read_to_string(&file).map_err(|err| err.to_string())?;
+                let updated = apply_suggestions(&content, list)
+                    .ok_or_else(|| t_with("pulls.suggestions_conflict", &[("path", path)]))?;
+                pending.push((file, std::path::PathBuf::from(path), updated));
+            }
+            let mut paths = Vec::with_capacity(pending.len());
+            for (file, path, updated) in pending {
+                std::fs::write(&file, updated).map_err(|err| err.to_string())?;
+                paths.push(path);
+            }
+            Ok::<_, String>(paths)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(paths) => {
+                    if let Some(view) = &mut this.hosting.view {
+                        view.picked.clear();
+                    }
+                    this.run_operation(
+                        Operation::CommitPaths {
+                            paths,
+                            options: freekraken_git_cli::CommitOptions {
+                                message,
+                                ..freekraken_git_cli::CommitOptions::default()
+                            },
+                        },
+                        cx,
+                    );
+                }
+                Err(err) => crate::view::notify_error(window, err, cx),
+            });
+        })
+        .detach();
     }
 
     /// Escribe la sugerencia en el archivo del árbol de trabajo. El cambio
