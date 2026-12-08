@@ -439,3 +439,29 @@ fn ui_events() {
     ));
     assert!(matches!(&events[1], PluginEvent::OpenPanel { panel, .. } if panel == "main"));
 }
+
+/// Una llamada que llega mucho después de la anterior tiene su propio plazo:
+/// el vencido de la anterior no la corta.
+#[test]
+fn a_late_call_gets_a_fresh_deadline() {
+    let runtime = load(
+        &[],
+        "return { columns = { kind = function(commits)
+           local cells = {}
+           for _, c in ipairs(commits) do cells[c.oid] = string.upper(c.summary) end
+           return cells
+         end } }",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let column = Call::Column {
+        id: "kind".into(),
+        commits: vec![crate::call::ColumnCommit {
+            oid: "abc".into(),
+            summary: "fix".into(),
+            author: "x".into(),
+        }],
+    };
+    let reply = runtime.call(&column, &CallContext::default());
+    assert!(matches!(reply, Ok(Reply::Cells(_))), "{reply:?}");
+}

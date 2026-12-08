@@ -81,6 +81,12 @@ struct Shared {
     repo: RefCell<Option<PathBuf>>,
     readers: RefCell<HashMap<PathBuf, Rc<GixRepo>>>,
     deadline: Cell<Instant>,
+    /// Hay una llamada del plugin en curso: solo entonces cuenta el plazo.
+    /// Fuera de ella la app también toca la máquina Lua (leer el módulo,
+    /// pasar los datos), y `mlua` lo hace con llamadas protegidas que
+    /// disparan el gancho; con el plazo de la llamada anterior, ya vencido,
+    /// cualquier plugin fallaría tras unos segundos sin uso.
+    armed: Cell<bool>,
     timed_out: Cell<bool>,
 }
 
@@ -154,6 +160,7 @@ impl Runtime {
             repo: RefCell::new(None),
             readers: RefCell::new(HashMap::new()),
             deadline: Cell::new(Instant::now() + setup.limits.call_timeout),
+            armed: Cell::new(false),
             timed_out: Cell::new(false),
         });
         let lua = sandbox(&shared).map_err(|err| describe(&err))?;
@@ -200,7 +207,9 @@ impl Runtime {
             .deadline
             .set(Instant::now() + limits.call_timeout);
         self.shared.timed_out.set(false);
+        self.shared.armed.set(true);
         let result = f(&self.lua);
+        self.shared.armed.set(false);
         if self.shared.timed_out.get() {
             return Err(format!(
                 "superó el tiempo límite ({} ms)",
@@ -452,7 +461,7 @@ fn sandbox(shared: &Rc<Shared>) -> mlua::Result<Lua> {
             .on_calls()
             .every_nth_instruction(HOOK_EVERY),
         move |_, _| {
-            if Instant::now() > hook.deadline.get() {
+            if hook.armed.get() && Instant::now() > hook.deadline.get() {
                 hook.timed_out.set(true);
                 Err(mlua::Error::runtime("tiempo agotado"))
             } else {

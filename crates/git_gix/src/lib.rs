@@ -49,7 +49,14 @@ impl GixRepo {
         let repo = gix::discover(path).map_err(|err| classify_open_error(path, &err))?;
         // Un repo de otro dueño que no está en `safe.directory`: gix lo abre
         // con confianza reducida, pero el binario `git` se negaría a operar.
-        if repo.git_dir_trust() == gix::sec::Trust::Reduced {
+        // En WSL el dueño es un usuario de Linux que Windows nunca reconoce
+        // como el actual, y las escrituras las hace el `git` de la
+        // distribución, que comprueba el dueño allí: el repo se lee con la
+        // confianza reducida (sin la configuración sensible del repo, que
+        // las lecturas no necesitan).
+        if repo.git_dir_trust() == gix::sec::Trust::Reduced
+            && freekraken_git::wsl::on_host(repo.git_dir()).is_none()
+        {
             return Err(GitError::SafeDirectory(
                 repo.workdir().unwrap_or(repo.git_dir()).to_path_buf(),
             ));

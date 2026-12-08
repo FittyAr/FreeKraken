@@ -97,6 +97,9 @@ pub enum RepoEvent {
 /// Mínimo de commits que se cargan al abrir un repo (GRAPH-14).
 pub const MIN_COMMIT_LIMIT: usize = 500;
 
+/// Cada cuánto se consulta un repo que no se puede vigilar.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// Un repo abierto en una pestaña.
 pub struct Repository {
     reader: Arc<dyn RepoReader>,
@@ -245,10 +248,43 @@ impl Repository {
                 Some(watcher)
             }
             Err(err) => {
-                tracing::warn!(%err, "sin vigilancia de cambios del repo");
+                // Pasa, por ejemplo, en las carpetas de WSL (`\\wsl.localhost`),
+                // donde Windows no avisa de cambios: lo que haga allí un agente
+                // no se vería hasta refrescar a mano.
+                tracing::warn!(%err, "sin vigilancia de cambios del repo: se consulta cada pocos segundos");
+                Self::poll_changes(cx);
                 None
             }
         }
+    }
+
+    /// Sin vigilancia de archivos, consulta el repo cada [`POLL_INTERVAL`]:
+    /// si cambiaron las refs recarga todo y, si no, solo el status.
+    fn poll_changes(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let Ok(reader) = this.read_with(cx, |this, _| this.reader.clone()) else {
+                    break;
+                };
+                let refs = cx.background_spawn(async move { reader.refs() }).await;
+                let alive = this.update(cx, |this, cx| {
+                    let moved = match (&refs, this.snapshot.as_ref()) {
+                        (Ok(refs), Some(current)) => *refs != current.refs,
+                        _ => false,
+                    };
+                    if moved && !this.load_task_running() {
+                        this.reload(cx);
+                    } else {
+                        this.refresh_status(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn path(&self) -> &Path {

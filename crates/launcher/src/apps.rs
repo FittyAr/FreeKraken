@@ -295,6 +295,17 @@ pub fn custom_app(kind: AppKind, command_line: &str) -> Option<ExternalApp> {
     })
 }
 
+/// Abre el programa en una ventana de consola nueva (`CREATE_NEW_CONSOLE`).
+#[cfg(windows)]
+fn new_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    command.creation_flags(CREATE_NEW_CONSOLE);
+}
+
+#[cfg(not(windows))]
+fn new_console(_: &mut Command) {}
+
 impl ExternalApp {
     /// Comando para abrir `path` (sin lanzarlo).
     pub fn command(&self, path: &Path) -> Command {
@@ -319,10 +330,17 @@ impl ExternalApp {
         if let Some(dir) = dir.filter(|d| d.is_dir()) {
             command.current_dir(dir);
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        if self.kind == AppKind::Terminal && cfg!(windows) {
+            // En Windows las terminales son programas de consola (PowerShell,
+            // cmd, `wsl.exe`): lanzados desde una app gráfica y con la E/S a
+            // nulo, no abren ninguna ventana. Necesitan una consola propia.
+            new_console(&mut command);
+        } else {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
         command
     }
 

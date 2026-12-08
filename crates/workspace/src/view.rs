@@ -792,6 +792,8 @@ impl Workspace {
     /// Migas «repo › rama» de la barra (CMD-02, BR-11): el repo abre el
     /// selector de repos (Ctrl+Mayús+O) y la rama, el de ramas.
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Los botones de la ruta no recortan su texto: un nombre largo de repo,
+        // worktree o rama se acorta aquí.
         let ix = self.active?;
         let tab = self.tabs.get(ix)?;
         let title = self.tab_titles(cx).into_iter().nth(ix)?;
@@ -806,12 +808,15 @@ impl Workspace {
             h_flex()
                 .gap_0p5()
                 .min_w_0()
+                // Si aun así no cabe, se recorta en lugar de pintarse encima
+                // de los botones de al lado.
+                .overflow_hidden()
                 .child(
                     Button::new("breadcrumb-repo")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::FolderGit2))
-                        .label(title)
+                        .label(short_label(&title, BREADCRUMB_CHARS))
                         .hint(t("toolbar.switch_repo"))
                         .on_click(move |_, window, cx| {
                             dispatch_from(&focus, &crate::actions::SwitchRepository, window, cx);
@@ -829,7 +834,7 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::GitBranch))
-                            .label(branch)
+                            .label(short_label(&branch, BREADCRUMB_CHARS))
                             .hint(t("toolbar.switch_branch"))
                             .on_click(move |_, window, cx| {
                                 dispatch_from(
@@ -1917,5 +1922,30 @@ impl Render for Workspace {
         // El marco de la ventana lo pone `Root` (gpui::open_window): otro
         // `window_border()` aquí dibujaría un segundo marco dentro.
         content
+    }
+}
+
+/// Caracteres de cada parte de la ruta de la barra (repo, worktree, rama).
+pub(crate) const BREADCRUMB_CHARS: usize = 28;
+
+/// `text` con como mucho `max` caracteres, terminado en `…` si se acortó.
+pub(crate) fn short_label(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(max.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
+#[cfg(test)]
+mod short_label_tests {
+    use super::short_label;
+
+    #[test]
+    fn long_labels_end_in_an_ellipsis() {
+        assert_eq!(short_label("main", 8), "main");
+        assert_eq!(short_label("demo-wsl-arregla-el-bug", 8), "demo-ws…");
+        assert_eq!(short_label("añoñoño", 4), "año…");
     }
 }

@@ -420,7 +420,7 @@ impl Workspace {
     /// repo y sus worktrees.
     pub(crate) fn group_key(&self, ix: usize, cx: &gpui::App) -> PathBuf {
         let info = self.tabs[ix].repo.read(cx).reader().info();
-        dunce::canonicalize(&info.common_dir).unwrap_or(info.common_dir)
+        normalize(&info.common_dir)
     }
 
     /// Pestañas del mismo grupo que `ix` (ella incluida), en orden; sin
@@ -1139,5 +1139,36 @@ fn repo_root(reader: &dyn RepoReader) -> PathBuf {
 /// caminos sea la misma pestaña. En Windows evita el prefijo `\\?\` y los
 /// nombres cortos (`RUNNER~1`), que se verían en la interfaz.
 pub(crate) fn normalize(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    without_verbatim_unc(canonical)
+}
+
+/// `dunce` deja las rutas de red en su forma `\\?\UNC\servidor\…` (las
+/// de WSL, `\\?\UNC\wsl.localhost\…`): se pasan a `\\servidor\…`, que
+/// es como se escriben y se muestran.
+fn without_verbatim_unc(path: PathBuf) -> PathBuf {
+    match path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\UNC\"))
+    {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => path,
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_network_paths_lose_their_prefix() {
+        assert_eq!(
+            without_verbatim_unc(PathBuf::from(r"\\?\UNC\wsl.localhost\Ubuntu\root\repo")),
+            PathBuf::from(r"\\wsl.localhost\Ubuntu\root\repo")
+        );
+        assert_eq!(
+            without_verbatim_unc(PathBuf::from(r"C:\repos\demo")),
+            PathBuf::from(r"C:\repos\demo")
+        );
+    }
 }

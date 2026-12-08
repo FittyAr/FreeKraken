@@ -284,7 +284,10 @@ impl Workspace {
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::Folders))
-                .label(shown)
+                .label(crate::view::short_label(
+                    &shown,
+                    crate::view::BREADCRUMB_CHARS,
+                ))
                 .hint(t("worktree.selector"))
                 .dropdown_menu(move |menu, _, _| {
                     items.iter().fold(menu, |menu, (path, label, current)| {
