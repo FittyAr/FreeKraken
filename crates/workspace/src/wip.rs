@@ -1169,6 +1169,7 @@ impl Workspace {
             .children(self.render_summary_length(cx))
             .child(commit.body_box.clone())
             .children(self.render_spelling(cx))
+            .children(self.render_dictionary_notice(cx))
             .child(self.render_co_authors(cx))
             .child(
                 Checkbox::new("wip-amend")

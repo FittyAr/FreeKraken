@@ -270,6 +270,14 @@ pub fn system_uses_pac() -> bool {
     proxyres::config::auto_config_url().is_some() || proxyres::config::auto_discover()
 }
 
+/// Si hay un motor JavaScript para evaluar el PAC: en Linux hace falta
+/// `JavaScriptCoreGTK` instalado (se carga en tiempo de ejecución); en macOS
+/// y Windows viene con el sistema. Sin él, `pac_proxies` no resuelve nada
+/// y git iría sin proxy.
+pub fn pac_engine_available() -> bool {
+    proxyres::execute::is_available()
+}
+
 /// Servidor de una URL HTTP(S) (`https://host:puerto`), que es como git
 /// acota la configuración `http.<url>.proxy`. `None` para ssh y otros.
 pub fn http_origin(url: &str) -> Option<String> {

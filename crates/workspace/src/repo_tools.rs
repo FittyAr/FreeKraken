@@ -485,6 +485,9 @@ impl Workspace {
             return;
         }
         let base = self.base_git(&home_dir());
+        // Con un proxy automático, el de este servidor se resuelve antes
+        // (los de los remotos abiertos ya están en el entorno de git).
+        let pac_origin = self.pac_origin_for(&options.url);
         let retry_options = options.clone();
         let retry_upstream = upstream.clone();
         if let Some(parent) = options.dest.parent()
@@ -501,16 +504,17 @@ impl Workspace {
         let task = cx.background_spawn({
             let cancel = cancel.clone();
             async move {
+                let (base, resolved) = crate::git_env::with_pac_proxy(base, pac_origin);
                 let cloned = freekraken_git_cli::clone(&options, &base, &cancel, &mut |p| {
                     let _ = tx.unbounded_send(p);
-                })?;
-                if let Some(url) = upstream {
+                });
+                if let (Ok(_), Some(url)) = (&cloned, upstream) {
                     // Sin `upstream` el clon sigue sirviendo: solo se avisa.
                     if let Err(err) = base.at(options.dest.clone()).remote_add("upstream", &url) {
                         tracing::warn!(%err, "no se pudo añadir upstream al fork clonado");
                     }
                 }
-                Ok::<_, freekraken_git::GitError>(cloned)
+                (cloned, resolved)
             }
         });
         let job_task = cx.spawn_in(window, async move |this, cx| {
@@ -523,9 +527,12 @@ impl Workspace {
                     }
                 });
             }
-            let result = task.await;
+            let (result, resolved) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.cloning = None;
+                if let Some(resolved) = resolved {
+                    this.remember_pac_proxy(resolved, cx);
+                }
                 // Las credenciales que se pidió guardar, solo si sirvieron.
                 let auth_failed = result
                     .as_ref()

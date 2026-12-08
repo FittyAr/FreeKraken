@@ -4,7 +4,8 @@
 //! incluye ninguno con la app: se buscan los instalados en el sistema (los
 //! paquetes `hunspell-*` de Linux, `~/Library/Spelling` en macOS, los de
 //! `LibreOffice`) y los que el usuario copie en la carpeta `dictionaries` de
-//! sus datos. Una palabra es correcta si la acepta cualquiera de los
+//! sus datos, donde también se guardan los que se descargan desde la app
+//! ([`download`]). Una palabra es correcta si la acepta cualquiera de los
 //! diccionarios cargados o la lista personal.
 //!
 //! Lo que parece código no se revisa: lo que va entre comillas invertidas,
@@ -15,6 +16,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use spellbook::Dictionary;
+
+pub mod download;
 
 /// Un diccionario encontrado en disco.
 #[derive(Debug, Clone, PartialEq, Eq)]

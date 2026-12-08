@@ -2963,8 +2963,11 @@ name = "freekraken-spell"
 version = "0.3.0"
 dependencies = [
  "pretty_assertions",
+ "sha2 0.10.9",
  "spellbook",
  "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]
