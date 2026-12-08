@@ -334,17 +334,22 @@ fn single_instance(
     Some(instance)
 }
 
+/// Lee los argumentos. `--help`, `--version` y los errores de uso imprimen en
+/// la consola desde la que se lanzó la app y terminan.
+fn parse_cli() -> Cli {
+    Cli::try_parse().unwrap_or_else(|error| {
+        console::attach_parent();
+        error.exit()
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     // Lanzado por git o ssh como askpass: responder y salir.
     if let Some(code) = freekraken_askpass::client_main() {
         std::process::exit(code);
     }
     let started = Instant::now();
-    let cli = Cli::try_parse().unwrap_or_else(|error| {
-        // `--help`, `--version` y los errores de uso imprimen y terminan.
-        console::attach_parent();
-        error.exit()
-    });
+    let cli = parse_cli();
     if let Some(Command::Plugin(command)) = cli.command {
         console::attach_parent();
         return plugin_cli::run(command);

@@ -82,13 +82,12 @@ fn expand_vars(text: &str, var: &impl Fn(&str) -> Option<String>) -> String {
         match after.find('%') {
             Some(end) if end > 0 => {
                 let name = &after[..end];
-                match var(name) {
-                    Some(value) => out.push_str(&value),
-                    None => {
-                        out.push('%');
-                        out.push_str(name);
-                        out.push('%');
-                    }
+                if let Some(value) = var(name) {
+                    out.push_str(&value);
+                } else {
+                    out.push('%');
+                    out.push_str(name);
+                    out.push('%');
                 }
                 rest = &after[end + 1..];
             }

@@ -201,7 +201,8 @@ fn system_processes(cwd: bool) -> Vec<ProcessInfo> {
 /// Procesos de una distribución de WSL, con sus carpetas en Linux. Vacío si
 /// `wsl.exe` no responde.
 fn wsl_processes(distro: &str) -> Vec<ProcessInfo> {
-    let output = std::process::Command::new("wsl.exe")
+    // Sin `CREATE_NO_WINDOW`, cada sondeo abriría una consola en Windows.
+    let output = freekraken_git::hide_console(&mut std::process::Command::new("wsl.exe"))
         .args(wsl::process_list_args(distro))
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

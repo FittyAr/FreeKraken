@@ -1319,10 +1319,10 @@ mod manager_tests {
         let ws = workspace.unwrap();
         assert!(ws.read_with(cx, |ws, _| ws.plugins.manager.is_some()));
 
-        ws.update_in(cx, |ws, window, cx| ws.open_plugin_manager(window, cx));
+        ws.update_in(cx, Workspace::open_plugin_manager);
         cx.run_until_parked();
         assert!(
-            cx.update(|window, cx| window.has_active_dialog(cx)),
+            cx.update(gpui::component::WindowExt::has_active_dialog),
             "el diálogo del gestor no se abrió"
         );
     }
