@@ -546,7 +546,8 @@ fn bitbucket_server_full_flow() {
         "self":[{"href":"https://git.dc.test/projects/PROY/repos/app/browse"}]}}"#;
     let pull = format!(
         r#"{{"id":7,"version":3,"title":"Tema","description":"Cuerpo","state":"OPEN",
-        "author":{{"user":{{"name":"ana","displayName":"Ana"}}}},
+        "author":{{"user":{{"name":"ana","displayName":"Ana",
+            "avatarUrl":"/users/ana/avatar.png?s=64"}}}},
         "fromRef":{{"id":"refs/heads/tema","displayId":"tema","latestCommit":"abc",
             "repository":{repo_json}}},
         "toRef":{{"id":"refs/heads/main","displayId":"main","repository":{repo_json}}},
@@ -618,6 +619,11 @@ fn bitbucket_server_full_flow() {
         ("ana", "tema")
     );
     assert_eq!(pr.reviewers, ["luis", "eva"]);
+    // El avatar relativo pasa a absoluto en el servidor de la cuenta.
+    assert_eq!(
+        pr.author_avatar.as_deref(),
+        Some(format!("{}/users/ana/avatar.png?s=64", s.base).as_str())
+    );
     assert!(!pr.from_fork);
     assert_eq!(pr.updated, 1_767_225_600);
     // Solo el comentario general; el de la línea es de revisión.
@@ -719,8 +725,24 @@ fn bitbucket_server_accounts_pages_and_rules() {
         r#"{"values":[
             {"type":"no-deletes","matcher":{"id":"refs/heads/tema","displayId":"tema","type":{"id":"BRANCH"}}},
             {"type":"pull-request-only","matcher":{"id":"release/*","type":{"id":"PATTERN"}}},
-            {"type":"read-only","matcher":{"id":"refs/heads/main","displayId":"main","type":{"id":"BRANCH"}}}],
+            {"type":"read-only","matcher":{"id":"refs/heads/main","displayId":"main","type":{"id":"BRANCH"}}},
+            {"type":"fast-forward-only","matcher":{"id":"development","displayId":"Development","type":{"id":"MODEL_BRANCH"}}},
+            {"type":"pull-request-only","matcher":{"id":"HOTFIX","displayId":"Hotfix","type":{"id":"MODEL_CATEGORY"}}}],
             "isLastPage":true}"#,
+    );
+    s.route(
+        "GET",
+        "/rest/branch-utils/1.0/projects/PROY/repos/app/branchmodel",
+        200,
+        r#"{"development":{"id":"refs/heads/develop","displayId":"develop"},
+            "types":[{"id":"HOTFIX","displayName":"Hotfix","prefix":"hotfix/"},
+                     {"id":"FEATURE","displayName":"Feature","prefix":"feature/"}]}"#,
+    );
+    s.route(
+        "GET",
+        "/rest/api/1.0/projects/PROY/repos/app/default-branch",
+        200,
+        r#"{"id":"refs/heads/trunk","displayId":"trunk"}"#,
     );
     s.route(
         "POST",
@@ -748,6 +770,8 @@ fn bitbucket_server_accounts_pages_and_rules() {
     // páginas, porque nunca llega la última).
     assert!(repos.len() >= 2);
     assert_eq!(repos[0].full_name, "PROY/app");
+    // La rama principal llega en otra llamada.
+    assert_eq!(repos[0].default_branch.as_deref(), Some("trunk"));
     assert!(repos[0].fork && !repos[0].private);
     assert_eq!(
         repos[0].parent_clone_url.as_deref(),
@@ -766,6 +790,14 @@ fn bitbucket_server_accounts_pages_and_rules() {
     assert!(host.branch_rules(&target, "release/2.0").unwrap().protected);
     // `no-deletes` no impide el push.
     assert!(!host.branch_rules(&target, "tema").unwrap().protected);
+    // Por el modelo de ramas: la de desarrollo y los hotfix.
+    assert!(host.branch_rules(&target, "develop").unwrap().protected);
+    assert!(
+        host.branch_rules(&target, "hotfix/caida")
+            .unwrap()
+            .protected
+    );
+    assert!(!host.branch_rules(&target, "feature/x").unwrap().protected);
     let created = host
         .create_repo(&crate::NewRepo {
             name: "nuevo".into(),

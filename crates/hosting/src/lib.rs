@@ -14,6 +14,7 @@ mod gitea;
 mod github;
 mod gitlab;
 mod http;
+mod loopback;
 mod merged;
 mod refresh;
 mod remote;
@@ -32,20 +33,22 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+pub use bitbucket_server::avatar_auth;
 pub use credentials::GitPrompt;
 pub use device::{DeviceCode, DeviceFlow, DevicePoll, Grant, refresh_grant};
-pub use merged::{merged_pull_number, pull_web_url};
+pub use loopback::{CodeFlow, LOOPBACK_PORT, PendingLogin};
+pub use merged::{merged_pull_number, pull_web_url, pull_web_url_in};
 pub use refresh::{RefreshInfo, connect_stored, load_refresh, save_refresh, stored_token};
 pub use remote::{RepoRef, hostname, parse_remote};
 pub use ssh_keys::{KeygenError, SshKey, generate as generate_ssh_key, list_keys as list_ssh_keys};
-pub use stack::pull_stack;
+pub use stack::{pull_stack, stack_parents};
 pub use store::{KeyringStore, MemoryStore, TokenStore};
 pub use suggestion::{Suggestion, apply_suggestion, apply_suggestions, suggestions};
 pub use tracker::{
     TrackerConfig, TrackerKind, create_tracker_issue, jira_project_hint, tracker_issues,
 };
 pub use watch::{PullFilter, WatchEvent, Watched, watch_events};
-pub use web::{WebTarget, web_url};
+pub use web::{WebTarget, web_root, web_url, web_url_in};
 
 use std::sync::Arc;
 

@@ -835,6 +835,27 @@ impl Workspace {
                             |s| s.hosting.gitlab_client_id.clone(),
                             |s, v| s.hosting.gitlab_client_id = v,
                         ),
+                    ))
+                    .item(described(
+                        "prefs.hosting.azure_client",
+                        f.text(
+                            |s| s.hosting.azure_client_id.clone(),
+                            |s, v| s.hosting.azure_client_id = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.hosting.bitbucket_client",
+                        f.text(
+                            |s| s.hosting.bitbucket_client_id.clone(),
+                            |s, v| s.hosting.bitbucket_client_id = v,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.hosting.bitbucket_secret",
+                        f.text(
+                            |s| s.hosting.bitbucket_client_secret.clone(),
+                            |s, v| s.hosting.bitbucket_client_secret = v,
+                        ),
                     )),
             )
             .group(

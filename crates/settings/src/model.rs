@@ -450,6 +450,19 @@ pub struct HostingSettings {
     /// Id de una aplicación OAuth de GitLab para el flujo de dispositivo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gitlab_client_id: Option<String>,
+    /// Id de una aplicación pública de Microsoft Entra ID con permiso para
+    /// Azure DevOps, para entrar en el navegador (flujo de dispositivo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub azure_client_id: Option<String>,
+    /// Clave de un «consumer» OAuth de Bitbucket Cloud (con la dirección
+    /// de vuelta `http://127.0.0.1:47813/callback`) para entrar en el
+    /// navegador.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitbucket_client_id: Option<String>,
+    /// Secreto de ese «consumer». Identifica a la app, no a la cuenta: en
+    /// una app de escritorio no es un secreto de verdad (RFC 8252).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitbucket_client_secret: Option<String>,
     /// Aviso del sistema cuando fallan los checks de un PR propio.
     pub notify_checks: bool,
     /// Aviso del sistema cuando alguien revisa un PR propio.
@@ -474,6 +487,9 @@ impl Default for HostingSettings {
             refresh_minutes: 5,
             github_client_id: None,
             gitlab_client_id: None,
+            azure_client_id: None,
+            bitbucket_client_id: None,
+            bitbucket_client_secret: None,
             notify_checks: false,
             notify_reviews: false,
             notify_comments: false,

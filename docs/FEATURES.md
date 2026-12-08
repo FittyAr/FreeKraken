@@ -255,19 +255,19 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | HOST-01 | Proveedores: GitHub (+ Enterprise Server), GitLab (+ self-managed), Bitbucket (Cloud + Data Center), Azure DevOps (+ Server), Forgejo/Gitea | 4 |
 | HOST-02 | Varias cuentas por proveedor; asignación de cuenta por repo; cerrar sesión conservando o borrando asignaciones | 4 |
-| HOST-03 | OAuth device flow o PAT; tokens de vida corta con refresco; diálogos de token inválido o caducado | 4 |
+| HOST-03 | OAuth (flujo de dispositivo en GitHub, GitLab y Azure DevOps con Microsoft Entra ID; flujo de código con vuelta a loopback en Bitbucket Cloud) o PAT; tokens de vida corta con refresco; diálogos de token inválido o caducado | 4 |
 | HOST-04 | Detectar la versión y capacidades de las instancias self-hosted | 4 |
-| HOST-05 | Avatares del proveedor e iconos de proveedor en remotos y etiquetas (hoy, iniciales del proveedor; pendiente: logotipos) | 4 |
-| HOST-06 | «Ver en el proveedor»: repo, rama, commit, archivo, comparar; crear issue en el proveedor | 4 |
+| HOST-05 | Avatares del proveedor (también los de Bitbucket Data Center, que se piden con la sesión de la cuenta) y logotipo del proveedor en los remotos (Simple Icons; Azure DevOps, con iniciales) | 4 |
+| HOST-06 | «Ver en el proveedor»: repo, rama, commit, archivo, comparar; crear issue en el proveedor; respeta la ruta de contexto de Bitbucket Data Center | 4 |
 | FORK-01 | Crear fork (también al hacer push sin permisos); añadir el remoto `upstream` automáticamente | 4 |
 | FORK-02 | Comportamiento del fork: contribuir al padre o uso propio (afecta a la base de los PRs, al autocompletado de issues y a «actualizar desde») | 4 |
 | PR-01 | Sección Pull Requests en el panel izquierdo: «mis PRs», «todos», filtros personalizados (texto, `autor:` y `revisor:`); iconos de CI y review; borrador | 4 |
 | PR-02 | Crear PR: título y descripción (plantillas; IA opcional), revisores, asignados, etiquetas, borrador, aviso de conflictos; PRs apilados | 4 |
-| PR-03 | Vista del PR: editar metadatos, comentarios, estado de los checks, sugerencias de código (de una en una o varias en un solo commit, con confirmación), merge del PR (merge, squash o rebase) | 4 |
+| PR-03 | Vista del PR: editar metadatos, comentarios, estado de los checks, sugerencias de código (de una en una o varias en un solo commit, con confirmación y la oferta de publicar la rama después), merge del PR (merge, squash o rebase) | 4 |
 | PR-04 | Previsualizar el PR dentro de la app (diff de la punta del PR contra su base común con la rama destino) | 4 |
 | PR-05 | Checkout de un PR (también desde forks, por URL o por la ref del PR sin remotos temporales; las ramas `pr/N` de PRs que ya no están abiertos se podan) o en un worktree nuevo | 4 |
 | PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos; los pasos en GitHub, GitLab, Bitbucket Pipelines, builds de Azure DevOps y Gitea Actions (no en Bitbucket Data Center, cuya API de builds no los tiene) | 4 |
-| PR-07 | «Ver cambios de #N» y navegación por la pila de PRs, con «rebasear la pila» (rebase con `--update-refs` sobre la base traída y push con `--force-with-lease`); al crear se sugiere apilar | 4 |
+| PR-07 | «Ver cambios de #N» y navegación por la pila de PRs (el árbol entero, también cuando sobre un PR hay varios), con «rebasear la pila» (rebase con `--update-refs` sobre la base traída, cada otra cima con `--onto` desde la rama de la que sale, las ramas que falten en local creadas desde el remoto, y push con `--force-with-lease`); al crear se sugiere apilar | 4 |
 | ISS-01 | Sección Issues: GitHub, GitLab, Jira (JQL), Azure Boards, Trello; filtros; preview al hover; crear issues en Jira y tarjetas en Trello desde la app | 4 |
 | ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar | 4 |
 | ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |

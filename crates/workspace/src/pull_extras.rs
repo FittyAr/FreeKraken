@@ -364,6 +364,9 @@ impl Workspace {
                     if let Some(view) = &mut this.hosting.view {
                         view.picked.clear();
                     }
+                    // Al acabar, se ofrece publicar la rama.
+                    this.hosting.push_after_suggestions =
+                        this.active_repo().map(|repo| repo.entity_id());
                     this.run_operation(
                         Operation::CommitPaths {
                             paths,

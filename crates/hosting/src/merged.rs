@@ -1,7 +1,7 @@
 //! PR que trajo un commit (DIFF-01): se deduce del mensaje que deja cada
 //! proveedor al fusionar, sin llamar a la red.
 
-use crate::{ProviderKind, RepoRef, WebTarget, web_url};
+use crate::{ProviderKind, RepoRef, WebTarget, web_url_in};
 
 /// Número del PR fusionado por el commit con este `summary` y `body`, si
 /// su mensaje es el que deja el proveedor al fusionar o al hacer squash.
@@ -39,7 +39,13 @@ pub fn merged_pull_number(kind: ProviderKind, summary: &str, body: &str) -> Opti
 
 /// Dirección del PR `number` en la web del proveedor.
 pub fn pull_web_url(repo: &RepoRef, number: u64) -> String {
-    let base = web_url(repo, WebTarget::Repo);
+    pull_web_url_in(None, repo, number)
+}
+
+/// Como [`pull_web_url`], con la raíz de la web del servidor si se conoce
+/// (ver [`crate::web_root`]).
+pub fn pull_web_url_in(root: Option<&str>, repo: &RepoRef, number: u64) -> String {
+    let base = web_url_in(root, repo, WebTarget::Repo);
     match repo.kind {
         ProviderKind::GitHub => format!("{base}/pull/{number}"),
         ProviderKind::Gitea => format!("{base}/pulls/{number}"),

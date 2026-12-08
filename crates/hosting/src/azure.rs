@@ -147,7 +147,15 @@ impl Azure {
             .unwrap_or_else(|| format!("https://dev.azure.com/{}", account.username));
         let base = base.trim_end_matches('/').to_owned();
         Self {
-            http: Http::new(base.clone(), Auth::Basic(String::new(), token.to_owned())),
+            // Token personal (Basic con usuario vacío) o, del inicio de
+            // sesión con Entra ID, OAuth (Bearer, marcado con `oauth:`).
+            http: Http::new(
+                base.clone(),
+                match token.strip_prefix("oauth:") {
+                    Some(oauth) => Auth::Bearer(oauth.to_owned()),
+                    None => Auth::Basic(String::new(), token.to_owned()),
+                },
+            ),
             host: account.host.clone(),
             org: account.username.clone(),
             api_base: base,

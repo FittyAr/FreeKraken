@@ -1,7 +1,8 @@
-//! Tokens de vida corta (HOST-03): los que entrega el flujo de dispositivo
-//! de una aplicación con caducidad (GitHub Apps, GitLab) se guardan con su
-//! `refresh_token`, y el cliente los renueva antes de que caduquen o cuando
-//! el proveedor los rechaza.
+//! Tokens de vida corta (HOST-03): los que entrega el inicio de sesión
+//! OAuth de una aplicación con caducidad (GitHub Apps, GitLab, Azure DevOps
+//! con Entra ID, Bitbucket Cloud) se guardan con su `refresh_token`, y el
+//! cliente los renueva antes de que caduquen o cuando el proveedor los
+//! rechaza.
 
 use std::sync::{Arc, Mutex};
 
@@ -26,6 +27,13 @@ pub struct RefreshInfo {
     pub expires_at: i64,
     pub token_url: String,
     pub client_id: String,
+    /// Secreto del cliente OAuth, si el proveedor lo exige al renovar
+    /// (Bitbucket Cloud).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    /// Scopes que se repiten al renovar (Entra ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl RefreshInfo {
@@ -38,6 +46,8 @@ impl RefreshInfo {
             }),
             token_url: token_url.to_owned(),
             client_id: client_id.to_owned(),
+            client_secret: None,
+            scope: None,
         })
     }
 
@@ -58,10 +68,10 @@ fn refresh_entry(account: &Account) -> Account {
     }
 }
 
-/// Texto que se guarda como token: los tokens OAuth de GitLab van como
-/// Bearer y se marcan con `oauth:`.
+/// Texto que se guarda como token: los tokens OAuth de GitLab y de Azure
+/// DevOps van como Bearer (los personales no) y se marcan con `oauth:`.
 pub fn stored_token(kind: ProviderKind, access_token: &str) -> String {
-    if kind == ProviderKind::GitLab {
+    if matches!(kind, ProviderKind::GitLab | ProviderKind::AzureDevOps) {
         format!("oauth:{access_token}")
     } else {
         access_token.to_owned()
@@ -118,12 +128,17 @@ struct Refreshing {
 impl Refreshing {
     /// Renueva el token, lo guarda y cambia el cliente.
     fn renew(&self, info: &RefreshInfo) -> Result<Arc<dyn Host>> {
-        let grant = refresh_grant(&info.token_url, &info.client_id, &info.refresh_token)?;
+        let grant = refresh_grant(info)?;
         let token = stored_token(self.account.kind, &grant.access_token);
         self.store.set(&self.account, &token)?;
         // Algunos proveedores no rotan el `refresh_token`: se conserva.
-        let next =
-            RefreshInfo::from_grant(&grant, &info.token_url, &info.client_id).or_else(|| {
+        let next = RefreshInfo::from_grant(&grant, &info.token_url, &info.client_id)
+            .map(|fresh| RefreshInfo {
+                client_secret: info.client_secret.clone(),
+                scope: info.scope.clone(),
+                ..fresh
+            })
+            .or_else(|| {
                 Some(RefreshInfo {
                     expires_at: 0,
                     ..info.clone()

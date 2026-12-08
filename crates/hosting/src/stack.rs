@@ -1,13 +1,14 @@
 //! Pilas de PRs (PR-07): un PR cuyo destino es la rama de otro PR abierto
-//! está apilado sobre él. La pila va de la base (el PR que apunta a una
-//! rama que no es de ningún PR, normalmente la principal) a la cima.
+//! está apilado sobre él. La pila es el árbol entero: de la base (el PR que
+//! apunta a una rama que no es de ningún PR, normalmente la principal)
+//! hacia arriba, también cuando sobre un PR hay varios.
 
 use crate::{PrState, PullRequest};
 
-/// Pila del PR `number` entre los `pulls` abiertos del repo, de la base a
-/// la cima. Si un PR tiene varios PRs encima, la pila sigue por el de
-/// número más bajo. Vacía si el PR no está apilado (ni tiene nada encima
-/// ni está sobre otro).
+/// Pila del PR `number` entre los `pulls` abiertos del repo: la base y,
+/// en profundidad, todo lo que tiene encima (cada PR antes que los suyos;
+/// entre hermanos, por número). Vacía si el PR no está apilado (ni tiene
+/// nada encima ni está sobre otro).
 pub fn pull_stack(pulls: &[PullRequest], number: u64) -> Vec<PullRequest> {
     let open: Vec<&PullRequest> = pulls
         .iter()
@@ -16,40 +17,55 @@ pub fn pull_stack(pulls: &[PullRequest], number: u64) -> Vec<PullRequest> {
     let Some(start) = open.iter().find(|pr| pr.number == number) else {
         return Vec::new();
     };
-    let mut stack = vec![(*start).clone()];
-    // Hacia abajo: el PR cuya rama es el destino del de abajo.
-    while stack.len() <= open.len() {
-        let bottom = &stack[0];
-        let Some(below) = open
-            .iter()
-            .find(|pr| pr.source_branch == bottom.target_branch && pr.number != bottom.number)
-        else {
-            break;
-        };
-        if stack.iter().any(|pr| pr.number == below.number) {
+    // Hacia abajo, hasta la base: el PR cuya rama es el destino del de
+    // abajo. Un ciclo se corta al repetir.
+    let mut base: &PullRequest = start;
+    let mut seen = vec![base.number];
+    while let Some(below) = open
+        .iter()
+        .find(|pr| pr.source_branch == base.target_branch && pr.number != base.number)
+    {
+        if seen.contains(&below.number) {
             break;
         }
-        stack.insert(0, (*below).clone());
+        seen.push(below.number);
+        base = below;
     }
-    // Hacia arriba: los PRs cuyo destino es la rama del de arriba.
-    while stack.len() <= open.len() {
-        let top = &stack[stack.len() - 1];
-        let Some(above) = open
-            .iter()
-            .filter(|pr| pr.target_branch == top.source_branch && pr.number != top.number)
-            .min_by_key(|pr| pr.number)
-        else {
-            break;
-        };
-        if stack.iter().any(|pr| pr.number == above.number) {
-            break;
+    // Hacia arriba, en profundidad desde la base.
+    let mut stack: Vec<PullRequest> = Vec::new();
+    let mut pending = vec![base];
+    while let Some(pr) = pending.pop() {
+        if stack.iter().any(|s| s.number == pr.number) {
+            continue;
         }
-        stack.push((*above).clone());
+        stack.push(pr.clone());
+        let mut above: Vec<&PullRequest> = open
+            .iter()
+            .copied()
+            .filter(|p| p.target_branch == pr.source_branch && p.number != pr.number)
+            .collect();
+        // El de número más bajo, el primero en salir.
+        above.sort_by_key(|p| std::cmp::Reverse(p.number));
+        pending.extend(above);
     }
     if stack.len() < 2 {
         stack.clear();
     }
     stack
+}
+
+/// Para cada PR de `stack` (de [`pull_stack`]), la posición del PR sobre el
+/// que está (`None` en la base).
+pub fn stack_parents(stack: &[PullRequest]) -> Vec<Option<usize>> {
+    stack
+        .iter()
+        .enumerate()
+        .map(|(ix, pr)| {
+            stack[..ix]
+                .iter()
+                .rposition(|below| below.source_branch == pr.target_branch)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -81,19 +97,25 @@ mod tests {
     }
 
     #[test]
-    fn stacks_go_from_the_base_to_the_top() {
+    fn stacks_go_from_the_base_to_every_top() {
         let pulls = [
             pr(3, "c", "b"),
             pr(1, "a", "main"),
             pr(2, "b", "a"),
             pr(9, "suelto", "main"),
-            pr(4, "d", "c"),
             pr(5, "otra", "c"),
+            pr(4, "d", "c"),
+            pr(6, "e", "d"),
         ];
-        assert_eq!(numbers(&pull_stack(&pulls, 2)), [1, 2, 3, 4]);
-        assert_eq!(numbers(&pull_stack(&pulls, 1)), [1, 2, 3, 4]);
-        // Una rama lateral: la base y lo que tiene debajo.
-        assert_eq!(numbers(&pull_stack(&pulls, 5)), [1, 2, 3, 5]);
+        // Sobre 3 hay dos PRs: la pila sigue por los dos.
+        for number in [1, 2, 3, 4, 5, 6] {
+            assert_eq!(numbers(&pull_stack(&pulls, number)), [1, 2, 3, 4, 6, 5]);
+        }
+        let stack = pull_stack(&pulls, 2);
+        assert_eq!(
+            stack_parents(&stack),
+            [None, Some(0), Some(1), Some(2), Some(3), Some(2)]
+        );
         assert!(pull_stack(&pulls, 9).is_empty());
         assert!(pull_stack(&pulls, 42).is_empty());
     }

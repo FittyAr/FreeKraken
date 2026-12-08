@@ -1523,6 +1523,8 @@ fn short_lived_tokens_are_renewed_before_they_expire() {
         expires_at: 1,
         token_url: format!("{}/token", server.base),
         client_id: "cliente".into(),
+        client_secret: None,
+        scope: None,
     };
     save_refresh(store.as_ref(), &acc, Some(&info)).unwrap();
     let host = connect_stored(&acc, store.clone()).unwrap();
@@ -1538,6 +1540,95 @@ fn short_lived_tokens_are_renewed_before_they_expire() {
     // Sin información de renovación, el cliente es el de siempre.
     save_refresh(store.as_ref(), &acc, None).unwrap();
     assert!(load_refresh(store.as_ref(), &acc).is_none());
+}
+
+#[test]
+fn renewals_repeat_the_secret_and_the_scope() {
+    use std::sync::Arc;
+
+    use crate::{RefreshInfo, TokenStore, connect_stored, load_refresh, save_refresh};
+
+    let server = MockServer::start();
+    server.route(
+        "POST",
+        "/token",
+        200,
+        r#"{"access_token":"nuevo","refresh_token":"r2","expires_in":7200}"#,
+    );
+    server.route("GET", "/user", 200, r#"{"username":"yo"}"#);
+    server.route(
+        "GET",
+        "/_apis/connectionData",
+        200,
+        r#"{"authenticatedUser":{"providerDisplayName":"Yo"}}"#,
+    );
+    // Bitbucket Cloud: el cliente se identifica con su secreto.
+    let bb = account(ProviderKind::Bitbucket, &server);
+    let store: Arc<dyn TokenStore> = Arc::new(MemoryStore::default());
+    store.set(&bb, "viejo").unwrap();
+    let info = RefreshInfo {
+        refresh_token: "r1".into(),
+        expires_at: 1,
+        token_url: format!("{}/token", server.base),
+        client_id: "cliente".into(),
+        client_secret: Some("secreto".into()),
+        scope: None,
+    };
+    save_refresh(store.as_ref(), &bb, Some(&info)).unwrap();
+    let host = connect_stored(&bb, store.clone()).unwrap();
+    let _ = host.current_user();
+    let renewal = server.requests().remove(0);
+    assert_eq!(
+        renewal.header("authorization"),
+        Some("Basic Y2xpZW50ZTpzZWNyZXRv")
+    );
+    // El secreto se conserva para la próxima renovación.
+    let saved = load_refresh(store.as_ref(), &bb).unwrap();
+    assert_eq!(saved.client_secret.as_deref(), Some("secreto"));
+    assert_eq!(saved.refresh_token, "r2");
+
+    // Azure DevOps con Entra ID: repite los scopes y el token va como Bearer.
+    let az = account(ProviderKind::AzureDevOps, &server);
+    store
+        .set(&az, &crate::stored_token(az.kind, "viejo"))
+        .unwrap();
+    let info = RefreshInfo {
+        client_secret: None,
+        scope: Some(crate::device::AZURE_SCOPE.into()),
+        ..info
+    };
+    save_refresh(store.as_ref(), &az, Some(&info)).unwrap();
+    let before = server.requests().len();
+    let host = connect_stored(&az, store.clone()).unwrap();
+    let _ = host.current_user();
+    let sent = server.requests();
+    assert!(sent[before].body.contains("scope=499b84ac"));
+    assert!(sent[before].header("authorization").is_none());
+    assert_eq!(store.get(&az).unwrap(), "oauth:nuevo");
+    assert_eq!(
+        sent[before + 1].header("authorization"),
+        Some("Bearer nuevo")
+    );
+}
+
+#[test]
+fn azure_signs_in_with_entra_device_flow() {
+    let flow = crate::DeviceFlow::new(ProviderKind::AzureDevOps, "dev.azure.com", "app").unwrap();
+    assert!(
+        flow.token_url()
+            .starts_with("https://login.microsoftonline.com/")
+    );
+    // Azure DevOps Server no usa Entra ID.
+    assert!(crate::DeviceFlow::new(ProviderKind::AzureDevOps, "tfs.empresa.test", "app").is_none());
+    let grant = crate::Grant {
+        access_token: "a".into(),
+        refresh_token: Some("r".into()),
+        expires_in: Some(3600),
+    };
+    let info = flow.refresh_info(&grant).unwrap();
+    assert_eq!(info.scope.as_deref(), Some(crate::device::AZURE_SCOPE));
+    let github = crate::DeviceFlow::new(ProviderKind::GitHub, "github.com", "app").unwrap();
+    assert_eq!(github.refresh_info(&grant).unwrap().scope, None);
 }
 
 #[test]

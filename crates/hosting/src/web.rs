@@ -3,7 +3,7 @@
 //! hacen llamadas a la red.
 
 use crate::http::encode_segment;
-use crate::{ProviderKind, RepoRef};
+use crate::{Account, ProviderKind, RepoRef};
 
 /// Qué abrir en la web del proveedor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,13 +40,48 @@ fn looks_like_sha(rev: &str) -> bool {
 
 /// URL de `target` en la web del proveedor de `repo`.
 pub fn web_url(repo: &RepoRef, target: WebTarget) -> String {
+    web_url_in(None, repo, target)
+}
+
+/// Raíz de la web de un servidor propio que no está en la raíz de su host
+/// (Bitbucket Data Center con ruta de contexto: `https://host/bitbucket`).
+/// Sale de la URL de la cuenta o, sin ella, de la URL https del remoto (lo
+/// que va antes de `/scm/`). `None` en los demás proveedores o si no se
+/// sabe: entonces se supone la raíz del host.
+pub fn web_root(
+    repo: &RepoRef,
+    account: Option<&Account>,
+    remote_url: Option<&str>,
+) -> Option<String> {
+    if repo.kind != ProviderKind::BitbucketServer {
+        return None;
+    }
+    if let Some(account) =
+        account.filter(|a| a.api_base.as_deref().is_some_and(|b| !b.trim().is_empty()))
+    {
+        return Some(crate::bitbucket_server::server_root(account));
+    }
+    let url = remote_url?.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    let (root, _) = url.split_once("/scm/")?;
+    // Sin el usuario de la URL (`https://ana@host/…`).
+    let (scheme, rest) = root.split_once("://")?;
+    let rest = rest.split_once('@').map_or(rest, |(_, host)| host);
+    Some(format!("{scheme}://{rest}"))
+}
+
+/// Como [`web_url`], con la raíz de la web del servidor si se conoce (ver
+/// [`web_root`]).
+pub fn web_url_in(root: Option<&str>, repo: &RepoRef, target: WebTarget) -> String {
     match repo.kind {
         ProviderKind::GitHub => github(repo, target),
         ProviderKind::Gitea => gitea(repo, target),
         ProviderKind::GitLab => gitlab(repo, target),
         ProviderKind::Bitbucket => bitbucket(repo, target),
         ProviderKind::AzureDevOps => azure(repo, target),
-        ProviderKind::BitbucketServer => bitbucket_server(repo, target),
+        ProviderKind::BitbucketServer => bitbucket_server(root, repo, target),
     }
 }
 
@@ -149,18 +184,18 @@ fn bitbucket(repo: &RepoRef, target: WebTarget) -> String {
 
 /// Bitbucket Data Center: `projects/CLAVE/repos/slug` (o `users/usuario`
 /// en los repos personales, cuyo dueño es `~usuario`) y la revisión en
-/// `?at=`. No tiene issues: «issue nueva» abre el repo. Se supone el
-/// servidor en la raíz del host (sin ruta de contexto).
-fn bitbucket_server(repo: &RepoRef, target: WebTarget) -> String {
+/// `?at=`. No tiene issues: «issue nueva» abre el repo. Sin `root` se
+/// supone el servidor en la raíz del host (sin ruta de contexto).
+fn bitbucket_server(root: Option<&str>, repo: &RepoRef, target: WebTarget) -> String {
     let owner = match repo.owner.strip_prefix('~') {
         Some(user) => format!("users/{}", encode_segment(user)),
         None => format!("projects/{}", encode_segment(&repo.owner)),
     };
-    let base = format!(
-        "https://{}/{owner}/repos/{}",
-        repo.host,
-        encode_segment(&repo.name)
+    let root = root.map_or_else(
+        || format!("https://{}", repo.host),
+        |r| r.trim_end_matches('/').to_owned(),
     );
+    let base = format!("{root}/{owner}/repos/{}", encode_segment(&repo.name));
     let at = |rev: &str| {
         if looks_like_sha(rev) {
             encode_segment(rev)
@@ -355,6 +390,56 @@ mod tests {
         assert_eq!(
             web_url(&personal, WebTarget::Repo),
             "https://git.empresa.test/users/ana/repos/x"
+        );
+    }
+
+    #[test]
+    fn bitbucket_server_context_path() {
+        let r = repo(
+            ProviderKind::BitbucketServer,
+            "git.empresa.test",
+            "PROY",
+            "app",
+        );
+        // De la URL https del remoto, sin el usuario.
+        let root = web_root(
+            &r,
+            None,
+            Some("https://ana@git.empresa.test/bitbucket/scm/proy/app.git"),
+        );
+        assert_eq!(root.as_deref(), Some("https://git.empresa.test/bitbucket"));
+        assert_eq!(
+            web_url_in(root.as_deref(), &r, WebTarget::Commit("abc1234")),
+            "https://git.empresa.test/bitbucket/projects/PROY/repos/app/commits/abc1234"
+        );
+        assert_eq!(
+            crate::pull_web_url_in(root.as_deref(), &r, 7),
+            "https://git.empresa.test/bitbucket/projects/PROY/repos/app/pull-requests/7"
+        );
+        // La URL de la cuenta manda, también si es la de la API.
+        let account = Account {
+            kind: ProviderKind::BitbucketServer,
+            host: "git.empresa.test".into(),
+            username: "ana".into(),
+            api_base: Some("http://git.empresa.test:7990/bb/rest/api/1.0/".into()),
+        };
+        assert_eq!(
+            web_root(&r, Some(&account), Some("https://otro/scm/proy/app.git")).as_deref(),
+            Some("http://git.empresa.test:7990/bb")
+        );
+        // Por ssh no se sabe: raíz del host.
+        assert_eq!(
+            web_root(
+                &r,
+                None,
+                Some("ssh://git@git.empresa.test:7999/proy/app.git")
+            ),
+            None
+        );
+        let github = repo(ProviderKind::GitHub, "github.com", "a", "b");
+        assert_eq!(
+            web_root(&github, None, Some("https://github.com/scm/a/b")),
+            None
         );
     }
 

@@ -2088,6 +2088,7 @@ fn rebasing_a_stack_moves_every_branch_and_pushes_them() {
     git.rebase_stack(
         "main",
         "dos",
+        &[],
         Some(("origin", &branches)),
         &cancel,
         &mut no_progress,
@@ -2110,7 +2111,66 @@ fn rebasing_a_stack_moves_every_branch_and_pushes_them() {
         repo.git(&["rev-parse", "uno"]).trim()
     );
     assert!(
-        git.rebase_stack("main", "-x", None, &cancel, &mut no_progress)
+        git.rebase_stack("main", "-x", &[], None, &cancel, &mut no_progress)
             .is_err()
+    );
+}
+
+#[test]
+fn rebasing_a_forked_stack_moves_every_top_and_fetches_missing_branches() {
+    let remote = TestRepo::bare();
+    let repo = TestRepo::new();
+    repo.commit("base.txt", "base\n", "Base");
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    // uno ← dos ← tres y, también sobre dos, otra.
+    repo.git(&["checkout", "-q", "-b", "uno"]);
+    repo.commit("uno.txt", "1\n", "Uno");
+    repo.git(&["checkout", "-q", "-b", "dos"]);
+    repo.commit("dos.txt", "2\n", "Dos");
+    repo.git(&["checkout", "-q", "-b", "tres"]);
+    repo.commit("tres.txt", "3\n", "Tres");
+    repo.git(&["checkout", "-q", "-b", "otra", "dos"]);
+    repo.commit("otra.txt", "o\n", "Otra");
+    repo.git(&["push", "-q", "origin", "main", "uno", "dos", "tres", "otra"]);
+    // `otra` solo está en el remoto.
+    repo.checkout("main");
+    repo.git(&["branch", "-D", "otra"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.commit("main.txt", "m\n", "Main");
+    let git = cli(&repo);
+    let cancel = AtomicBool::new(false);
+    let branches = ["uno", "dos", "tres", "otra"].map(str::to_owned);
+    git.rebase_stack(
+        "main",
+        "tres",
+        &[("otra".to_owned(), "dos".to_owned())],
+        Some(("origin", &branches)),
+        &cancel,
+        &mut no_progress,
+    )
+    .unwrap();
+    let rev = |r: &str| repo.git(&["rev-parse", r]);
+    assert_eq!(rev("uno~1"), rev("main"));
+    assert_eq!(rev("tres~1"), rev("dos"));
+    // `otra` sale de la nueva `dos`, sin repetir sus commits.
+    assert_eq!(rev("otra~1"), rev("dos"));
+    assert_eq!(repo.git(&["rev-list", "--count", "main..otra"]).trim(), "3");
+    assert_eq!(
+        repo.git(&["rev-parse", "--abbrev-ref", "otra@{upstream}"])
+            .trim(),
+        "origin/otra"
+    );
+    // Una rama que no está en ningún sitio es un error.
+    let missing = ["nada".to_owned()];
+    assert!(
+        git.rebase_stack(
+            "main",
+            "tres",
+            &[],
+            Some(("origin", &missing)),
+            &cancel,
+            &mut no_progress
+        )
+        .is_err()
     );
 }

@@ -76,8 +76,24 @@ fn parse_libraries(text: &'static str) -> Vec<Library> {
         .collect()
 }
 
+/// Lo que la app incluye sin ser un crate: los logotipos de los
+/// proveedores (`crates/ui/assets/logos`).
+const BUNDLED_ASSETS: [Library; 1] = [Library {
+    name: "simple-icons",
+    version: "13.21.0",
+    license: "CC0-1.0",
+    repository: "https://github.com/simple-icons/simple-icons",
+}];
+
 pub(crate) fn libraries() -> &'static [Library] {
-    static LIST: LazyLock<Vec<Library>> = LazyLock::new(|| parse_libraries(THIRD_PARTY));
+    static LIST: LazyLock<Vec<Library>> = LazyLock::new(|| {
+        let mut list = parse_libraries(THIRD_PARTY);
+        for asset in BUNDLED_ASSETS {
+            let at = list.partition_point(|library| library.name < asset.name);
+            list.insert(at, asset);
+        }
+        list
+    });
     &LIST
 }
 
@@ -699,6 +715,11 @@ mod tests {
         }
         // Las de la propia app no están en la lista.
         assert!(!all.iter().any(|lib| lib.name.starts_with("freekraken")));
+        // Los logotipos de los proveedores, sí.
+        assert!(
+            all.iter()
+                .any(|lib| lib.name == "simple-icons" && lib.license == "CC0-1.0")
+        );
     }
 
     #[test]

@@ -1115,6 +1115,8 @@ accounts:
   scope_push_title: "The token lacks a permission"
   scope_push_body: "The provider rejected the push because the token lacks the “%{scope}” permission (needed to change CI workflows). Reconnect the account with that permission or push over SSH."
   reconnect: "Reconnect"
+  loopback_waiting: "Authorize FreeKraken in the browser; the app waits for you to come back."
+  loopback_done: "Done: you can close this tab and go back to FreeKraken."
 
 hosting:
   connect: "Connect a %{provider} account to see PRs and issues"
@@ -1241,7 +1243,6 @@ pulls:
   saved_filters: "Saved filters"
   stack: "PR stack (%{count})"
   stack_rebase: "Rebase the stack"
-  stack_rebase_missing: "Every branch of the stack must exist locally."
   stack_rebase_body: "%{onto} will be fetched and the whole stack (%{branches}) rebased onto it, moving every branch; uncommitted changes are stashed and restored. Without conflicts, the branches are pushed to %{remote} with a safe force push (--force-with-lease). Ctrl+Z restores the local branches; what was pushed is not undone."
   stack_rebase_ok: "Rebase and push"
   suggestions_commit: "Apply %{count} in one commit"
@@ -1250,6 +1251,11 @@ pulls:
   suggestions_commit_body: "%{count} suggestions will be applied:\n%{list}\n\nThen a commit with only those files and the message “%{message}” is created. Anything else you have staged stays out."
   suggestions_commit_ok: "Apply and commit"
   suggestions_conflict: "The suggestions for %{path} no longer fit the file or overlap: none was applied."
+  stack_rebase_tops: "The stack forks: every top (%{tops}) is rebased, each from the branch it leaves from."
+  stack_rebase_fetch: "Not present locally; they will be created from %{remote}: %{branches}."
+  suggestions_push_title: "Push the suggestions?"
+  suggestions_push_body: "The commit with the suggestions is on %{branch}. Push the branch so the pull request picks them up."
+  suggestions_push_ok: "Push the branch"
 
 launchpad:
   title: "Launchpad"
@@ -1649,6 +1655,12 @@ prefs:
     keep_running_hint: "Closing the window minimizes it (on macOS, hides it) and notifications keep coming. There is no tray icon: reopen it from a notification or by launching FreeKraken again."
     ssh_keys: "SSH keys"
     ssh_manage: "Manage SSH keys…"
+    azure_client: "Microsoft Entra ID client ID for Azure DevOps"
+    azure_client_hint: "A public app allowed to use Azure DevOps: you sign in in the browser with a code and the token renews itself. Azure DevOps in the cloud only."
+    bitbucket_client: "Bitbucket Cloud OAuth consumer key"
+    bitbucket_client_hint: "A consumer with the callback URL http://127.0.0.1:47813/callback: you sign in in the browser and the token renews itself."
+    bitbucket_secret: "Bitbucket Cloud consumer secret"
+    bitbucket_secret_hint: "Bitbucket asks for it when signing in and renewing. It identifies the app, not your account."
   tools:
     title: "Tools"
     external: "External apps"
