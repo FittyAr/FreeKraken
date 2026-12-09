@@ -5,6 +5,7 @@
 //!
 //! El guardado conserva comentarios y orden del archivo del usuario.
 
+mod keymap;
 mod model;
 mod paths;
 mod profiles;
@@ -16,13 +17,14 @@ use std::path::{Path, PathBuf};
 use figment2::Figment;
 use figment2::providers::{Env, Format as _, Serialized, Toml};
 
+pub use keymap::{Keymap, load_keymap, set_shortcut};
 pub use model::*;
 pub use paths::AppPaths;
 pub use profiles::{
     global_git_configs, identity_gitconfig, keyring_service, list_profiles, profile_avatar,
     profile_paths, rename_profile, validate_profile_name,
 };
-pub use watch::SettingsWatcher;
+pub use watch::FileWatcher;
 
 /// Prefijo de las variables de entorno que sobrescriben preferencias.
 pub const ENV_PREFIX: &str = "FREEKRAKEN_";
@@ -38,6 +40,13 @@ pub enum SettingsError {
         path: PathBuf,
         source: toml_edit::TomlError,
     },
+    #[error("el archivo de atajos {path} no es válido: {source}")]
+    Keymap {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("en {0}, `keys` no es una tabla")]
+    KeymapTable(PathBuf),
     #[error("error de E/S en {path}: {source}")]
     Io {
         path: PathBuf,

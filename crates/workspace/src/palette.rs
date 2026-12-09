@@ -574,6 +574,11 @@ impl Workspace {
                     Box::new(crate::actions::OpenPreferences),
                 ),
                 action(
+                    "palette.shortcuts",
+                    IconName::Keyboard,
+                    Box::new(crate::actions::ShowShortcuts),
+                ),
+                action(
                     "palette.choose_theme",
                     IconName::Sun,
                     Box::new(crate::actions::ChooseTheme),

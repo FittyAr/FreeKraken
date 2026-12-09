@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use freekraken_db::activity::ActivityEntry;
 use freekraken_graph_view::AvatarStore;
 use freekraken_i18n::{t, t_with};
-use freekraken_settings::{Appearance, AvatarStyle, Settings, SettingsWatcher};
+use freekraken_settings::{Appearance, AvatarStyle, FileWatcher, Settings};
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
@@ -123,7 +123,9 @@ pub struct Workspace {
     pub(crate) pending_links: Vec<(PathBuf, freekraken_launcher::LinkTarget)>,
     /// Versión que el actualizador instaló y espera un reinicio.
     pub(crate) installed_update: Option<String>,
-    _settings_watcher: Option<SettingsWatcher>,
+    _settings_watcher: Option<FileWatcher>,
+    /// Vigila `keymap.toml`.
+    pub(crate) keymap_watcher: Option<FileWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
     _subscriptions: Vec<Subscription>,
@@ -236,12 +238,14 @@ impl Workspace {
             pending_links: Vec::new(),
             installed_update: None,
             _settings_watcher: watcher,
+            keymap_watcher: None,
             placeholder_locale: freekraken_i18n::locale(),
             _subscriptions: subscriptions,
         };
         Self::intercept_window_close(window, cx);
         this.init_launchpad(window, cx);
         this.apply_profile_identity(cx);
+        this.init_keymap(window, cx);
         this.init_git_env(cx);
         this.init_daily(cx);
         this.check_git_installed(window, cx);
@@ -318,13 +322,18 @@ impl Workspace {
 
     /// Recarga en caliente: el watcher corre en otro hilo y envía las
     /// preferencias nuevas al hilo de la UI por un canal.
-    fn watch_settings(services: &Services, cx: &mut Context<Self>) -> Option<SettingsWatcher> {
+    fn watch_settings(services: &Services, cx: &mut Context<Self>) -> Option<FileWatcher> {
         if !services.watch_files {
             return None;
         }
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let watcher = SettingsWatcher::spawn(&services.paths.settings_file(), move |settings| {
-            let _ = tx.unbounded_send(settings);
+        let watcher = FileWatcher::spawn(&services.paths.settings_file(), move |path| {
+            match freekraken_settings::load(path) {
+                Ok(settings) => {
+                    let _ = tx.unbounded_send(settings);
+                }
+                Err(err) => tracing::warn!(%err, "configuración inválida; se mantiene la anterior"),
+            }
         });
         match watcher {
             Ok(watcher) => {
@@ -1920,6 +1929,11 @@ impl Render for Workspace {
             }))
             .map(|el| crate::extra_actions::register(el, cx))
             .map(|el| crate::jj::register(el, cx))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ShowShortcuts, window, cx| {
+                    this.open_shortcuts(window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_palette(PaletteMode::Commands, window, cx);
             }))

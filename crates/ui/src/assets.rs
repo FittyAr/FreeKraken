@@ -65,6 +65,7 @@ gpui_kit::assets::icon_assets!(pub AppIcons, [
     Inbox,
     Info,
     KeyRound,
+    Keyboard,
     Laptop,
     Layers,
     Link,

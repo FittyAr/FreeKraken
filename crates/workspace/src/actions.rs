@@ -97,6 +97,7 @@ actions!(
         RunGc,
         ToggleAgents,
         NewAgentTask,
+        ShowShortcuts,
     ]
 );
 
@@ -182,6 +183,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!(","), OpenPreferences, ctx),
         KeyBinding::new(primary!("alt-a"), ToggleAgents, ctx),
         KeyBinding::new(primary!("alt-n"), NewAgentTask, ctx),
+        KeyBinding::new(primary!("/"), ShowShortcuts, ctx),
     ]);
     crate::daily::init(cx);
     freekraken_graph_view::init(cx);
@@ -189,5 +191,6 @@ pub fn init(cx: &mut App) {
     freekraken_editor_view::init(cx);
     freekraken_history_view::init(cx);
     freekraken_jj_view::init(cx);
+    crate::keymap::capture_defaults(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

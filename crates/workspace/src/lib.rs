@@ -39,6 +39,7 @@ mod hosting;
 mod inbox;
 mod issue_links;
 mod jj;
+mod keymap;
 mod launchpad;
 mod left_sections;
 mod lock_file;
