@@ -75,7 +75,7 @@ La actualización automática reemplaza el paquete `FreeKraken.app` entero, no s
 
 1. Subir la versión en `Cargo.toml` (`[workspace.package] version`) y hacer commit.
 2. Ensayo opcional: `gh workflow run release.yml`. Hace todo con una clave de usar y tirar y no publica nada.
-3. Etiquetar y subir: `git tag v0.4.0 && git push origin v0.4.0`.
+3. Etiquetar y subir: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 El flujo compila para Linux (x86_64 y aarch64) y Windows x86_64 (macOS aarch64, en pausa hasta la 1.0), y hace estas comprobaciones antes de publicar:
 
@@ -96,5 +96,5 @@ El flujo de release la empaqueta como MSIX con `scripts/msix.ps1` (manifiesto en
 
 ```powershell
 cargo build --release --locked -p freekraken --features msstore
-./scripts/msix.ps1 -Version 0.4.0 -Exe target\release\freekraken.exe -OutDir dist-msix
+./scripts/msix.ps1 -Version X.Y.Z -Exe target\release\freekraken.exe -OutDir dist-msix
 ```
