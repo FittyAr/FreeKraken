@@ -1034,19 +1034,27 @@ impl Workspace {
                 (t("menu.worktree_path"), suggested.display().to_string()),
                 (t("menu.worktree_branch"), String::new()),
             ],
-            Rc::new(move |this, values, _, cx| {
+            Rc::new(move |this, values, window, cx| {
                 let mut values = values.into_iter().map(|v| v.trim().to_owned());
-                let path = values.next().unwrap_or_default();
-                let branch = values.next().filter(|b| !b.is_empty());
-                if !path.is_empty() {
-                    this.run_operation(
-                        Operation::AddWorktreeAt {
-                            path: PathBuf::from(path),
-                            branch,
-                            start: commit,
-                        },
+                let path = PathBuf::from(values.next().unwrap_or_default());
+                if path.as_os_str().is_empty() {
+                    return;
+                }
+                let add = move |path: PathBuf, branch| Operation::AddWorktreeAt {
+                    path,
+                    branch,
+                    start: commit,
+                };
+                match values.next().filter(|b| !b.is_empty()) {
+                    None => this.run_operation(add(path, None), cx),
+                    Some(branch) => this.with_valid_branch_name(
+                        branch,
+                        Rc::new(move |this, branch, _, cx| {
+                            this.run_operation(add(path.clone(), Some(branch)), cx);
+                        }),
+                        window,
                         cx,
-                    );
+                    ),
                 }
             }),
             window,

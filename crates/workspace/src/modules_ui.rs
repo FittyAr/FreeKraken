@@ -110,22 +110,38 @@ pub(crate) fn lfs_badge(
     let ws = view.read(cx);
     let tab = ws.active_tab()?;
     let extras = ws.extras.get(&tab.repo.entity_id())?;
-    extras.structure.lfs_files.contains(path).then(|| {
-        div()
-            .id(gpui::SharedString::from(format!("lfs-{}", path.display())))
-            .flex_shrink_0()
-            .px_1()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().muted_foreground)
-            .text_xs()
-            .child(t("lfs.badge"))
-            .tooltip(|window, cx| {
-                gpui::component::tooltip::Tooltip::new(t("lfs.badge_tip")).build(window, cx)
-            })
-            .into_any_element()
-    })
+    extras
+        .structure
+        .lfs_files
+        .contains(path)
+        .then(|| file_badge("lfs", path, "lfs.badge", "lfs.badge_tip", cx))
+}
+
+/// Etiqueta de un submódulo en la lista de cambios (STAGE-01).
+pub(crate) fn submodule_badge(
+    view: &Entity<Workspace>,
+    path: &Path,
+    cx: &App,
+) -> Option<gpui::AnyElement> {
+    let snapshot = view.read(cx).active_snapshot(cx)?;
+    let known = snapshot.refs.submodules.iter().any(|s| s.path == path);
+    known.then(|| file_badge("submodule", path, "wip.submodule", "wip.submodule_tip", cx))
+}
+
+/// Etiqueta corta de un archivo, con su explicación al pasar el ratón.
+fn file_badge(id: &str, path: &Path, label: &str, tip: &'static str, cx: &App) -> gpui::AnyElement {
+    div()
+        .id(gpui::SharedString::from(format!("{id}-{}", path.display())))
+        .flex_shrink_0()
+        .px_1()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().muted_foreground)
+        .text_xs()
+        .child(t(label))
+        .tooltip(move |window, cx| gpui::component::tooltip::Tooltip::new(t(tip)).build(window, cx))
+        .into_any_element()
 }
 
 /// Entradas extra del menú de un archivo de la lista de cambios: las de

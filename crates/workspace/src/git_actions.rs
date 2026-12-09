@@ -258,14 +258,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let start = self.branch_start(cx);
-        self.prompt_text(
-            t("ops.new_branch_title"),
-            t("ops.new_branch_placeholder"),
-            String::new(),
-            Rc::new(move |this, name, _, cx| this.create_branch(&name, &start, cx)),
-            window,
-            cx,
-        );
+        self.prompt_new_branch(start, "", window, cx);
     }
 
     /// Commit desde el que nace una rama nueva: el seleccionado o HEAD.

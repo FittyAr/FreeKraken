@@ -314,6 +314,8 @@ impl Workspace {
                 &[("count", &unmerged.to_string())],
             ));
         }
+        let names: Vec<&str> = branches.iter().map(|(name, _)| name.as_str()).collect();
+        let body = self.with_pull_notice(body, &names, false);
         self.confirm(
             t("left.delete_branches"),
             body,
@@ -358,9 +360,12 @@ impl Workspace {
             .map(|(remote, name)| format!("{remote}/{name}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let names: Vec<&str> = branches.iter().map(|(_, name)| name.as_str()).collect();
+        let body = t_with("left.delete_remote_branches_body", &[("branches", &list)]);
+        let body = self.with_pull_notice(body, &names, true);
         self.confirm(
             t("left.delete_remote_branches"),
-            t_with("left.delete_remote_branches_body", &[("branches", &list)]),
+            body,
             t("left.delete_remote_branches"),
             true,
             Rc::new(move |this, _, cx| {

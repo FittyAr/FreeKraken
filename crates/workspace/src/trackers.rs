@@ -6,6 +6,7 @@
 //! tablero).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use freekraken_hosting::{
@@ -428,12 +429,21 @@ impl Workspace {
         })
         .context_menu(move |menu, _, _| {
             let (view, issue, url) = (view.clone(), menu_issue.clone(), url.clone());
-            menu.item(
-                PopupMenuItem::new(t("issues.create_branch")).on_click(move |_, _, cx| {
-                    let name = tracker_branch(&issue);
-                    view.update(cx, |this, cx| this.branch_for_issue(&issue, name, cx));
-                }),
-            )
+            menu.item(PopupMenuItem::new(t("issues.create_branch")).on_click(
+                move |_, window, cx| {
+                    let (issue, name) = (issue.clone(), tracker_branch(&issue));
+                    view.update(cx, |this, cx| {
+                        this.with_valid_branch_name(
+                            name,
+                            Rc::new(move |this, name, _, cx| {
+                                this.branch_for_issue(&issue, name, cx);
+                            }),
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            ))
             .item(
                 PopupMenuItem::new(t("hosting.open_web"))
                     .on_click(move |_, _, cx| cx.open_url(&url)),

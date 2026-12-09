@@ -33,26 +33,8 @@ impl GitCli {
     /// avanza con `merge --ff-only` (también el árbol de trabajo); otra, con
     /// `update-ref` comprobando su valor anterior.
     pub fn fast_forward(&self, branch: &str, to: &str) -> Result<CmdOutput> {
-        self.check_branch_name(branch)?;
-        let full = format!("refs/heads/{branch}");
-        if self.symbolic_head().as_deref() == Some(full.as_str()) {
-            return self.merge(to, crate::MergeMode::FastForwardOnly, None);
-        }
-        let old = self
-            .resolve(&full)
-            .ok_or_else(|| GitError::Backend(format!("no existe la rama {branch}")))?;
-        let new = self
-            .resolve(&format!("{to}^{{commit}}"))
-            .ok_or_else(|| GitError::Backend(format!("no existe {to}")))?;
-        if old == new {
-            return Ok(CmdOutput::default());
-        }
-        if !self.is_ancestor(&old.to_string(), &new.to_string()) {
-            return Err(GitError::Backend(format!(
-                "{branch} no se puede avanzar hasta {to}: las ramas divergen"
-            )));
-        }
-        self.update_ref(&full, Some(new), Some(old))
+        self.fast_forward_branch(branch, to)?;
+        Ok(CmdOutput::default())
     }
 
     /// Mueve la rama `branch` (que no es la actual) a `to`. La actual se

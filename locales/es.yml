@@ -364,6 +364,14 @@ diff:
   submodule_open: "Abrir el submódulo"
   submodule_not_initialized: "El submódulo no está inicializado en disco."
   stash_lines: "Stash de las líneas elegidas"
+  stage_block_more: "Stagear este bloque (clic derecho: descartarlo o guardarlo en un stash)"
+  discard_block: "Descartar este bloque"
+  stash_block: "Guardar este bloque en un stash"
+  copy: "Copiar"
+  select_all: "Seleccionar todo"
+  expand_all: "Ver el archivo entero"
+  collapse_all: "Ver solo los cambios"
+  external_menu: "Abrir en la herramienta de diff externa"
 
 history:
   back: "Volver (Esc)"
@@ -669,6 +677,7 @@ ops:
   rebase_stack: "Rebase de la pila %{top} sobre %{onto}"
   add_worktree_at: "Crear worktree en %{name}"
   remove_worktree_branch: "Quitar el worktree y la rama %{name}"
+  branch_rule: "«%{name}» no cumple la regla de nombres de rama de este repo: %{pattern}"
 wip:
   large_files: "Archivos de más de 100 MiB: %{files}. Muchos servidores los rechazan en el push; conviene llevarlos con Git LFS (git lfs track) antes de commitear."
   markers_title: "Hay marcas de conflicto"
@@ -752,6 +761,20 @@ wip:
   hide_all_files: "Ocultar todos los archivos"
   all_files_title: "Todos los archivos"
   all_files_count: "Todos los archivos (%{count})"
+  kinds: "Filtrar por tipo de cambio"
+  kinds_all: "Mostrar todos"
+  kind_unstaged: "Sin stagear"
+  kind_staged: "Stageados"
+  kind_new: "Nuevos"
+  kind_modified: "Modificados"
+  kind_deleted: "Borrados"
+  kind_renamed: "Renombrados"
+  kind_conflicted: "En conflicto"
+  hidden_title: "Hay archivos que el filtro no muestra"
+  hidden_body_one: "El commit incluye %{count} archivo que no se ve por el filtro:"
+  hidden_body_other: "El commit incluye %{count} archivos que no se ven por el filtro:"
+  submodule: "Submódulo"
+  submodule_tip: "Es un submódulo: el commit guarda a qué commit apunta, no sus archivos"
 menu:
   checkout: "Cambiar a %{name}"
   stash_apply_file: "Aplicar este archivo del stash"
@@ -819,6 +842,8 @@ menu:
   remove_worktree_branch_detail: "La rama solo se borra si ya está fusionada; si tiene trabajo sin fusionar, se queda."
   remove_worktree_branch_remote: "Quitar el worktree y borrar la rama «%{name}» aquí y en %{remote}"
   remove_worktree_branch_remote_detail: "Solo se borran si sus commits están también en otra rama; si no, no se toca nada."
+  delete_open_pulls: "Tiene un PR abierto, que seguirá abierto en el proveedor:\n%{pulls}"
+  delete_closes_pulls: "Tiene un PR abierto. Al borrar la rama publicada, el proveedor lo cerrará:\n%{pulls}"
 lock:
   title: "Otro git dejó el repositorio bloqueado"
   body: "La operación no pudo empezar porque existe %{path}. Lo crea git mientras trabaja y lo borra al terminar: si sigue ahí, otro git está en marcha o se cerró a medias."
@@ -2220,11 +2245,11 @@ detail:
   reword_title: "Mensaje del último commit"
 repo_settings:
   title: "Ajustes del repo"
-  identity: "Identidad y hooks (solo en este repo)"
+  identity: "Identidad, hooks y ramas (solo en este repo)"
   user_name: "Nombre (user.name)"
   user_email: "Correo (user.email)"
   hooks_path: "Carpeta de hooks (core.hooksPath)"
-  hooks_hint: "Vacío: se usa el valor global o .git/hooks."
+  hooks_hint: "Vacío: se usa el valor global (en los hooks, si no hay, .git/hooks)."
   global_value: "Global: %{value}"
   remotes: "URL de los remotos"
   edit_gitignore: "Editar .gitignore"
@@ -2234,6 +2259,8 @@ repo_settings:
   account_auto: "Automática"
   no_account: "Ninguna cuenta conectada sirve para este remoto. Se añaden en Cuentas."
   fork_hint: "Contribuir: PRs, issues y comprobaciones del original; las ramas se publican en el fork. Uso propio: todo contra el fork."
+  branch_pattern: "Regla para los nombres de rama, como expresión regular (freekraken.branchPattern)"
+  bad_pattern: "La expresión regular no es válida: %{pattern}"
 multi:
   cherry_pick_one: "Cherry-pick de %{count} commit"
   cherry_pick_other: "Cherry-pick de %{count} commits"
@@ -2407,3 +2434,9 @@ dictionaries:
 
 difftool:
   missing: "No hay una herramienta de diff externa: elígela en Preferencias o en la clave diff.tool de git."
+detached:
+  title: "No estás en ninguna rama (HEAD en %{sha})"
+  body: "Los commits que hagas aquí se pueden perder al cambiar de rama. Crea una rama para conservarlos."
+  return: "Volver a la rama"
+  create: "Crear rama aquí…"
+  no_branch: "No hay ninguna rama local a la que volver."

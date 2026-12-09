@@ -361,6 +361,11 @@ pub enum PatternOperator {
 }
 
 impl RulePattern {
+    /// Si la expresión regular se entiende (las demás reglas, siempre).
+    pub fn is_valid(&self) -> bool {
+        self.operator != PatternOperator::Regex || regex::Regex::new(&self.pattern).is_ok()
+    }
+
     /// Si `text` cumple la regla. Una expresión regular que no se entiende
     /// se da por cumplida: el proveedor dirá la última palabra.
     pub fn allows(&self, text: &str) -> bool {

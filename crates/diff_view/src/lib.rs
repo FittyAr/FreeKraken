@@ -41,7 +41,7 @@ use gpui::component::diff::{
     Diff, DiffChangeIndicator, DiffFile, DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator,
     DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
 };
-use gpui::component::input::{Copy, Input, InputEvent, InputState};
+use gpui::component::input::{Copy, Input, InputEvent, InputState, SelectAll};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::slider::{SliderEvent, SliderState};
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
@@ -50,7 +50,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, Image, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Render, SharedString, Styled as _, Task, Window, actions, div, px,
+    Render, SharedString, Styled as _, Task, WeakEntity, Window, actions, div, px,
 };
 
 use binary::BinaryContent;
@@ -1024,6 +1024,30 @@ impl DiffView {
         self.revert_picks(&[pick], cx);
     }
 
+    /// Pide el historial del archivo hasta el commit mostrado.
+    fn show_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = &self.target {
+            cx.emit(DiffViewEvent::ShowHistory {
+                commit: target.commit,
+                path: target.path.clone(),
+            });
+        }
+    }
+
+    /// Pide el blame del archivo en el commit mostrado (si no lo borra).
+    fn show_blame(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else { return };
+        let deleted = self
+            .file_diff()
+            .is_some_and(|d| d.status == FileStatus::Deleted);
+        if !deleted {
+            cx.emit(DiffViewEvent::ShowBlame {
+                commit: target.commit,
+                path: target.path.clone(),
+            });
+        }
+    }
+
     /// Pide abrir el archivo en la herramienta de diff externa.
     pub fn open_in_diff_tool(&mut self, cx: &mut Context<Self>) {
         let Some(target) = &self.target else { return };
@@ -1043,6 +1067,21 @@ impl DiffView {
     pub fn apply_selection(&mut self, discard: bool, cx: &mut Context<Self>) {
         let picks = self.selection_picks(cx);
         self.apply_picks(&picks, discard, cx);
+    }
+
+    /// Líneas del bloque de cambios `block`.
+    fn block_picks(&self, block: usize) -> Vec<(usize, Vec<usize>)> {
+        self.file_diff()
+            .and_then(|diff| change_blocks(diff).into_iter().nth(block))
+            .into_iter()
+            .collect()
+    }
+
+    /// Descarta del árbol de trabajo el bloque de cambios `block` (STAGE-04).
+    pub fn discard_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        if self.wip_side() == Some(WipSide::Unstaged) {
+            self.apply_picks(&self.block_picks(block), true, cx);
+        }
     }
 
     /// Stagea o quita del stage el bloque de cambios `block`.
@@ -1405,14 +1444,7 @@ impl DiffView {
                         .small()
                         .icon(Icon::new(IconName::FileClock))
                         .hint(t("diff.history"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(target) = &this.target {
-                                cx.emit(DiffViewEvent::ShowHistory {
-                                    commit: target.commit,
-                                    path: target.path.clone(),
-                                });
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.show_history(cx))),
                 )
             })
             .when(self.commit_side(), |this| {
@@ -1422,18 +1454,7 @@ impl DiffView {
                         .small()
                         .icon(Icon::new(IconName::ScanText))
                         .hint(t("diff.blame"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let Some(target) = &this.target else { return };
-                            let deleted = this
-                                .file_diff()
-                                .is_some_and(|d| d.status == FileStatus::Deleted);
-                            if !deleted {
-                                cx.emit(DiffViewEvent::ShowBlame {
-                                    commit: target.commit,
-                                    path: target.path.clone(),
-                                });
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.show_blame(cx))),
                 )
             })
             .child(
@@ -1804,7 +1825,16 @@ impl DiffView {
                     } else {
                         None
                     };
-                    self.with_markers(diff, real, probes).into_any_element()
+                    let view = cx.entity().downgrade();
+                    div()
+                        .id("commit-diff-body")
+                        .size_full()
+                        .child(self.with_markers(diff, real, probes))
+                        .context_menu(move |popup, _, cx| match view.upgrade() {
+                            Some(view) => commit_menu(&view, popup, cx),
+                            None => popup,
+                        })
+                        .into_any_element()
                 };
                 // Con otra tabulación, copiar devuelve las tabulaciones
                 // (el componente pinta espacios). Va en la fase de captura
@@ -1971,7 +2001,7 @@ impl DiffView {
             return None;
         }
         let (icon, tooltip) = match side {
-            WipSide::Unstaged => (IconName::Plus, t("diff.stage_block")),
+            WipSide::Unstaged => (IconName::Plus, t("diff.stage_block_more")),
             WipSide::Staged => (IconName::Minus, t("diff.unstage_block")),
         };
         let markers: Vec<DiffGutterMarker> = positions
@@ -1984,8 +2014,9 @@ impl DiffView {
         let this = cx.entity().downgrade();
         let render: MarkerRender = Rc::new(move |marker, _, _| {
             let block = positions.iter().position(|p| p == marker.position());
+            let menu_view = this.clone();
             let this = this.clone();
-            Button::new(marker.id().clone())
+            let button = Button::new(marker.id().clone())
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
@@ -1994,7 +2025,15 @@ impl DiffView {
                     if let Some(block) = block {
                         let _ = this.update(cx, |this, cx| this.apply_block(block, cx));
                     }
-                })
+                });
+            let Some(block) = block.filter(|_| side == WipSide::Unstaged) else {
+                return button.into_any_element();
+            };
+            // En el carril solo cabe un botón: el resto va en su menú.
+            div()
+                .id(("wip-block-menu", block))
+                .child(button)
+                .context_menu(move |popup, _, _| block_menu(&menu_view, block, popup))
                 .into_any_element()
         });
         Some((markers, render))
@@ -2048,6 +2087,93 @@ impl DiffView {
     }
 }
 
+/// Menú del botón de un bloque sin preparar: stagearlo, descartarlo o
+/// guardarlo en un stash.
+fn block_menu(view: &WeakEntity<DiffView>, block: usize, popup: PopupMenu) -> PopupMenu {
+    let item = |key: &str, run: fn(&mut DiffView, usize, &mut Context<DiffView>)| {
+        let view = view.clone();
+        PopupMenuItem::new(t(key)).on_click(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| run(this, block, cx));
+        })
+    };
+    popup
+        .item(item("diff.stage_block", DiffView::apply_block))
+        .item(item("diff.discard_block", DiffView::discard_block))
+        .item(item("diff.stash_block", |this, block, cx| {
+            let picks = this.block_picks(block);
+            this.stash_picks(&picks, cx);
+        }))
+}
+
+/// Entradas del menú comunes a todos los diffs de texto: copiar,
+/// seleccionar todo y ver el archivo entero (DIFF-13).
+fn text_items(view: &Entity<DiffView>, popup: PopupMenu, cx: &App) -> PopupMenu {
+    let state = view.read(cx).state.clone();
+    let folds = state.read(cx).context_lines().is_some();
+    let popup = popup
+        .action_context(state.read(cx).focus_handle(cx))
+        .menu(t("diff.copy"), Box::new(Copy))
+        .menu(t("diff.select_all"), Box::new(SelectAll));
+    if !folds {
+        return popup;
+    }
+    let expand = state.clone();
+    popup
+        .separator()
+        .item(
+            PopupMenuItem::new(t("diff.expand_all")).on_click(move |_, _, cx| {
+                expand.update(cx, DiffState::expand_unchanged);
+            }),
+        )
+        .item(
+            PopupMenuItem::new(t("diff.collapse_all")).on_click(move |_, _, cx| {
+                state.update(cx, DiffState::collapse_unchanged);
+            }),
+        )
+}
+
+/// Menú contextual del diff de un commit o de una comparación (DIFF-13).
+fn commit_menu(view: &Entity<DiffView>, popup: PopupMenu, cx: &App) -> PopupMenu {
+    let this = view.read(cx);
+    let picks = if this.can_revert_lines() {
+        Some(this.selection_picks(cx))
+    } else {
+        None
+    };
+    let (commit_side, has_history) = (this.commit_side(), this.history_button);
+    let mut popup = text_items(view, popup, cx).separator();
+    if let Some(picks) = picks {
+        let view = view.clone();
+        popup = popup.item(
+            PopupMenuItem::new(t("diff.revert_lines"))
+                .disabled(picks.is_empty())
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.revert_picks(&picks, cx));
+                }),
+        );
+    }
+    for (key, run, shown) in [
+        (
+            "diff.history",
+            DiffView::show_history as fn(&mut DiffView, &mut Context<DiffView>),
+            commit_side && has_history,
+        ),
+        ("diff.blame", DiffView::show_blame, commit_side),
+    ] {
+        if shown {
+            let view = view.clone();
+            popup = popup
+                .item(PopupMenuItem::new(t(key)).on_click(move |_, _, cx| view.update(cx, run)));
+        }
+    }
+    let view = view.clone();
+    popup.item(
+        PopupMenuItem::new(t("diff.external_menu")).on_click(move |_, _, cx| {
+            view.update(cx, DiffView::open_in_diff_tool);
+        }),
+    )
+}
+
 /// Menú contextual del diff del WIP: las mismas acciones que la barra, sobre
 /// las líneas seleccionadas en el margen o el archivo entero.
 fn wip_menu(view: &Entity<DiffView>, side: WipSide, popup: PopupMenu, cx: &App) -> PopupMenu {
@@ -2083,6 +2209,7 @@ fn wip_menu(view: &Entity<DiffView>, side: WipSide, popup: PopupMenu, cx: &App) 
             view.update(cx, |this, cx| this.file_action(action, cx));
         })
     };
+    let popup = text_items(view, popup, cx).separator();
     match side {
         WipSide::Unstaged => popup
             .item(lines(t("diff.stage_lines"), false))

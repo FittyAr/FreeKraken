@@ -137,6 +137,9 @@ pub enum GraphViewEvent {
     ColumnsChanged(ColumnLayout),
     /// Se renombró un stash en su fila (GRAPH-05).
     RenameStash { index: usize, message: String },
+    /// Se escribió en su fila el nombre de una rama nueva (BR-01), que
+    /// nace en `start`.
+    CreateBranch { name: String, start: String },
 }
 
 /// Cabecera de columna que se arrastra para cambiarla de sitio.
@@ -168,6 +171,14 @@ impl Render for ResizeColumn {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
     }
+}
+
+/// Rama nueva cuyo nombre se escribe en la fila de su commit.
+struct BranchEdit {
+    oid: freekraken_git::Oid,
+    start: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 /// Stash que se está renombrando en su fila.
@@ -358,6 +369,7 @@ pub struct GraphView {
     /// al empezar.
     resize_origin: Option<(ColumnId, Pixels, f32)>,
     stash_edit: Option<StashEdit>,
+    branch_edit: Option<BranchEdit>,
     /// Commits de ramas locales que no están en ningún remoto (GRAPH-18).
     unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     _subscriptions: [Subscription; 3],
@@ -426,6 +438,7 @@ impl GraphView {
             columns: ColumnLayout::default(),
             resize_origin: None,
             stash_edit: None,
+            branch_edit: None,
             unpublished: Arc::default(),
             avatars,
             _subscriptions: subscriptions,
@@ -618,6 +631,79 @@ impl GraphView {
             });
         }
         window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Pide en la fila de `oid` el nombre de una rama nueva que nace en
+    /// `start`. Devuelve `false` si no hay dónde escribirlo (el commit no
+    /// está cargado o la columna de refs está oculta).
+    pub fn edit_new_branch(
+        &mut self,
+        oid: freekraken_git::Oid,
+        start: String,
+        initial: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let row = self
+            .repo
+            .read(cx)
+            .snapshot()
+            .and_then(|s| s.items.iter().position(|item| item.oid() == Some(oid)));
+        let visible = self
+            .columns()
+            .iter()
+            .any(|c| c.visible && c.id == ColumnId::Refs);
+        let Some(row) = row.filter(|_| visible) else {
+            return false;
+        };
+        let input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(t("ops.new_branch_placeholder"));
+            state.set_value(initial.to_owned(), window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.finish_branch_edit(true, window, cx),
+                InputEvent::Blur => this.finish_branch_edit(false, window, cx),
+                InputEvent::Change | InputEvent::Focus => {}
+            },
+        );
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.branch_edit = Some(BranchEdit {
+            oid,
+            start,
+            input,
+            _subscription: subscription,
+        });
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        cx.notify();
+        true
+    }
+
+    /// Campo del nombre de la rama nueva, si se está escribiendo.
+    pub fn branch_input(&self) -> Option<&Entity<InputState>> {
+        self.branch_edit.as_ref().map(|e| &e.input)
+    }
+
+    /// Termina de escribir el nombre de la rama: con `save`, avisa al
+    /// workspace para que la cree.
+    pub fn finish_branch_edit(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.branch_edit.take() else {
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        let name = edit.input.read(cx).value().trim().to_owned();
+        if save && !name.is_empty() {
+            cx.emit(GraphViewEvent::CreateBranch {
+                name,
+                start: edit.start,
+            });
+        }
         cx.notify();
     }
 
@@ -872,6 +958,10 @@ impl GraphView {
     fn on_clear_search(&mut self, _: &ClearSearch, window: &mut Window, cx: &mut Context<Self>) {
         if self.stash_edit.is_some() {
             self.finish_stash_edit(false, window, cx);
+            return;
+        }
+        if self.branch_edit.is_some() {
+            self.finish_branch_edit(false, window, cx);
             return;
         }
         // Sin búsqueda, Esc sigue su camino (cerrar el panel o la vista).
@@ -1483,6 +1573,8 @@ struct RowContext {
     remotes: std::collections::HashMap<String, (IconName, Option<&'static str>)>,
     /// Stash que se renombra en su fila y su campo.
     stash_edit: Option<(usize, Entity<InputState>)>,
+    /// Commit en cuya fila se escribe el nombre de una rama nueva.
+    branch_edit: Option<(freekraken_git::Oid, Entity<InputState>)>,
     unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     /// Selección múltiple (del más nuevo al más antiguo; vacía con uno
     /// solo): arrastrar una de sus filas arrastra todas.
@@ -1586,6 +1678,7 @@ impl Render for GraphView {
                 .collect(),
             ambiguous: ambiguous.clone(),
             stash_edit: self.stash_edit.as_ref().map(|e| (e.index, e.input.clone())),
+            branch_edit: self.branch_edit.as_ref().map(|e| (e.oid, e.input.clone())),
             unpublished: self.unpublished.clone(),
             selection: marked.clone(),
             avatars: self.avatars.clone(),
@@ -1828,9 +1921,19 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                 }
             };
             match &col.id {
-                ColumnId::Refs => {
-                    render_labels(data, node_color, width, ctx, cx).into_any_element()
-                }
+                ColumnId::Refs => match &ctx.branch_edit {
+                    Some((oid, input)) if data.item.oid() == Some(*oid) => div()
+                        .when_some(width, gpui::Styled::w)
+                        .flex_shrink_0()
+                        .px_1()
+                        .child(
+                            Input::new(input)
+                                .xsmall()
+                                .prefix(Icon::new(IconName::GitBranch).xsmall()),
+                        )
+                        .into_any_element(),
+                    _ => render_labels(data, node_color, width, ctx, cx).into_any_element(),
+                },
                 ColumnId::Graph => h_flex()
                     .flex_shrink_0()
                     .child(render_graph_cell(

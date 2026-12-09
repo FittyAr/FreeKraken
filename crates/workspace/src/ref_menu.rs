@@ -244,7 +244,8 @@ impl Workspace {
     }
 
     /// Cambia a una rama local que sigue a `remote/name`; si ya existe una
-    /// local con ese nombre, cambia a ella.
+    /// local con ese nombre, cambia a ella y, si la sigue y solo está por
+    /// detrás, la avanza.
     pub fn checkout_remote(&mut self, remote: &str, name: &str, cx: &mut Context<Self>) {
         self.checkout_remote_with(remote, name, LocalChanges::Keep, cx);
     }
@@ -256,19 +257,29 @@ impl Workspace {
         changes: LocalChanges,
         cx: &mut Context<Self>,
     ) {
-        let exists = self.active_tab().is_some_and(|tab| {
-            tab.repo
-                .read(cx)
-                .snapshot()
-                .is_some_and(|s| s.refs.branches.iter().any(|b| b.name == name))
-        });
-        if exists {
-            self.checkout_branch_with(name, changes, cx);
-        } else {
+        let remote_branch = format!("{remote}/{name}");
+        let local = self
+            .snapshot_refs(cx)
+            .and_then(|s| s.refs.branches.iter().find(|b| b.name == name).cloned());
+        let Some(local) = local else {
             self.run_operation(
                 Operation::CheckoutRemote {
-                    remote_branch: format!("{remote}/{name}"),
+                    remote_branch,
                     changes,
+                },
+                cx,
+            );
+            return;
+        };
+        self.checkout_branch_with(name, changes, cx);
+        // Solo si sigue a esa remota y no tiene commits propios (BR-04).
+        let behind = local.upstream.as_deref() == Some(remote_branch.as_str())
+            && matches!(local.ahead_behind, Some((0, behind)) if behind > 0);
+        if behind {
+            self.run_operation(
+                Operation::FastForward {
+                    branch: name.to_owned(),
+                    to: remote_branch,
                 },
                 cx,
             );
@@ -310,6 +321,13 @@ impl Workspace {
                 },
             )
         };
+        let delete = |op: Operation| -> MenuAction {
+            Rc::new(
+                move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    this.confirm_delete_branch(op.clone(), window, cx);
+                },
+            )
+        };
         let copy = |text: String| -> MenuAction {
             Rc::new(
                 move |_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
@@ -335,15 +353,7 @@ impl Workspace {
         let new_branch = |start: String| -> MenuAction {
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-                    let start = start.clone();
-                    this.prompt_text(
-                        t("ops.new_branch_title"),
-                        t("ops.new_branch_placeholder"),
-                        String::new(),
-                        Rc::new(move |this, name, _, cx| this.create_branch(&name, &start, cx)),
-                        window,
-                        cx,
-                    );
+                    this.prompt_new_branch(start.clone(), "", window, cx);
                 },
             )
         };
@@ -506,7 +516,10 @@ impl Workspace {
                                     let tracked = tracked.clone();
                                     Rc::new(move |this, new, window, cx| {
                                         let new = freekraken_git::sanitize_branch_name(&new);
-                                        if new.is_empty() || new == old {
+                                        if new.is_empty()
+                                            || new == old
+                                            || !this.check_branch_rule(&new, window, cx)
+                                        {
                                             return;
                                         }
                                         // Git conserva el upstream: un push iría a la
@@ -556,41 +569,11 @@ impl Workspace {
                             .and_then(|b| s.head_contains(b.target))
                             == Some(true)
                     });
-                    let action = if merged {
-                        confirmed(
-                            Operation::DeleteBranch {
-                                name: name.clone(),
-                                force: false,
-                            },
-                            t("menu.delete_title"),
-                        )
-                    } else {
-                        let n = name.clone();
-                        Rc::new(
-                            move |this: &mut Workspace,
-                                  window: &mut Window,
-                                  cx: &mut Context<Workspace>| {
-                                let n = n.clone();
-                                this.confirm(
-                                    t("menu.delete_title"),
-                                    t_with("menu.delete_unmerged", &[("name", &n)]),
-                                    t("menu.delete_anyway"),
-                                    true,
-                                    Rc::new(move |this, _, cx| {
-                                        this.run_operation(
-                                            Operation::DeleteBranch {
-                                                name: n.clone(),
-                                                force: true,
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )
+                    let op = Operation::DeleteBranch {
+                        name: name.clone(),
+                        force: !merged,
                     };
+                    let action = delete(op);
                     entries.push(Some((
                         t_with("menu.delete_branch", &[("name", name)]),
                         action,
@@ -630,13 +613,10 @@ impl Workspace {
                 entries.push(None);
                 entries.push(Some((
                     t_with("menu.delete_remote_branch", &[("name", &short)]),
-                    confirmed(
-                        Operation::DeleteRemoteBranch {
-                            remote: remote.clone(),
-                            name: name.clone(),
-                        },
-                        t("menu.delete_title"),
-                    ),
+                    delete(Operation::DeleteRemoteBranch {
+                        remote: remote.clone(),
+                        name: name.clone(),
+                    }),
                 )));
                 entries.push(None);
                 entries.push(Some(pin(RefKey::Remote(remote.clone(), name.clone()))));

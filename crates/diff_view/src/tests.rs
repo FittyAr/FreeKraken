@@ -760,3 +760,53 @@ fn copying_with_another_tab_size_keeps_the_tabs(cx: &mut TestAppContext) {
         .unwrap_or_default();
     assert_eq!(copied, "\tuno();\n\tdos();\n");
 }
+
+#[gpui::test]
+fn a_block_of_the_wip_is_discarded(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let lines: Vec<String> = (1..=20).map(|n| format!("línea {n}")).collect();
+    repo.commit("a.txt", &(lines.join("\n") + "\n"), "Crea a");
+    let mut changed = lines.clone();
+    changed[1] = "DOS".into();
+    changed[17] = "DIECIOCHO".into();
+    repo.write("a.txt", &(changed.join("\n") + "\n"));
+    let (view, cx) = view(cx, &repo);
+    let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &DiffViewEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    view.update_in(cx, |v, window, cx| {
+        v.open(
+            DiffTarget {
+                commit: Oid::ZERO,
+                base: None,
+                path: "a.txt".into(),
+                files: Arc::from([PathBuf::from("a.txt")]),
+                wip: Some(WipSide::Unstaged),
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    view.update(cx, |v, cx| v.discard_block(1, cx));
+    let patch = match events.borrow().last() {
+        Some(DiffViewEvent::ApplyPatch {
+            patch,
+            cached: false,
+            reverse: true,
+        }) => patch.clone(),
+        other => panic!("se esperaba un parche: {other:?}"),
+    };
+    let file = repo.path().join("parche.diff");
+    std::fs::write(&file, patch).unwrap();
+    repo.git(&["apply", "--reverse", "parche.diff"]);
+    let text = std::fs::read_to_string(repo.path().join("a.txt")).unwrap();
+    assert!(text.contains("DOS\n"));
+    assert!(text.contains("línea 18\n"));
+}

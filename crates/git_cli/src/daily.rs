@@ -60,6 +60,26 @@ impl GitCli {
         Ok(true)
     }
 
+    /// Última rama en la que se estuvo, de entre `branches` (las locales), o
+    /// la principal si el historial no la recuerda.
+    pub fn last_branch(&self, branches: &[String]) -> Option<String> {
+        const RECENT: usize = 20;
+        (1..=RECENT)
+            .map_while(|n| {
+                let name = format!("@{{-{n}}}");
+                self.run(&["rev-parse", "--abbrev-ref", &name], None).ok()
+            })
+            .map(|out| out.stdout.trim().to_owned())
+            .find(|name| branches.contains(name))
+            .or_else(|| {
+                ["main", "master", "trunk", "develop"]
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .find(|name| branches.contains(name))
+            })
+            .or_else(|| branches.first().cloned())
+    }
+
     /// Tras un fetch: avanza cada rama local que sigue a un upstream que
     /// está por delante (sin commits propios). La rama actual solo si
     /// `include_current` (el llamador sabe si el árbol está limpio). Las

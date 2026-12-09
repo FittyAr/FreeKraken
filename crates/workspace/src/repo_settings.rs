@@ -18,12 +18,14 @@ use gpui::{
 };
 
 use crate::Workspace;
+use crate::branch_names::{BRANCH_PATTERN, branch_rule};
 
 /// Claves de la configuración local que se editan, con su etiqueta.
-const CONFIG_KEYS: [(&str, &str); 3] = [
+const CONFIG_KEYS: [(&str, &str); 4] = [
     ("user.name", "repo_settings.user_name"),
     ("user.email", "repo_settings.user_email"),
     ("core.hooksPath", "repo_settings.hooks_path"),
+    (BRANCH_PATTERN, "repo_settings.branch_pattern"),
 ];
 
 /// Lo leído del repo al abrir el diálogo.
@@ -140,6 +142,18 @@ impl Workspace {
                         (!url.is_empty() && url != *before).then(|| (name.clone(), url))
                     })
                     .collect();
+                let invalid = entries.iter().find_map(|(key, value)| {
+                    let pattern = value.as_ref().filter(|_| key == BRANCH_PATTERN)?;
+                    (!branch_rule(pattern).is_valid()).then(|| pattern.clone())
+                });
+                if let Some(pattern) = invalid {
+                    crate::view::notify_error(
+                        window,
+                        t_with("repo_settings.bad_pattern", &[("pattern", &pattern)]),
+                        cx,
+                    );
+                    return;
+                }
                 let _ = this.update(cx, |this, cx| {
                     if !entries.is_empty() {
                         this.run_operation(Operation::SetLocalConfig { entries }, cx);

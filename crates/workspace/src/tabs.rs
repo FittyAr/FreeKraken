@@ -309,6 +309,9 @@ impl Workspace {
                             cx,
                         );
                     }
+                    GraphViewEvent::CreateBranch { name, start } => {
+                        this.create_named_branch(name, start, window, cx);
+                    }
                     GraphViewEvent::SettingsChanged(graph) => {
                         let graph = graph.clone();
                         for tab in &this.tabs {

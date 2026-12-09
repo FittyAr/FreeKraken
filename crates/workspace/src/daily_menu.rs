@@ -76,9 +76,10 @@ pub(crate) fn local_branch(
             t("sync.delete_both"),
             action(move |this, window, cx| {
                 let (n, remote, remote_name) = (n.clone(), remote.clone(), remote_name.clone());
+                let body = t_with("menu.delete_unmerged", &[("name", &n)]);
                 this.confirm(
                     t("menu.delete_title"),
-                    t_with("menu.delete_unmerged", &[("name", &n)]),
+                    this.with_pull_notice(body, &[&remote_name], true),
                     t("sync.delete_both"),
                     true,
                     Rc::new(move |this, _, cx| {

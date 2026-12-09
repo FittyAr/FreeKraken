@@ -806,13 +806,18 @@ impl Workspace {
     pub(crate) fn branch_from_issue(
         &mut self,
         number: u64,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(issue) = self.find_issue(number) else {
             return;
         };
-        self.branch_for_issue(&issue, issue_branch(number, &issue.title), cx);
+        self.with_valid_branch_name(
+            issue_branch(number, &issue.title),
+            std::rc::Rc::new(move |this, name, _, cx| this.branch_for_issue(&issue, name, cx)),
+            window,
+            cx,
+        );
     }
 
     /// Crea la rama `name` para `issue`, cambia a ella y la vincula a la

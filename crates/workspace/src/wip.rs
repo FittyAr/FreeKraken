@@ -18,7 +18,7 @@ use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState, TextareaState};
-use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     h_flex, v_flex,
@@ -58,6 +58,8 @@ pub(crate) struct CommitBox {
     /// Plantilla del repo (`commit.template`), para volver a ponerla tras
     /// cada commit.
     pub template: Option<String>,
+    /// Tipos de cambio que se muestran (vacío: todos).
+    pub(crate) kinds: KindFilter,
     /// Última aplicación del filtro: con miles de archivos no se repite en
     /// cada frame.
     filtered: std::cell::RefCell<Option<Filtered>>,
@@ -65,10 +67,97 @@ pub(crate) struct CommitBox {
     pub draft_branch: Option<String>,
 }
 
+/// Tipo de cambio por el que se filtra la lista (STAGE-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Unstaged,
+    Staged,
+    New,
+    Modified,
+    Deleted,
+    Renamed,
+    Conflicted,
+}
+
+impl ChangeKind {
+    const SIDES: [Self; 2] = [Self::Unstaged, Self::Staged];
+    const STATUSES: [Self; 5] = [
+        Self::New,
+        Self::Modified,
+        Self::Deleted,
+        Self::Renamed,
+        Self::Conflicted,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unstaged => "wip.kind_unstaged",
+            Self::Staged => "wip.kind_staged",
+            Self::New => "wip.kind_new",
+            Self::Modified => "wip.kind_modified",
+            Self::Deleted => "wip.kind_deleted",
+            Self::Renamed => "wip.kind_renamed",
+            Self::Conflicted => "wip.kind_conflicted",
+        }
+    }
+}
+
+impl From<WipSide> for ChangeKind {
+    fn from(side: WipSide) -> Self {
+        match side {
+            WipSide::Unstaged => Self::Unstaged,
+            WipSide::Staged => Self::Staged,
+        }
+    }
+}
+
+impl From<FileStatus> for ChangeKind {
+    fn from(status: FileStatus) -> Self {
+        match status {
+            FileStatus::Added | FileStatus::Untracked => Self::New,
+            FileStatus::Modified | FileStatus::TypeChange => Self::Modified,
+            FileStatus::Deleted => Self::Deleted,
+            FileStatus::Renamed | FileStatus::Copied => Self::Renamed,
+            FileStatus::Conflicted => Self::Conflicted,
+        }
+    }
+}
+
+/// Tipos elegidos. Los del mismo grupo (lado o estado) se suman; entre
+/// grupos, el archivo debe cumplir los dos. Un grupo sin elegir no filtra.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KindFilter(u8);
+
+impl KindFilter {
+    fn bit(kind: ChangeKind) -> u8 {
+        1 << kind as u8
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    fn contains(self, kind: ChangeKind) -> bool {
+        self.0 & Self::bit(kind) != 0
+    }
+
+    pub(crate) fn toggle(&mut self, kind: ChangeKind) {
+        self.0 ^= Self::bit(kind);
+    }
+
+    fn shows(self, side: WipSide, status: FileStatus) -> bool {
+        let passes = |group: &[ChangeKind], kind: ChangeKind| {
+            !group.iter().any(|k| self.contains(*k)) || self.contains(kind)
+        };
+        passes(&ChangeKind::SIDES, side.into()) && passes(&ChangeKind::STATUSES, status.into())
+    }
+}
+
 /// Índices de los archivos que pasan el filtro para un status dado.
 struct Filtered {
     working: Arc<WorkingStatus>,
     filter: String,
+    kinds: KindFilter,
     unstaged: Arc<[usize]>,
     staged: Arc<[usize]>,
 }
@@ -130,6 +219,7 @@ impl CommitBox {
             co_authors: crate::co_authors::CoAuthors::new(avatars, window, cx),
             filter: cx.new(|cx| InputState::new(window, cx).placeholder(t("wip.filter"))),
             template: None,
+            kinds: KindFilter::default(),
             filtered: std::cell::RefCell::default(),
             draft_branch: None,
         }
@@ -177,26 +267,29 @@ impl CommitBox {
             side,
             shown,
         };
-        if filter.is_empty() {
+        if filter.is_empty() && self.kinds.is_empty() {
             return (rows(WipSide::Unstaged, None), rows(WipSide::Staged, None));
         }
         let mut cache = self.filtered.borrow_mut();
-        let fresh = cache
-            .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(&c.working, working) && c.filter == filter);
+        let fresh = cache.as_ref().is_some_and(|c| {
+            Arc::ptr_eq(&c.working, working) && c.filter == filter && c.kinds == self.kinds
+        });
         if !fresh {
-            let pick = |files: &[WipFile]| -> Arc<[usize]> {
+            let pick = |files: &[WipFile], side: WipSide| -> Arc<[usize]> {
                 files
                     .iter()
                     .enumerate()
-                    .filter(|(_, f)| path_matches(&f.path, &filter))
+                    .filter(|(_, f)| {
+                        self.kinds.shows(side, f.status) && path_matches(&f.path, &filter)
+                    })
                     .map(|(ix, _)| ix)
                     .collect()
             };
             *cache = Some(Filtered {
                 working: working.clone(),
-                unstaged: pick(&working.unstaged),
-                staged: pick(&working.staged),
+                unstaged: pick(&working.unstaged, WipSide::Unstaged),
+                staged: pick(&working.staged, WipSide::Staged),
+                kinds: self.kinds,
                 filter,
             });
         }
@@ -207,6 +300,35 @@ impl CommitBox {
             rows(WipSide::Unstaged, Some(cache.unstaged.clone())),
             rows(WipSide::Staged, Some(cache.staged.clone())),
         )
+    }
+
+    /// Archivos que irían al commit y el filtro no deja ver (con
+    /// `stage_all`, también los que aún no están stageados).
+    fn hidden_files(
+        &self,
+        working: &Arc<WorkingStatus>,
+        stage_all: bool,
+        cx: &App,
+    ) -> Vec<PathBuf> {
+        let (unstaged, staged) = self.rows(working, cx);
+        let mut sides = vec![staged];
+        if stage_all {
+            sides.push(unstaged);
+        }
+        let mut hidden: Vec<PathBuf> = sides
+            .iter()
+            .filter_map(|rows| Some((rows, rows.shown.as_ref()?)))
+            .flat_map(|(rows, shown)| {
+                rows.all()
+                    .iter()
+                    .enumerate()
+                    .filter(|(ix, _)| shown.binary_search(ix).is_err())
+                    .map(|(_, f)| f.path.clone())
+            })
+            .collect();
+        hidden.sort();
+        hidden.dedup();
+        hidden
     }
 
     /// Caracteres del resumen.
@@ -309,18 +431,17 @@ impl Workspace {
         let mut description = op.label();
         // Al descartar se nombran los archivos (los primeros, si son muchos).
         if let Operation::Discard { tracked, untracked } = &op {
-            const SHOWN: usize = 8;
             let paths: Vec<_> = tracked.iter().chain(untracked).collect();
             description.push_str(":\n");
-            for path in paths.iter().take(SHOWN) {
+            for path in paths.iter().take(NAMED_FILES) {
                 description.push('\n');
                 description.push_str(&path.display().to_string());
             }
-            if paths.len() > SHOWN {
+            if paths.len() > NAMED_FILES {
                 description.push('\n');
                 description.push_str(&freekraken_i18n::t_count(
                     "wip.and_more",
-                    paths.len() - SHOWN,
+                    paths.len() - NAMED_FILES,
                     &[],
                 ));
             }
@@ -475,6 +596,43 @@ impl Workspace {
             crate::view::notify_error(window, t("wip.empty_message"), cx);
             return;
         }
+        // Con un filtro puesto, el commit puede llevar archivos que no se
+        // ven: se nombran antes de seguir (STAGE-07).
+        let hidden = tab
+            .commit
+            .hidden_files(&working(tab.repo.read(cx)), stage_all, cx);
+        if hidden.is_empty() {
+            self.commit_visible(stage_all, window, cx);
+            return;
+        }
+        let mut body = freekraken_i18n::t_count("wip.hidden_body", hidden.len(), &[]);
+        body.push('\n');
+        for path in hidden.iter().take(NAMED_FILES) {
+            body.push('\n');
+            body.push_str(&path.display().to_string());
+        }
+        if hidden.len() > NAMED_FILES {
+            body.push('\n');
+            body.push_str(&freekraken_i18n::t_count(
+                "wip.and_more",
+                hidden.len() - NAMED_FILES,
+                &[],
+            ));
+        }
+        self.confirm(
+            t("wip.hidden_title"),
+            body,
+            t("wip.markers_ok"),
+            false,
+            Rc::new(move |this, window, cx| this.commit_visible(stage_all, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// Sigue con el commit una vez aceptados los archivos que oculta el
+    /// filtro.
+    fn commit_visible(&mut self, stage_all: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Un merge a medias sin conflictos se termina con este mensaje.
         if self.merge_ready(cx) {
             self.commit_and_merge(stage_all, window, cx);
@@ -1339,10 +1497,17 @@ impl Workspace {
                 working.unstaged.len() + staged_count > 1 || self.daily.all_files,
                 |this| {
                     this.child(
-                        Input::new(&tab.commit.filter)
-                            .small()
-                            .prefix(Icon::new(IconName::Search).xsmall())
-                            .cleanable(true),
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&tab.commit.filter)
+                                        .small()
+                                        .prefix(Icon::new(IconName::Search).xsmall())
+                                        .cleanable(true),
+                                ),
+                            )
+                            .child(Self::kind_filter_button(tab.commit.kinds, cx)),
                     )
                 },
             )
@@ -1358,6 +1523,58 @@ impl Workspace {
             })
             .child(commit_box)
             .into_any_element()
+    }
+
+    /// Botón con los tipos de cambio que se muestran.
+    fn kind_filter_button(kinds: KindFilter, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        Button::new("wip-kinds")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Funnel))
+            .selected(!kinds.is_empty())
+            .hint(t("wip.kinds"))
+            .dropdown_menu(move |menu, _, _| {
+                let item = |kind: ChangeKind| {
+                    let view = view.clone();
+                    PopupMenuItem::new(t(kind.label()))
+                        .checked(kinds.contains(kind))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.toggle_change_kind(kind, cx));
+                        })
+                };
+                let menu = ChangeKind::SIDES
+                    .into_iter()
+                    .fold(menu, |menu, kind| menu.item(item(kind)))
+                    .separator();
+                let menu = ChangeKind::STATUSES
+                    .into_iter()
+                    .fold(menu, |menu, kind| menu.item(item(kind)));
+                let view = view.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(t("wip.kinds_all"))
+                        .disabled(kinds.is_empty())
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.change_kinds(|kinds| *kinds = KindFilter::default(), cx);
+                            });
+                        }),
+                )
+            })
+    }
+
+    /// Muestra u oculta los cambios de un tipo en la lista.
+    pub fn toggle_change_kind(&mut self, kind: ChangeKind, cx: &mut Context<Self>) {
+        self.change_kinds(|kinds| kinds.toggle(kind), cx);
+    }
+
+    fn change_kinds(&mut self, change: impl FnOnce(&mut KindFilter), cx: &mut Context<Self>) {
+        if let Some(ix) = self.active
+            && let Some(tab) = self.tabs.get_mut(ix)
+        {
+            change(&mut tab.commit.kinds);
+            cx.notify();
+        }
     }
 
     fn render_wip_files(
@@ -1558,6 +1775,8 @@ fn wip_folder_row(
         .into_any_element()
 }
 
+/// Archivos que se nombran en una pregunta (del resto, cuántos son).
+const NAMED_FILES: usize = 8;
 /// Filas visibles de cada lista de archivos antes de desplazarse.
 const MAX_VISIBLE_FILES: usize = 20;
 const FILE_ROW_HEIGHT: f32 = 24.0;
@@ -1647,6 +1866,7 @@ fn wip_file_row(
                 .child(file.status.letter().to_string()),
         )
         .child(div().flex_1().min_w_0().truncate().child(path))
+        .children(crate::modules_ui::submodule_badge(view, &file.path, cx))
         .children(crate::modules_ui::lfs_badge(view, &file.path, cx))
         .when(side == WipSide::Unstaged, |this| {
             this.child(
@@ -1945,4 +2165,39 @@ fn section_title(text: &str, cx: &App) -> impl IntoElement {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(text.to_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_add_up_within_a_group_and_narrow_between_groups() {
+        let shows = |kinds: &[ChangeKind], side, status| {
+            let mut filter = KindFilter::default();
+            for kind in kinds {
+                filter.toggle(*kind);
+            }
+            filter.shows(side, status)
+        };
+        let (staged, unstaged) = (WipSide::Staged, WipSide::Unstaged);
+        // Sin elegir nada se ve todo.
+        assert!(shows(&[], staged, FileStatus::Deleted));
+        // Dos estados se suman.
+        let both = [ChangeKind::New, ChangeKind::Deleted];
+        assert!(shows(&both, unstaged, FileStatus::Untracked));
+        assert!(shows(&both, staged, FileStatus::Deleted));
+        assert!(!shows(&both, staged, FileStatus::Modified));
+        // Un lado y un estado se deben cumplir a la vez.
+        let new_staged = [ChangeKind::Staged, ChangeKind::New];
+        assert!(shows(&new_staged, staged, FileStatus::Added));
+        assert!(!shows(&new_staged, unstaged, FileStatus::Untracked));
+        assert!(!shows(&new_staged, staged, FileStatus::Modified));
+        // Elegir dos veces lo quita.
+        assert!(shows(
+            &[ChangeKind::New, ChangeKind::New],
+            staged,
+            FileStatus::Modified
+        ));
+    }
 }

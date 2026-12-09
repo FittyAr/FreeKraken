@@ -385,6 +385,11 @@ fn repo_with_remote() -> (TestRepo, TestRepo) {
 
 /// Otro clon del remoto sube un commit a `main`.
 fn push_from_elsewhere(remote: &TestRepo) {
+    push_from_elsewhere_to(remote, "b.txt");
+}
+
+/// Como [`push_from_elsewhere`], con el archivo `file`.
+fn push_from_elsewhere_to(remote: &TestRepo, file: &str) {
     let other = tempfile::tempdir().unwrap();
     let path = other.path().join("otro");
     let run = |args: &[&str], dir: &std::path::Path| {
@@ -401,8 +406,8 @@ fn push_from_elsewhere(remote: &TestRepo) {
         &["clone", "-q", remote.path().to_str().unwrap(), "otro"],
         other.path(),
     );
-    std::fs::write(path.join("b.txt"), "b\n").unwrap();
-    run(&["add", "b.txt"], &path);
+    std::fs::write(path.join(file), "b\n").unwrap();
+    run(&["add", file], &path);
     run(&["commit", "-q", "-m", "De otra persona"], &path);
     run(&["push", "-q", "origin", "main"], &path);
 }
@@ -511,4 +516,130 @@ fn a_leftover_lock_file_can_be_removed_and_retried(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     assert!(!lock.exists());
     assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a.txt");
+}
+
+/// Ctrl+B escribe el nombre en la fila del commit; si no cumple la regla
+/// del repo, se vuelve a pedir con lo escrito (BR-01).
+#[gpui::test]
+fn a_branch_is_named_in_the_graph_and_follows_the_rule(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let first = repo.commit("a.txt", "a\n", "Base");
+    repo.commit("a.txt", "b\n", "Otro");
+    repo.git(&["config", "freekraken.branchPattern", "^tema/"]);
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.update(h.cx, |r, cx| {
+        r.select(NodeId::Commit(first.parse().unwrap()), cx);
+    });
+    h.cx.run_until_parked();
+
+    let graph = ws.read_with(h.cx, |w, _| w.active_graph()).unwrap();
+    let written = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |g, cx| {
+            g.branch_input().map(|i| i.read(cx).value().to_string())
+        })
+    };
+    h.cx.dispatch_action(freekraken_workspace::actions::NewBranch);
+    h.cx.run_until_parked();
+    assert_eq!(written(h.cx).as_deref(), Some(""));
+    h.cx.simulate_input("sin regla");
+    h.cx.simulate_keystrokes("enter");
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "main");
+    assert_eq!(written(h.cx).as_deref(), Some("sin-regla"));
+
+    graph
+        .read_with(h.cx, |g, _| g.branch_input().cloned())
+        .unwrap()
+        .update_in(h.cx, |input, window, cx| {
+            input.set_value("tema/uno", window, cx);
+        });
+    h.cx.simulate_keystrokes("enter");
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "tema/uno");
+    assert_eq!(repo.head(), first);
+    assert_eq!(written(h.cx), None);
+
+    // Esc lo deja sin crear nada.
+    h.cx.dispatch_action(freekraken_workspace::actions::NewBranch);
+    h.cx.run_until_parked();
+    h.cx.simulate_input("tema/dos");
+    h.cx.simulate_keystrokes("escape");
+    h.cx.run_until_parked();
+    assert_eq!(written(h.cx), None);
+    assert_eq!(repo.git(&["branch", "--list", "tema/dos"]), "");
+}
+
+/// Cambiar a una rama remota cuya local solo está por detrás la avanza
+/// (BR-04).
+#[gpui::test]
+fn checking_out_a_remote_branch_fast_forwards_the_local_one(cx: &mut TestAppContext) {
+    let (repo, remote) = repo_with_remote();
+    push_from_elsewhere(&remote);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["switch", "-q", "-c", "tema"]);
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+
+    ws.update(h.cx, |w, cx| w.checkout_remote("origin", "main", cx));
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "main");
+    assert_eq!(repo.head(), repo.git(&["rev-parse", "origin/main"]));
+    assert!(repo.path().join("b.txt").exists());
+
+    // Con commits propios no se toca.
+    repo.commit("c.txt", "c\n", "Mío");
+    push_from_elsewhere_to(&remote, "d.txt");
+    repo.git(&["fetch", "-q", "origin"]);
+    let mine = repo.head();
+    repo.git(&["switch", "-q", "tema"]);
+    let active = ws.read_with(h.cx, |w, _| w.active_repo()).unwrap();
+    active.update(h.cx, freekraken_repo_state::Repository::reload);
+    h.cx.run_until_parked();
+    ws.update(h.cx, |w, cx| w.checkout_remote("origin", "main", cx));
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "main");
+    assert_eq!(repo.head(), mine);
+}
+
+/// Sin rama se ve el aviso, y desde él se vuelve a la última (BR-10).
+#[gpui::test]
+fn a_detached_head_is_always_visible(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.git(&["switch", "-q", "-c", "tema"]);
+    repo.commit("a.txt", "b\n", "Tema");
+    repo.git(&["switch", "-q", "--detach", "main"]);
+    let h = open_rooted(cx, &repo, |_| {});
+    let button = h.cx.debug_bounds("detached-return").unwrap();
+    h.cx.simulate_click(button.center(), gpui::Modifiers::default());
+    h.cx.run_until_parked();
+    assert_eq!(repo.current_branch(), "tema");
+    assert!(h.cx.debug_bounds("detached-return").is_none());
+}
+
+/// Si el filtro oculta archivos que van al commit, se pregunta antes
+/// (STAGE-07).
+#[gpui::test]
+fn a_commit_with_files_hidden_by_the_filter_asks_first(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.write("a.txt", "b\n");
+    repo.write("nuevo.txt", "n\n");
+    repo.git(&["add", "-A"]);
+    let h = open_rooted(cx, &repo, |_| {});
+    let ws = h.workspace.clone();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.set_commit_message("Dos archivos", "", window, cx);
+        w.toggle_change_kind(freekraken_workspace::ChangeKind::New, cx);
+        w.commit(window, cx);
+    });
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Base");
+
+    h.cx.simulate_keystrokes("enter");
+    h.cx.run_until_parked();
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Dos archivos");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
 }

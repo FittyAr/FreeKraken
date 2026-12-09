@@ -364,6 +364,14 @@ diff:
   submodule_open: "Open submodule"
   submodule_not_initialized: "The submodule is not initialized on disk."
   stash_lines: "Stash selected lines"
+  stage_block_more: "Stage this block (right-click: discard or stash it)"
+  discard_block: "Discard this block"
+  stash_block: "Stash this block"
+  copy: "Copy"
+  select_all: "Select all"
+  expand_all: "Show the whole file"
+  collapse_all: "Show only the changes"
+  external_menu: "Open in the external diff tool"
 
 history:
   back: "Back (Esc)"
@@ -669,6 +677,7 @@ ops:
   rebase_stack: "Rebase stack %{top} onto %{onto}"
   add_worktree_at: "Create worktree at %{name}"
   remove_worktree_branch: "Remove the worktree and branch %{name}"
+  branch_rule: "“%{name}” does not follow this repo's branch naming rule: %{pattern}"
 wip:
   large_files: "Files over 100 MiB: %{files}. Many servers reject them on push; consider tracking them with Git LFS (git lfs track) before committing."
   markers_title: "Conflict markers left"
@@ -752,6 +761,20 @@ wip:
   hide_all_files: "Hide all files"
   all_files_title: "All files"
   all_files_count: "All files (%{count})"
+  kinds: "Filter by type of change"
+  kinds_all: "Show all"
+  kind_unstaged: "Unstaged"
+  kind_staged: "Staged"
+  kind_new: "New"
+  kind_modified: "Modified"
+  kind_deleted: "Deleted"
+  kind_renamed: "Renamed"
+  kind_conflicted: "Conflicted"
+  hidden_title: "The filter hides some files"
+  hidden_body_one: "The commit includes %{count} file hidden by the filter:"
+  hidden_body_other: "The commit includes %{count} files hidden by the filter:"
+  submodule: "Submodule"
+  submodule_tip: "This is a submodule: the commit records which commit it points to, not its files"
 menu:
   checkout: "Check out %{name}"
   stash_apply_file: "Apply this file from the stash"
@@ -819,6 +842,8 @@ menu:
   remove_worktree_branch_detail: "The branch is only deleted if it is already merged; if it has unmerged work, it stays."
   remove_worktree_branch_remote: "Remove the worktree and delete branch “%{name}” here and on %{remote}"
   remove_worktree_branch_remote_detail: "They are only deleted if their commits are also on another branch; otherwise nothing is touched."
+  delete_open_pulls: "It has an open PR, which will stay open on the provider:\n%{pulls}"
+  delete_closes_pulls: "It has an open PR. Deleting the published branch makes the provider close it:\n%{pulls}"
 lock:
   title: "Another git left the repository locked"
   body: "The operation could not start because %{path} exists. Git creates it while working and removes it when done: if it is still there, another git is running or quit halfway."
@@ -2220,11 +2245,11 @@ detail:
   reword_title: "Last commit message"
 repo_settings:
   title: "Repository settings"
-  identity: "Identity and hooks (this repository only)"
+  identity: "Identity, hooks and branches (this repository only)"
   user_name: "Name (user.name)"
   user_email: "Email (user.email)"
   hooks_path: "Hooks folder (core.hooksPath)"
-  hooks_hint: "Empty: the global value or .git/hooks is used."
+  hooks_hint: "Empty: the global value is used (for hooks, .git/hooks if there is none)."
   global_value: "Global: %{value}"
   remotes: "Remote URLs"
   edit_gitignore: "Edit .gitignore"
@@ -2234,6 +2259,8 @@ repo_settings:
   account_auto: "Automatic"
   no_account: "No connected account serves this remote. Add one in Accounts."
   fork_hint: "Contribute: PRs, issues and checks from the original; branches are published to the fork. Own use: everything against the fork."
+  branch_pattern: "Branch naming rule, as a regular expression (freekraken.branchPattern)"
+  bad_pattern: "The regular expression is not valid: %{pattern}"
 multi:
   cherry_pick_one: "Cherry-pick %{count} commit"
   cherry_pick_other: "Cherry-pick %{count} commits"
@@ -2407,3 +2434,9 @@ dictionaries:
 
 difftool:
   missing: "There is no external diff tool: choose one in Preferences or in git's diff.tool key."
+detached:
+  title: "You are not on any branch (HEAD at %{sha})"
+  body: "Commits made here can be lost when you switch branches. Create a branch to keep them."
+  return: "Back to branch"
+  create: "Create branch here…"
+  no_branch: "There is no local branch to go back to."

@@ -1099,6 +1099,7 @@ impl Workspace {
                 let center = center
                     .children(self.render_lfs_filters_banner(cx))
                     .children(self.render_in_progress(cx))
+                    .children(self.render_detached_head(cx))
                     .children(self.render_conflict_list(cx));
                 let terminal = tab
                     .terminals

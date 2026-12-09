@@ -16,6 +16,7 @@ mod ai_review;
 mod all_files;
 mod autocomplete;
 mod background;
+mod branch_names;
 mod branch_picker;
 mod bulk;
 mod co_authors;
@@ -98,3 +99,4 @@ pub use services::{
 };
 pub use tutorial::{TutorialProbe, TutorialStep, TutorialTarget};
 pub use view::Workspace;
+pub use wip::ChangeKind;

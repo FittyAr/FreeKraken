@@ -67,15 +67,26 @@ fn branches(repo: &TestRepo) -> Vec<String> {
 }
 
 /// Intro en el campo del diálogo acepta sin volver a entrar en el
-/// `Workspace` que emite el evento (antes era un panic).
+/// `Workspace` que emite el evento (antes era un panic). Con un diff en el
+/// centro no se ve el grafo: el nombre se pide en el diálogo.
 #[gpui::test]
 fn enter_in_a_prompt_accepts_it(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("README.md", "# demo\n", "Primer commit");
+    repo.write("README.md", "# otra\n");
     let h = open_rooted(cx, &repo);
     let ws = h.workspace.clone();
     let path = repo.path().to_path_buf();
     ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+    ws.update_in(h.cx, |w, window, cx| {
+        w.open_wip_diff(
+            "README.md".into(),
+            freekraken_git::WipSide::Unstaged,
+            window,
+            cx,
+        );
+    });
     h.cx.run_until_parked();
 
     h.cx.dispatch_action(NewBranch);
