@@ -90,7 +90,7 @@ Con un submódulo abierto, aparece el botón «Cerrar submódulo».
 |---|---|
 | Alto de fila | 28 px (compacto 22 px, cómodo 32 px) |
 | Ancho de carril | 16 px |
-| Nodo con avatar | 22 px de diámetro, anillo de 2 px del color del carril |
+| Nodo con avatar | 18 px de diámetro, anillo de 2 px del color del carril |
 | Nodo de merge | Punto de 8 px |
 | Líneas | 2 px; curvas Bézier en forks y merges |
 | Nodo WIP | Círculo hueco con borde punteado, unido a HEAD por una línea punteada |
@@ -139,18 +139,17 @@ Diez colores propios, elegidos para el contraste sobre fondo oscuro y claro. El 
 
 ### Modo staging (WIP seleccionado)
 
-1. Pestañas: **Commit | Stash**.
-2. Cabecera: «N cambios en <rama>», papelera (descartar todo o lo seleccionado), conmutador ruta/árbol, «ver todos los archivos».
-3. **Sin stagear (N)** con el botón «Stagear todo»; filas con icono de estado y «Stagear» al hover.
-4. **Stageados (N)** con «Quitar todo»; filas con «Quitar» al hover.
-5. **Conflictos (N)**, solo durante un merge o rebase.
-6. Mensaje:
+1. Cabecera: «N cambios en <rama>», papelera (descartar todo o lo seleccionado), conmutador ruta/árbol, «ver todos los archivos».
+2. **Sin stagear (N)** con el botón «Stagear todo»; filas con icono de estado y «Stagear» al hover.
+3. **Stageados (N)** con «Quitar todo»; filas con «Quitar» al hover.
+4. **Conflictos (N)**, solo durante un merge o rebase.
+5. Mensaje:
    - Resumen con contador.
    - Descripción redimensionable.
    - Botón ✨ IA (si está activa).
    - Co-autores con avatares.
-7. Opciones: ☐ Amend, ☐ Push tras commit, ☐ Saltar hooks, menú ⋯ (signoff, commit vacío, ortografía).
-8. Botón primario: «Commit de N archivos» / «… y push» / «Commit y merge».
+6. Opciones: enmendar, saltar hooks, Signed-off-by, commit vacío y push tras el commit.
+7. Botón primario: «Commit de N archivos» / «… y push» / «Commit y merge».
 
 ### Modo detalle (commit seleccionado)
 
@@ -317,89 +316,55 @@ Durante el arrastre, los destinos válidos se resaltan con el token `drop-target
 
 ## 16. Menús contextuales
 
+Solo aparecen las entradas que tienen sentido con el estado del repo. Los plugins pueden añadir las suyas a ramas y archivos.
+
 **Commit:**
 
-- Checkout de este commit · Crear rama aquí · Crear worktree aquí.
-- Cherry-pick (o «Cherry-pick N commits»).
-- Reset `<actual>` a este commit ▸ Soft / Mixed / Hard.
-- Revert.
-- Rebase `<actual>` sobre este commit · Rebase interactivo desde aquí.
-- Squash N commits · Reordenar.
-- Editar mensaje (solo HEAD) · Amend.
-- Crear tag · Crear tag anotado.
-- Copiar SHA · Copiar enlace en el proveedor.
-- Comparar con el árbol de trabajo.
-- Crear parche · Explicar (IA) · Componer commits (IA, rango).
-- Ocultar o Solo (con HEAD separado).
+- Crear rama, tag o worktree aquí · Cambiar a este commit (HEAD desacoplado) · Comparar con el árbol de trabajo.
+- Fusionar o hacer rebase sobre él · Cherry-pick (en la rama actual o en una nueva) · Revertir.
+- Rebase interactivo desde aquí · Reset suave, mixto o duro.
+- Guardar como parche · Copiar SHA.
 
 **Rama:**
 
-- Checkout.
-- Fast-forward `<actual>` a esta.
-- Merge en `<actual>` · Rebase `<actual>` sobre esta · Rebase interactivo.
-- Pull · Push · Establecer upstream (rama actual).
-- Crear rama aquí · Crear worktree desde esta.
-- Renombrar · Borrar local · Borrar remota · Borrar ambas.
-- Crear PR · Ver PR · Ver cambios de #N.
-- Fijar a la izquierda · Ocultar · Solo.
-- Copiar nombre · Copiar SHA.
-- Crear tag aquí · Crear parche · Comparar con el árbol de trabajo · Explicar cambios (IA).
-- Terminar (solo ramas de gitflow).
+- Cambiar a ella · Avanzarla sin cambiar a ella · Push (y force push) · Crear pull request.
+- Actualizar la actual desde ella (merge o rebase) · Fusionar · Squash · Rebase · Comparar con la actual.
+- Crear rama, tag o worktree · Renombrar · Cambiar o quitar el upstream · Borrar (local, en el remoto o en los dos).
+- Fijar a la izquierda. Ocultar y mostrar solo esta son botones de su fila del panel izquierdo.
+- Terminar, con rebase o conservando la rama (solo ramas de gitflow) · Ver en el proveedor · Copiar nombre.
 
-**Tag:** Push · Borrar (local, remoto o ambos) · Anotar · Crear rama aquí · Merge · Rebase · Ocultar o Solo · Copiar nombre.
+**Tag:** Subir al remoto · Crear rama aquí · Anotar · Borrar (local, en el remoto o en los dos) · Copiar nombre.
 
-**Stash:** Aplicar · Pop · Borrar · Editar mensaje · Ocultar · Crear rama desde el stash.
+**Remoto:** Fetch · Renombrar · Cambiar la URL · Quitar.
 
-**Remoto:** Fetch · Editar URL · Renombrar · Quitar · Ocultar o Solo · Ver en el proveedor.
+**Stash:** Aplicar · Aplicar y borrar · Renombrar · Mostrar u ocultar · Borrar.
 
-**Worktree:** Abrir en una pestaña · Abrir en esta pestaña · Renombrar · Bloquear o desbloquear · Mover · Quitar · Quitar y borrar la rama (local, o local y remota).
+**Worktree:** Abrir en una pestaña · Abrir en esta pestaña · Renombrar · Mover · Bloquear o desbloquear · Quitar · Quitar y borrar la rama (local, o local y remota) · Copiar ruta.
 
-**Submódulo:** Abrir · Inicializar · Actualizar · Editar · Commitear cambios · Descartar cambios · Borrar.
+**Submódulo:** Abrir · Inicializar · Actualizar · Registrar el commit actual · Volver al commit registrado · Editar la URL y la rama · Borrar · Copiar ruta.
 
 **Archivo en staging:**
 
-- Stagear o quitar · Descartar.
-- Stash del archivo.
-- Ignorar ▸ archivo, `*.ext` o carpeta · Ignorar y dejar de seguir.
-- LFS ▸ seguir patrón.
-- Editar · Borrar · Abrir en editor · Abrir con… · Mostrar en el gestor de archivos.
-- Copiar ruta (absoluta o relativa).
-- Historial · Blame · Crear parche.
-- Tomar actual o entrante (solo con conflicto).
+- Ver cambios · Stagear o quitar · Descartar · Guardar en un stash.
+- Ignorar el archivo, la extensión o la carpeta, y dejar de seguirlo.
+- Seguir la extensión con LFS · Bloquear con LFS.
+- Editar · Abrir en el editor externo o con otra app · Abrir en la herramienta de diff externa · Borrar.
+- Guardar como parche · Copiar ruta · Mostrar en el gestor de archivos.
+- Tomar todo lo nuestro o lo suyo (solo con conflicto).
 
-**Archivo en un commit:** Historial · Blame · Restaurar desde este commit · Crear parche · Abrir · Copiar ruta · Ver en el proveedor.
+**Archivo en un commit:** Historial · Blame · Restaurar a esta versión · Editar · Abrir en la herramienta de diff externa · Guardar como parche · Copiar ruta · Ver en el proveedor.
 
-**Pestaña:** Alias · Cerrar · Cerrar otras · Cerrar a la derecha · Abrir en el gestor de archivos · Copiar ruta.
+**Pestaña:** Cambiar alias · Cerrar esta, las demás, las de la derecha o el grupo · Abrir en el editor, la terminal o el gestor de archivos · Copiar ruta · Mantenimiento · Sparse checkout · LFS · Añadir un submódulo.
 
 ---
 
-## 17. Tokens de tema
+## 17. Temas y fuentes
 
-Formato JSON de gpui-kit, extendido con estos grupos propios:
-
-| Grupo | Tokens |
-|---|---|
-| Superficies | `app.bg`, `toolbar.bg`, `tabbar.bg`, `panel.bg`, `panel.bg.alt`, `input.bg`, `border`, `border.section` |
-| Texto | `text`, `text.secondary`, `text.disabled`, `text.accent`, `text.bright`, `text.dimmed`, `text.selected` |
-| Filas | `row.hover`, `row.selected`, `row.selected.border`, `row.danger`, `row.warning` |
-| Estado de refs | `ref.checked-out`, `ref.soloed`, `ref.hidden`, `filter.match`, `sig.verified`, `sig.unverified`, `wip` |
-| Drag & drop | `drop.target`, `drop.valid`, `drop.invalid` |
-| Grafo | `graph.lane.0` … `graph.lane.9`, `graph.wip`, `graph.stash` |
-| Archivos | `file.added`, `file.modified`, `file.deleted`, `file.renamed`, `file.conflicted`, `file.untracked`, `file.ignored` |
-| Diff | `diff.added.bg`, `diff.added.word`, `diff.deleted.bg`, `diff.deleted.word`, `diff.hunk.header`, `diff.gutter` |
-| Blame | `blame.0` … `blame.9` |
-| Conflictos | `conflict.a.bg/border`, `conflict.b.bg/border`, `conflict.output.bg/border` |
-| Estadísticas | `stats.added`, `stats.deleted`, `stats.files` |
-| Terminal | paleta ANSI de 16 colores + `terminal.bg/fg/cursor/selection` |
-
-**Temas incluidos:** Oscuro (por defecto), Claro, Alto contraste oscuro, Alto contraste claro, y la opción de seguir al sistema.
-
-**Fuentes:**
-
-- UI: Inter (incluida, OFL), con la fuente del sistema como alternativa.
-- Código: JetBrains Mono (incluida, OFL), configurable.
-
-**Iconos:** Lucide (ISC).
+- **Formato:** el JSON de temas de gpui-kit, sin grupos propios. Los archivos de la carpeta de temas del usuario se recargan al guardarlos.
+- **Incluidos:** oscuro (por defecto), claro, alto contraste oscuro y alto contraste claro, más la opción de seguir al sistema. Los propios están en `crates/ui/themes`.
+- **Carriles del grafo:** diez colores fijos, con una variante para fondo claro y otra para oscuro (`crates/ui/src/palette.rs`, §5).
+- **Fuentes:** las del tema. La del código y la de la terminal se cambian en Preferencias.
+- **Iconos:** Lucide (ISC).
 
 ---
 
