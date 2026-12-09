@@ -1,5 +1,5 @@
 # FreeKraken
-> A free and open-source desktop Git client written in Rust with GPUI. Linux, Windows and macOS.
+> A free and open-source desktop Git client written in Rust with GPUI. For Linux and Windows; macOS packages will arrive with 1.0.
 
 FreeKraken shows the commit graph of your repositories and lets you stage by line, rewrite history with a visual interactive rebase, resolve conflicts and undo almost any operation. Every feature is free: no paid plan, no mandatory account and no server of its own. Usage telemetry and crash reports are opt-in and never include paths, URLs, branch names or repository contents.
 
@@ -14,15 +14,18 @@ FreeKraken shows the commit graph of your repositories and lets you stage by lin
 - **Website**: MIT.
 
 ## Features
-- Commit graph with colored lanes, initials or avatars, branch and tag labels, work-in-progress node, stashes, search, author filter, hide/solo branches and ghost labels.
+- Commit graph with colored lanes, initials or avatars, branch and tag labels, work-in-progress node, stashes, minimap, search operators, author filter, hide/solo branches and ghost labels.
 - Staging and discarding by file, hunk or line; discarded files go to the system trash.
-- Commit with amend, skip hooks, Signed-off-by, empty commits and commit templates.
+- Commit with amend, skip hooks, Signed-off-by, empty commits, co-authors, spell checking, commit templates and push after committing.
 - Undo and redo for commits, resets, merges, rebases, cherry-picks and branch deletions, backed by a reference journal.
 - Merge (including squash), rebase, visual interactive rebase, cherry-pick, revert, reset, drag and drop of branches.
-- Conflict prediction with git merge-tree and a conflict tool with current, base and incoming sides.
+- Conflict prediction with git merge-tree and a conflict tool with current, base and incoming sides, by hunk or line by line.
 - File history (following renames), blame, unified and split diffs with syntax and intra-line highlighting, image diffs.
 - Pull requests and issues for GitHub, GitLab, Bitbucket, Azure DevOps and Forgejo/Gitea; Launchpad with open PRs and issues.
 - Built-in terminal with tabs and a built-in editor with Markdown preview.
+- Coding agents in worktrees: create a task, launch the agent, review the diff, then merge or discard it.
+- Own view for Jujutsu (`jj`) repositories.
+- Sandboxed Lua plugins with permissions and a signed registry.
 - Command palette, profiles, worktrees, submodules, LFS, light, dark and high-contrast themes plus custom JSON themes.
 - Optional AI assistant with your own key (Anthropic or OpenAI-compatible servers, including local models), off by default.
 - Mutations go through the system git binary (hooks, signing, credential helpers and includeIf work as expected); reads use gix.
@@ -30,7 +33,7 @@ FreeKraken shows the commit graph of your repositories and lets you stage by lin
 
 ## Quick Installation
 
-### Linux and macOS
+### Linux
 ```bash
 curl -fsSL https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.sh | sh
 ```

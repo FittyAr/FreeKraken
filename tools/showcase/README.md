@@ -6,14 +6,14 @@ Las capturas de `assets/screens` son capturas reales de FreeKraken sobre un repo
 | Archivo | Qué hace |
 |---|---|
 | `make_repo.sh` | Crea `aurora` (ramas, merges, tags, remoto, stash y cambios sin commitear) y `aurora-merge` (un merge detenido por conflictos). |
-| `kde.py` | Automatiza la ventana en KDE Plasma (Wayland): KWin la ubica a 1600 × 1000, uinput mueve el ratón y teclea, spectacle captura. |
+| `virtual.py` | Pantalla virtual de 1600 × 1000 (KWin sin pantalla y Xwayland) con ratón y teclado simulados. |
 | `capture.py` | Recorre la app y guarda las 12 capturas en PNG. |
 | `demo-shell` | Shell neutral para la terminal integrada (sin la configuración del usuario, en inglés). |
 | `publish.py` | Convierte las capturas en las diapositivas WebP y sus miniaturas. |
 | `social.py` | Genera `assets/social.png`. |
 
-Requisitos: KDE Plasma 6 en Wayland, `qdbus6`, `spectacle`, Python 3 con Pillow, `python-evdev`, `dbus-python` y
-PyGObject, permiso de escritura en `/dev/uinput` y una compilación de FreeKraken.
+Requisitos: `kwin_wayland`, `Xwayland`, `ffmpeg`, Python 3 con Pillow y `python-xlib`, y una compilación de
+FreeKraken.
 
 ## Pasos
 
@@ -27,9 +27,6 @@ python $T/publish.py $OUT/shots assets
 python $T/social.py . $OUT/shots/graph.png
 ```
 
-`kde.py` asume un escritorio de 4480 × 1080 (dos pantallas); para otro, definir `SCREEN_W` y `SCREEN_H`. Las
-teclas se envían como códigos físicos: con una distribución de teclado distinta de la española, el guion puede
-salir en otra tecla (`SHOWCASE_DASH_KEY=minus` para la distribución de EE. UU.).
-
-Mientras corre no hay que tocar el ratón ni el teclado: las capturas se toman de la pantalla y cualquier
-cambio de foco las arruina.
+Todo ocurre en una pantalla virtual: no toca el escritorio y se puede seguir trabajando. Usa la pantalla X `:89`;
+para otra, definir `SHOWCASE_DISPLAY`. Las coordenadas de `capture.py` son fijas: si la interfaz cambia, revisar
+cada captura.

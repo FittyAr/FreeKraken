@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="title">FreeKraken | Cliente Git de escritorio, libre y gratuito</title>
   <meta name="description"
-    content="Cliente Git de escritorio libre y gratuito: grafo de commits, staging por línea, rebase interactivo visual, conflictos y deshacer para todo. Escrito en Rust con GPUI. Linux, Windows y macOS." />
-  <meta name="keywords" content="FreeKraken, Git, cliente Git, git client, GUI, desktop, commit graph, interactive rebase, merge conflicts, Rust, GPUI, open source, Linux, Windows, macOS" />
+    content="Cliente Git de escritorio libre y gratuito: grafo de commits, staging por línea, rebase interactivo visual, conflictos y deshacer para todo. Escrito en Rust con GPUI. Para Linux y Windows." />
+  <meta name="keywords" content="FreeKraken, Git, cliente Git, git client, GUI, desktop, commit graph, interactive rebase, merge conflicts, Rust, GPUI, open source, Linux, Windows" />
   <link rel="canonical" href="https://freekraken.fitty.ar/" />
   <meta name="theme-color" content="#080c0d" />
 
@@ -39,7 +39,7 @@
     "@type": "SoftwareApplication",
     "name": "FreeKraken",
     "applicationCategory": "DeveloperApplication",
-    "operatingSystem": "Linux, Windows, macOS",
+    "operatingSystem": "Linux, Windows",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "url": "https://freekraken.fitty.ar/",
     "downloadUrl": "https://github.com/FittyAr/FreeKraken/releases",
@@ -93,7 +93,7 @@
           <a class="btn-primary" href="#install" data-i18n="btn_download">Descargar gratis</a>
           <a class="btn-secondary" href="https://github.com/FittyAr/FreeKraken" target="_blank" rel="noopener" data-i18n="btn_source">Ver código fuente</a>
         </div>
-        <p class="hero-note" data-i18n="hero_note">Linux, Windows y macOS · Código abierto (MIT / Apache-2.0) · Telemetría solo si la activas</p>
+        <p class="hero-note" data-i18n="hero_note">Linux y Windows · Código abierto (MIT / Apache-2.0) · Telemetría solo si la activas</p>
 
         <div class="hero-shot">
           <div class="window-frame">
@@ -103,7 +103,7 @@
         </div>
 
         <div class="stats">
-          <div class="stat"><strong>3</strong><span data-i18n="stat_os">sistemas operativos</span></div>
+          <div class="stat"><strong>2</strong><span data-i18n="stat_os">sistemas operativos</span></div>
           <div class="stat"><strong>5</strong><span data-i18n="stat_hosts">proveedores de hosting</span></div>
           <div class="stat"><strong>0</strong><span data-i18n="stat_paid">funciones de pago</span></div>
           <div class="stat"><strong>Ctrl+Z</strong><span data-i18n="stat_undo">para deshacer</span></div>
@@ -126,7 +126,7 @@
           <article class="feature-card">
             <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M6 15c0-4 12-2 12-5"/></svg></div>
             <h3 data-i18n="f1_title">Grafo de commits visual</h3>
-            <p data-i18n="f1_desc">Carriles de color, iniciales o avatares, etiquetas de ramas y tags, nodo de trabajo en curso, stashes, búsqueda y filtro por autor.</p>
+            <p data-i18n="f1_desc">Carriles de color, iniciales o avatares, etiquetas de ramas y tags, nodo de trabajo en curso, stashes, minimapa, búsqueda con operadores y filtro por autor.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M4 12h16M4 18h7"/><path d="m16 16 2 2 4-4"/></svg></div>
@@ -146,7 +146,7 @@
           <article class="feature-card">
             <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v3M6 16c0-3 6-3 6-6M18 16c0-3-6-3-6-6"/></svg></div>
             <h3 data-i18n="f5_title">Conflictos bajo control</h3>
-            <p data-i18n="f5_desc">Predice los conflictos antes de fusionar y resuélvelos bloque a bloque viendo la parte actual, la base común y la entrante.</p>
+            <p data-i18n="f5_desc">Predice los conflictos antes de fusionar y resuélvelos por bloque o línea a línea viendo la parte actual, la base común y la entrante.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8"/><path d="M18 16V9a3 3 0 0 0-3-3h-4"/><path d="m13 3-3 3 3 3"/></svg></div>
@@ -167,6 +167,21 @@
             <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v5c0 5 3.5 8 8 9 4.5-1 8-4 8-9V7Z"/><path d="m9 12 2 2 4-4"/></svg></div>
             <h3 data-i18n="f9_title">Git de verdad por debajo</h3>
             <p data-i18n="f9_desc">Los cambios pasan por tu binario <code>git</code>: respeta hooks, firmas, credential helpers, LFS e <code>includeIf</code>. Las lecturas, en Rust puro con gix.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4H8M2 14h2M20 14h2M9 13v2M15 13v2"/></svg></div>
+            <h3 data-i18n="f10_title">Agentes en worktrees</h3>
+            <p data-i18n="f10_desc">Crea una tarea en su propio worktree, lanza el agente de código que configures, revisa el diff y fusiónalo o descártalo.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></div>
+            <h3 data-i18n="f11_title">Plugins en Lua</h3>
+            <p data-i18n="f11_desc">Amplía la app con plugins aislados que piden permiso para cada cosa, desde un registro firmado.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg></div>
+            <h3 data-i18n="f12_title">También Jujutsu</h3>
+            <p data-i18n="f12_desc">Los repositorios con <code>jj</code> tienen su propia vista, con changes, bookmarks, conflictos y registro de operaciones.</p>
           </article>
         </div>
       </div>
@@ -198,7 +213,7 @@
             <h3 data-i18n="s2_title">Commits precisos, línea por línea</h3>
             <p data-i18n="s2_desc">El panel de cambios separa lo preparado de lo pendiente. Prepara un archivo, un bloque o solo las líneas que quieras, y escribe el mensaje al lado.</p>
             <ul class="check-list">
-              <li data-i18n="s2_li1">Enmendar, saltar hooks, Signed-off-by y commits vacíos</li>
+              <li data-i18n="s2_li1">Enmendar, co-autores, corrector ortográfico, Signed-off-by y push tras el commit</li>
               <li data-i18n="s2_li2">Al cambiar de rama eliges: llevar los cambios, guardarlos en un stash o descartarlos</li>
               <li data-i18n="s2_li3">Mensaje de commit con IA, si la configuras</li>
             </ul>
@@ -224,7 +239,7 @@
             <h3 data-i18n="s4_title">Conflictos que se entienden</h3>
             <p data-i18n="s4_desc">FreeKraken avisa con git merge-tree si una fusión va a chocar. Si choca, la herramienta de conflictos muestra cada bloque con su parte actual, la base común y la entrante.</p>
             <ul class="check-list">
-              <li data-i18n="s4_li1">Aceptar la actual, la entrante o ambas, bloque a bloque</li>
+              <li data-i18n="s4_li1">Elegir la actual, la entrante o ambas, por bloque o línea a línea, y editar el resultado</li>
               <li data-i18n="s4_li2">Tomar un lado entero o abrir tu herramienta de merge externa</li>
               <li data-i18n="s4_li3">Continuar, saltar o abortar desde el aviso de operación en curso</li>
             </ul>
@@ -266,7 +281,7 @@
         <div class="section-header">
           <span class="eyebrow" data-i18n="gallery_eyebrow">Capturas</span>
           <h2 class="section-title" data-i18n="gallery_title">Míralo en acción</h2>
-          <p class="section-subtitle" data-i18n="gallery_subtitle">Capturas reales de FreeKraken 1.0.1 sobre un repositorio de ejemplo con datos ficticios.</p>
+          <p class="section-subtitle" data-i18n="gallery_subtitle">Capturas reales de la versión en desarrollo, posterior a la 0.4.0, sobre un repositorio de ejemplo con datos ficticios.</p>
         </div>
         <div class="gallery-container">
           <div class="gallery-display" id="gallery-display">
@@ -303,7 +318,7 @@
             <div></div>
           </div>
           <div class="terminal-tabs" role="tablist">
-            <button class="terminal-tab active" id="tab-unix" onclick="switchTab('unix')" data-i18n="install_unix">Linux / macOS</button>
+            <button class="terminal-tab active" id="tab-unix" onclick="switchTab('unix')" data-i18n="install_unix">Linux</button>
             <button class="terminal-tab" id="tab-windows" onclick="switchTab('windows')" data-i18n="install_windows">Windows (PowerShell)</button>
           </div>
           <div class="terminal-body">
@@ -312,7 +327,7 @@
                 <span class="terminal-prompt">$</span>
                 <span class="terminal-code" id="cmd-unix">curl -fsSL https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.sh | sh</span>
               </div>
-              <div class="terminal-comment" data-i18n="install_unix_note"># Linux: ~/.local/bin/freekraken · macOS: ~/Applications/FreeKraken.app</div>
+              <div class="terminal-comment" data-i18n="install_unix_note"># Se instala en ~/.local/bin/freekraken</div>
             </div>
             <div id="code-windows" style="display: none;">
               <div class="terminal-line">
@@ -326,12 +341,12 @@
             </div>
           </div>
         </div>
-        <p class="install-requirements" data-i18n="requirements">Necesita <code>git</code> 2.45 o posterior. En Linux, un driver de Vulkan.</p>
+        <p class="install-requirements" data-i18n="requirements">Necesita <code>git</code> 2.45 o posterior. En Linux, un driver de Vulkan. Los paquetes para macOS llegarán con la 1.0; mientras tanto se puede compilar desde el código.</p>
 
         <div class="install-extras">
           <div class="install-extra">
             <strong data-i18n="extra1_title">Instalador para Windows</strong>
-            <span data-i18n="extra1_desc">También hay un instalador .exe y archivos para Linux (x86_64 y ARM64) y macOS (Apple Silicon) en cada</span>
+            <span data-i18n="extra1_desc">También hay un instalador .exe y archivos para Linux (x86_64 y ARM64) en cada</span>
             <a href="https://github.com/FittyAr/FreeKraken/releases" target="_blank" rel="noopener" data-i18n="extra1_link">versión</a>.
           </div>
           <div class="install-extra">

@@ -24,6 +24,6 @@ d.text((64, 236), "FreeKraken", font=font("Bold", 64), fill=(241, 245, 244))
 lines = ["Cliente Git libre y gratuito", "Free & open-source Git client"]
 d.text((64, 326), lines[0], font=font("Medium", 30), fill=(60, 191, 176))
 d.text((64, 368), lines[1], font=font("Regular", 26), fill=(145, 163, 162))
-d.text((64, 520), "Linux · Windows · macOS", font=font("Regular", 24), fill=(244, 241, 222))
+d.text((64, 520), "Linux · Windows", font=font("Regular", 24), fill=(244, 241, 222))
 d.text((64, 556), "freekraken.fitty.ar", font=font("Regular", 22), fill=(145, 163, 162))
 img.save(site / "assets/social.png", optimize=True)

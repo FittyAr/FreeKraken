@@ -1,11 +1,11 @@
 """Saca las capturas de la galería. Uso: python capture.py <carpeta de make_repo.sh> <carpeta de salida>.
 
-Las coordenadas son relativas a la ventana de 1600 × 1000 al 100 % de escala, con la interfaz de FreeKraken 1.0.1.
+Las coordenadas son relativas a la ventana de 1600 × 1000 al 100 % de escala, con la interfaz posterior a la 0.4.0.
 Si la interfaz cambia, revisar cada captura y ajustar las coordenadas.
 """
-import os, sys
+import sys
 from pathlib import Path
-import kde
+from virtual import Screen
 
 out, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
@@ -28,6 +28,9 @@ theme = "{theme}"
 [updates]
 check = false
 
+[git]
+spell_check = false
+
 [terminal]
 shell = "{here / 'demo-shell'}"
 panel_height = 360.0
@@ -46,50 +49,37 @@ decided_at = "2026-12-01T00:00:00Z"
     return str(data)
 
 
-def shot(name):
-    kde.place()
-    kde.shot(str(shots / f"{name}.png"))
+def shot(name, *mouse):
+    i.shot(str(shots / f"{name}.png"), *mouse)
 
 
-dark = settings("data-dark", "dark", "en")
-kde.start(dark, repo, merge)
-i = kde.Input()
-kde.place()
-i.click(981, 104); i.move(1300, 990); shot("conflicts")          # pestaña aurora-merge: Resolver
-i.click(258, 17); i.click(720, 202); i.move(1300, 990); shot("graph")
-i.click(1300, 353); i.type("Add imperial units to the settings")
-i.click(620, 147); i.click(1250, 196); i.move(760, 990); shot("staging")
-i.click(1250, 220); i.click(1080, 92); i.move(760, 990); shot("split")
-i.click(1005, 92); i.key("esc"); i.click(700, 202)
-i.key("ctrl+shift+p", wait=0.8); i.move(1300, 700); shot("palette")
-i.key("esc"); i.key("esc")
-i.right(640, 286); shot("menu"); i.key("esc")
-i.right(640, 510); i.click(760, 731, wait=1.2)                     # Rebase interactivo desde «Bump version»
-i.click(1045, 238); i.click(987, 270); i.move(1300, 900); shot("rebase")
-i.click(1018, 444)
-i.click(700, 734); i.click(1250, 338); i.click(912, 92); i.move(1300, 990); shot("history")
-i.click(330, 92); i.click(944, 92); i.move(1300, 990); shot("blame")
-i.close()
+i = Screen()
+try:
+    dark = settings("data-dark", "dark", "en")
+    i.start(dark, repo, merge)                                      # queda al frente aurora-merge
+    i.click(996, 103)                                               # Resolver
+    i.click(998, 300); i.click(1058, 440); shot("conflicts")
+    i.key("esc"); i.click(262, 17); i.click(700, 190); shot("graph")
+    i.key("ctrl+shift+p"); shot("palette", 1310, 714); i.key("esc")
+    i.click(700, 146); i.click(1300, 351); i.type("Add imperial units to the settings")
+    i.click(1260, 196); shot("staging")
+    i.click(1260, 220); i.click(667, 122); shot("split")
+    i.click(530, 122); i.key("esc")
+    i.right(640, 510); shot("menu", 705, 974)
+    i.click(760, 731); i.click(1045, 293); i.click(949, 261); shot("rebase")
+    i.key("esc"); i.click(700, 734); i.click(1260, 354)             # «Fix wind direction rounding» › src/api.rs
+    i.click(464, 122); shot("history")
+    i.key("esc"); i.click(496, 122); shot("blame")
 
-kde.start(dark, repo)
-i = kde.Input()
-kde.place()
-i.click(700, 202); i.click(668, 54, wait=1.5)
-i.type("git log --oneline --graph --all -14\n", wait=0.8)
-i.type("git status -sb\n", wait=0.8)
-i.move(1300, 120); shot("terminal")
-i.close()
+    i.start(dark, repo)
+    i.click(700, 202); i.click(856, 54, wait=2.5)
+    i.type("git log --oneline --graph --all -14\n", wait=1)
+    i.type("git status -sb\n", wait=1); shot("terminal")
 
-kde.start(settings("data-light", "light", "en"), repo)
-i = kde.Input()
-kde.place()
-i.click(700, 510); i.move(1300, 990); shot("light")
-i.close()
+    i.start(settings("data-light", "light", "en"), repo)
+    i.click(700, 510); shot("light")
 
-kde.start(settings("data-es", "dark", "es"), repo)
-i = kde.Input()
-kde.place()
-i.click(620, 147); i.click(1300, 353); i.type("Unidades imperiales en los ajustes")
-i.move(1300, 990); shot("spanish")
-i.close()
-os.system("pkill -x freekraken")
+    i.start(settings("data-es", "dark", "es"), repo)
+    i.click(700, 146); i.click(1300, 351); i.type("Unidades imperiales en los ajustes"); shot("spanish")
+finally:
+    i.close()
