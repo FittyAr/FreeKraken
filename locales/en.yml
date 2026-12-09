@@ -10,6 +10,7 @@ tabs:
     copy_path: "Copy path"
     reveal: "Show in file manager"
     open_editor: "Open in external editor"
+    open_difftool: "Compare everything in the external diff tool"
     open_terminal: "Open in external terminal"
     maintenance: "Maintenance"
     gc: "Compact (git gc)"
@@ -512,6 +513,7 @@ palette:
   blame_of: "Blame %{file}"
   blame_placeholder: "File to blame…"
   new_file: "New file…"
+  open_difftool: "Compare the whole repository in the external diff tool"
 ops:
   new_tag_message: "Message (optional: creates an annotated tag)"
   push_rejected: "The remote rejected the push"
@@ -815,6 +817,8 @@ menu:
   worktree_branch: "New branch (empty: no branch, detached HEAD)"
   remove_worktree_branch: "Remove the worktree and delete branch “%{name}”"
   remove_worktree_branch_detail: "The branch is only deleted if it is already merged; if it has unmerged work, it stays."
+  remove_worktree_branch_remote: "Remove the worktree and delete branch “%{name}” here and on %{remote}"
+  remove_worktree_branch_remote_detail: "They are only deleted if their commits are also on another branch; otherwise nothing is touched."
 lock:
   title: "Another git left the repository locked"
   body: "The operation could not start because %{path} exists. Git creates it while working and removes it when done: if it is still there, another git is running or quit halfway."
@@ -852,6 +856,10 @@ sync:
   detached_title: "Switch to %{sha} without a branch?"
   detached_body: "You will be on a detached HEAD: commits you make will not be on any branch and can be lost when you switch branches. To work there, create a branch from that commit."
   detached_confirm: "Switch without a branch"
+  remote_fork_filter: "Filter forks"
+  remote_forks: "Or pick a fork of this repository:"
+  remote_forks_loading: "Looking for forks…"
+  remote_forks_none: "This repository has no forks."
 checkout:
   title: "You have uncommitted changes"
   body: "What should happen to them when switching branches?"
@@ -1075,6 +1083,22 @@ init:
   not_a_repo_title: "Not a repository"
   here: "Initialize here"
   empty_folder: "The folder is empty."
+  title: "Create a repository"
+  name: "Name (empty: use the folder as is)"
+  parent: "Folder"
+  browse: "Browse…"
+  dest: "It will be created in %{path}"
+  invalid_dest: "Choose a folder and a name without slashes."
+  description: "Description (optional)"
+  branch: "Initial branch (default: %{name})"
+  holder: "License holder"
+  license: "License"
+  none: "none"
+  readme: "Create a README"
+  attributes: "Create a .gitattributes (normalizes line endings)"
+  lfs: "Use Git LFS for large files"
+  lfs_patterns: "Space-separated patterns (*.psd *.zip)"
+  lfs_failed: "The repository was created, but Git LFS could not be enabled."
 
 patch:
   saved: "Patch saved to %{path}"
@@ -2380,3 +2404,6 @@ dictionaries:
     nl_NL: "Dutch (Netherlands)"
     pt_BR: "Portuguese (Brazil)"
     pt_PT: "Portuguese (Portugal)"
+
+difftool:
+  missing: "There is no external diff tool: choose one in Preferences or in git's diff.tool key."

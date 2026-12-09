@@ -72,6 +72,7 @@ actions!(
         ToggleTerminal,
         NewTerminal,
         OpenInEditor,
+        OpenInDiffTool,
         OpenInTerminal,
         RevealRepository,
         RunMaintenance,

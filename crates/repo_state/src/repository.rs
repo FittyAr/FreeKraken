@@ -12,7 +12,9 @@ use freekraken_git_gix::GixRepo;
 use freekraken_i18n::t_with;
 use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
-use crate::ops::{Job, JournalEntry, OpOutcome, Operation, RunningOp, run_job};
+use freekraken_git_cli::Rescue;
+
+use crate::ops::{Job, JournalEntry, OpOutcome, Operation, Recorded, RunningOp, run_job};
 
 use crate::filter::{RefFilter, RefKey};
 use crate::snapshot::{
@@ -857,12 +859,14 @@ impl Repository {
             let present = wt.created != undo;
             (wt, present)
         });
+        let rescue = entry.rescue.clone().map(|rescue| Box::new((rescue, undo)));
         self.restoring = Some((entry, undo));
         self.queue.push_back(Job::Restore {
             label,
             from,
             to,
             worktree,
+            rescue,
         });
         self.pump(cx);
     }
@@ -928,9 +932,9 @@ impl Repository {
         })
         .detach();
         self.op_task = Some(cx.spawn(async move |this, cx| {
-            let (job, (result, snapshots), conflicts) = task.await;
+            let (job, (result, recorded), conflicts) = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_job(&job, result, snapshots, conflicts, cx);
+                this.finish_job(&job, result, recorded, conflicts, cx);
             });
         }));
         cx.emit(RepoEvent::OperationProgress);
@@ -941,7 +945,7 @@ impl Repository {
         &mut self,
         job: &Job,
         result: freekraken_git::Result<freekraken_git_cli::CmdOutput>,
-        snapshots: Option<(freekraken_git_cli::RefState, freekraken_git_cli::RefState)>,
+        recorded: Option<Recorded>,
         conflicts: bool,
         cx: &mut Context<Self>,
     ) {
@@ -956,11 +960,12 @@ impl Repository {
         let mut restored_message = None;
         match job {
             Job::Run(op) => {
-                if let Some((before, after)) = snapshots {
+                if let Some(recorded) = recorded {
                     self.undo.push(JournalEntry {
                         label: label.clone(),
-                        before,
-                        after,
+                        before: recorded.before,
+                        after: recorded.after,
+                        rescue: recorded.rescue,
                         message: match op {
                             Operation::Commit(options) if !options.amend => {
                                 Some(options.message.clone())
@@ -973,10 +978,14 @@ impl Repository {
                 }
             }
             Job::Restore { .. } => {
-                if let Some((entry, undo)) = self.restoring.take()
-                    && ok
-                {
-                    if undo {
+                if let Some((entry, undo)) = self.restoring.take() {
+                    if !ok {
+                        // Sin red, deshacer en el remoto se puede reintentar.
+                        if entry.rescue.as_ref().is_some_and(Rescue::is_network) {
+                            let stack = if undo { &mut self.undo } else { &mut self.redo };
+                            stack.push(entry);
+                        }
+                    } else if undo {
                         restored_message.clone_from(&entry.message);
                         self.redo.push(entry);
                     } else {

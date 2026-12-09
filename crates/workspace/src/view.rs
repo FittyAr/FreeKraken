@@ -1454,6 +1454,15 @@ fn tab_menu(
             })
             .item({
                 let view = view.clone();
+                PopupMenuItem::new(t("tabs.menu.open_difftool")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.activate_tab(ix, window, cx);
+                        this.launch_dir_difftool(window, cx);
+                    });
+                })
+            })
+            .item({
+                let view = view.clone();
                 PopupMenuItem::new(t("tabs.menu.open_terminal")).on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         this.activate_tab(ix, window, cx);
@@ -1847,6 +1856,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::actions::OpenInEditor, window, cx| {
                     this.open_in_editor(None, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenInDiffTool, window, cx| {
+                    this.launch_dir_difftool(window, cx);
                 }),
             )
             .on_action(

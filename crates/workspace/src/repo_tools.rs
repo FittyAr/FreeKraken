@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_git::Oid;
-use freekraken_git_cli::{CloneOptions, GitCli, Progress};
+use freekraken_git_cli::{CloneOptions, GitCli, Progress, RepoSetup};
 use freekraken_i18n::{t, t_count, t_with};
 use freekraken_repo_state::Operation;
 use freekraken_telemetry::ACTIVITY_TARGET;
@@ -164,7 +164,7 @@ pub(crate) fn clone_options(input: &CloneInput) -> Option<CloneOptions> {
     })
 }
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     directories::UserDirs::new().map_or_else(|| PathBuf::from("."), |d| d.home_dir().to_path_buf())
 }
 
@@ -606,29 +606,21 @@ impl Workspace {
         )
     }
 
-    /// Elige una carpeta, crea un repo vacío en ella y lo abre. Antes
-    /// comprueba la carpeta: la raíz no se permite, dentro de un repo se
-    /// ofrece abrirlo y la carpeta personal o con contenido se confirma.
-    pub fn init_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(t("init.prompt").into()),
-        });
+    /// Comprueba la carpeta de `setup` y, si se puede, crea el repo y lo abre.
+    #[allow(clippy::unused_self)]
+    pub(crate) fn check_and_create(
+        &mut self,
+        setup: RepoSetup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = setup.path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let target = path.clone();
             let check = cx
                 .background_spawn(async move { check_init_target(&target, &home_dir()) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.init_after_check(path, check, window, cx);
+                this.init_after_check(setup, check, window, cx);
             });
         })
         .detach();
@@ -664,8 +656,12 @@ impl Workspace {
                     }
                 };
                 let home = matches!(check, InitCheck::Confirm { home: true, .. });
+                let setup = RepoSetup {
+                    path: path.clone(),
+                    ..RepoSetup::default()
+                };
                 let create: MenuAction = Rc::new(move |this, window, cx| {
-                    this.create_repository(path.clone(), window, cx);
+                    this.create_repository(setup.clone(), window, cx);
                 });
                 this.confirm(
                     t("init.not_a_repo_title"),
@@ -683,13 +679,13 @@ impl Workspace {
 
     fn init_after_check(
         &mut self,
-        path: PathBuf,
+        setup: RepoSetup,
         check: InitCheck,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match check {
-            InitCheck::Ready => self.create_repository(path, window, cx),
+            InitCheck::Ready => self.create_repository(setup, window, cx),
             InitCheck::Refused => crate::view::notify_error(window, t("init.refused"), cx),
             InitCheck::InsideRepo(root) => {
                 let body = t_with("init.inside_body", &[("path", &root.display().to_string())]);
@@ -714,7 +710,7 @@ impl Workspace {
                     t_count("init.confirm_body", entries, &[])
                 };
                 let create: MenuAction = Rc::new(move |this, window, cx| {
-                    this.create_repository(path.clone(), window, cx);
+                    this.create_repository(setup.clone(), window, cx);
                 });
                 self.confirm(
                     t("init.confirm_title"),
@@ -729,7 +725,6 @@ impl Workspace {
         }
     }
 
-    /// `git init` en `path` y lo abre.
     /// La carpeta es de otro usuario y Git no confía en ella: se ofrece
     /// agregarla a `safe.directory` y volver a abrirla.
     pub(crate) fn offer_safe_directory(
@@ -768,17 +763,22 @@ impl Workspace {
         );
     }
 
-    fn create_repository(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Crea el repo de `setup` y lo abre.
+    fn create_repository(&mut self, setup: RepoSetup, window: &mut Window, cx: &mut Context<Self>) {
         let base = self.base_git(&home_dir());
         cx.spawn_in(window, async move |this, cx| {
-            let target = path.clone();
+            let path = setup.path.clone();
             let result = cx
-                .background_spawn(async move { freekraken_git_cli::init(&target, None, &base) })
+                .background_spawn(async move { setup.create(&base) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
+                Ok(lfs_error) => {
                     this.home.open = false;
                     this.open_paths(vec![path], window, cx);
+                    if let Some(err) = lfs_error {
+                        let text = format!("{}\n{err}", t("init.lfs_failed"));
+                        crate::view::notify_error(window, text, cx);
+                    }
                 }
                 Err(err) => crate::view::notify_error(window, err.to_string(), cx),
             });
@@ -991,6 +991,21 @@ impl Workspace {
         let git = tab.repo.read(cx).git().clone();
         let tool = self.settings.git.diff_tool.clone();
         if let Err(err) = git.launch_difftool(path, commit, base, tool.as_deref()) {
+            crate::view::notify_error(window, err.to_string(), cx);
+        }
+    }
+
+    /// Compara todo el repo (`HEAD` frente al árbol de trabajo) en la
+    /// herramienta de diff externa.
+    pub(crate) fn launch_dir_difftool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let git = tab.repo.read(cx).git().clone();
+        let tool = self.settings.git.diff_tool.clone();
+        if tool.is_none() && git.config_get("diff.tool").is_none() {
+            crate::view::notify_error(window, t("difftool.missing"), cx);
+            return;
+        }
+        if let Err(err) = git.launch_dir_difftool(tool.as_deref()) {
             crate::view::notify_error(window, err.to_string(), cx);
         }
     }

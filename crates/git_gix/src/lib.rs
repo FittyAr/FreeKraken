@@ -231,11 +231,17 @@ impl RepoReader for GixRepo {
         let mut remote_branches = Vec::new();
         for reference in platform.remote_branches().map_err(be)? {
             let mut reference = reference.map_err(be)?;
-            let Ok(target) = reference.peel_to_id() else {
-                continue;
-            };
+            // El nombre, antes de resolverla: al seguir una ref simbólica
+            // pasa a ser el de su destino.
             let short = reference.name().shorten().to_str_lossy().into_owned();
             let Some((remote, name)) = short.split_once('/') else {
+                continue;
+            };
+            // `origin/HEAD` solo dice cuál es la rama principal.
+            if name == "HEAD" {
+                continue;
+            }
+            let Ok(target) = reference.peel_to_id() else {
                 continue;
             };
             remote_branches.push(RemoteBranch {

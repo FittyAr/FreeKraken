@@ -16,11 +16,13 @@ mod journal;
 mod modules;
 mod moves;
 mod multi;
+mod new_repo;
 mod ops;
 mod progress;
 mod pulls;
 mod rejection;
 mod remote_tags;
+mod rescue;
 mod runner;
 mod system_path;
 mod tasks;
@@ -47,6 +49,7 @@ pub use modules::{
     lfs_patterns_in, parse_lfs_locks, parse_submodule_status,
 };
 pub use multi::{CommitPreview, reorder_steps, squash_steps};
+pub use new_repo::{IGNORE_TEMPLATES, IgnoreTemplate, LICENSES, License, RepoSetup};
 pub use ops::{
     CommitOptions, LocalChanges, PullMode, PushOptions, ResetMode, auto_stash_message,
     git_not_found, trash_failed,
@@ -56,6 +59,7 @@ pub use rejection::{
     BlockedSecret, PushProtection, push_denied, push_missing_scope, push_protection,
 };
 pub use remote_tags::parse_ls_remote_tags;
+pub use rescue::{Rescue, SavedFile};
 pub use runner::{CmdOutput, GitCli};
 pub use system_path::refresh_system_path;
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ignored_ref, parked_ref};

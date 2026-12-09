@@ -140,6 +140,97 @@ fn undo_and_redo_move_refs_back_and_forth(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn discards_and_dropped_stashes_can_be_undone(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Crea a");
+    repo.write("a.txt", "guardado\n");
+    repo.git(&["stash", "push", "-q", "-m", "mío"]);
+    repo.write("a.txt", "dos\n");
+    repo.write("b.txt", "nuevo\n");
+    let entity = open(cx, &repo);
+    let before = unstaged(cx, &entity);
+
+    entity.update(cx, |r, cx| {
+        r.run(Operation::StashDrop(0), cx);
+        r.run(
+            Operation::Discard {
+                tracked: vec!["a.txt".into()],
+                untracked: vec!["b.txt".into()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(unstaged(cx, &entity), vec![]);
+    assert_eq!(repo.git(&["stash", "list"]), "");
+
+    entity.update(cx, Repository::undo);
+    cx.run_until_parked();
+    assert_eq!(unstaged(cx, &entity), before);
+    let text = std::fs::read_to_string(repo.path().join("a.txt")).unwrap();
+    assert_eq!(text, "dos\n");
+
+    entity.update(cx, Repository::undo);
+    cx.run_until_parked();
+    assert!(repo.git(&["stash", "list"]).contains("mío"));
+
+    entity.update(cx, Repository::redo);
+    cx.run_until_parked();
+    entity.update(cx, Repository::redo);
+    cx.run_until_parked();
+    assert_eq!(unstaged(cx, &entity), vec![]);
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[gpui::test]
+fn removing_a_worktree_can_delete_its_published_branch(cx: &mut TestAppContext) {
+    let remote = tempfile::tempdir().unwrap();
+    let url = remote.path().display().to_string();
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "uno\n", "Crea a");
+    repo.git(&["init", "-q", "--bare", &url]);
+    repo.git(&["remote", "add", "origin", &url]);
+    let trees = tempfile::tempdir().unwrap();
+    let path = trees.path().join("tema");
+    let dir = path.display().to_string();
+    repo.git(&["worktree", "add", "-q", "-b", "tema", &dir]);
+    repo.git(&[
+        "-C",
+        &dir,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Solo aquí",
+    ]);
+    repo.git(&["push", "-q", "-u", "origin", "tema"]);
+    let entity = open(cx, &repo);
+    let operation = Operation::RemoveWorktreeAndBranch {
+        path: path.clone(),
+        branch: "tema".into(),
+        remote: Some(("origin".into(), "tema".into())),
+    };
+
+    // Publicada pero sin fusionar: borrar las dos perdería el commit.
+    entity.update(cx, |r, cx| r.run(operation.clone(), cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert!(r.last_outcome().unwrap().result.is_err());
+    });
+    assert!(path.exists());
+
+    repo.git(&["merge", "-q", "tema"]);
+    entity.update(cx, |r, cx| r.run(operation, cx));
+    cx.run_until_parked();
+    entity.read_with(cx, |r, _| {
+        assert!(r.last_outcome().unwrap().result.is_ok());
+    });
+    assert!(!path.exists());
+    assert_eq!(repo.git(&["branch", "--list", "tema"]), "");
+    assert_eq!(repo.git(&["ls-remote", "--heads", "origin"]), "");
+}
+
+#[gpui::test]
 fn failures_are_reported_and_do_not_block_the_queue(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("a.txt", "uno\n", "Crea a");

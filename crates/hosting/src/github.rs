@@ -589,6 +589,14 @@ impl Host for GitHub {
         })
     }
 
+    fn forks(&self, repo: &RepoRef) -> Result<Vec<RemoteRepo>> {
+        let v = self.http.get(
+            &Self::repo_path(repo, "forks"),
+            &[("sort", "newest"), ("per_page", "100")],
+        )?;
+        Ok(v.list("").into_iter().map(repo_of).collect())
+    }
+
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
         let v = self
             .http

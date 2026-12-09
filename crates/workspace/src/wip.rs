@@ -325,9 +325,13 @@ impl Workspace {
                 ));
             }
         }
-        if matches!(op, Operation::RemoveWorktreeAndBranch { .. }) {
+        if let Operation::RemoveWorktreeAndBranch { remote, .. } = &op {
             description.push_str("\n\n");
-            description.push_str(&t("menu.remove_worktree_branch_detail"));
+            description.push_str(&t(if remote.is_some() {
+                "menu.remove_worktree_branch_remote_detail"
+            } else {
+                "menu.remove_worktree_branch_detail"
+            }));
         }
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();

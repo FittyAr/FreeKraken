@@ -481,6 +481,13 @@ impl Host for Gitea {
         })
     }
 
+    fn forks(&self, repo: &RepoRef) -> Result<Vec<RemoteRepo>> {
+        let v = self
+            .http
+            .get(&Self::repo_path(repo, "forks"), &[("limit", "50")])?;
+        Ok(v.list("").into_iter().map(repo_of).collect())
+    }
+
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
         let v = self
             .http

@@ -212,6 +212,9 @@ impl Host for Refreshing {
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
         self.call(|h| h.fork(repo))
     }
+    fn forks(&self, repo: &RepoRef) -> Result<Vec<RemoteRepo>> {
+        self.call(|h| h.forks(repo))
+    }
     fn owners(&self) -> Result<Vec<String>> {
         self.call(|h| h.owners())
     }

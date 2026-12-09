@@ -52,7 +52,7 @@ pub(crate) fn offer_undo(
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
-    if !outcome.op.as_ref().is_some_and(Operation::journaled)
+    if !outcome.op.as_ref().is_some_and(Operation::undoable)
         || repo.read(cx).undo_label() != Some(outcome.label.as_str())
         || window.root::<gpui::base::Root>().flatten().is_none()
     {

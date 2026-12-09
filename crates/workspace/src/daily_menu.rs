@@ -314,29 +314,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Diálogo para añadir un remoto por URL (SYNC-07).
-    pub(crate) fn prompt_add_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_fields(
-            t("sync.remote_add_title"),
-            vec![
-                (t("sync.remote_name"), String::new()),
-                (t("sync.remote_url"), String::new()),
-            ],
-            Rc::new(|this, values, window, cx| {
-                let mut values = values.into_iter().map(|v| v.trim().to_owned());
-                let name = values.next().unwrap_or_default();
-                let url = values.next().unwrap_or_default();
-                if name.is_empty() || url.is_empty() {
-                    crate::view::notify_error(window, t("sync.invalid_remote"), cx);
-                    return;
-                }
-                this.run_operation(Operation::AddRemote { name, url }, cx);
-            }),
-            window,
-            cx,
-        );
-    }
-
     /// Cambia a `commit` sin rama tras avisar de lo que implica (BR-10).
     pub(crate) fn checkout_detached(
         &mut self,

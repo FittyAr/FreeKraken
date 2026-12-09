@@ -549,6 +549,10 @@ pub trait Host: Send + Sync {
     fn comment(&self, repo: &RepoRef, thread: Thread, body: &str) -> Result<()>;
     fn create_repo(&self, new: &NewRepo) -> Result<RemoteRepo>;
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo>;
+    /// Forks de `repo`, los más recientes (hasta 100).
+    fn forks(&self, _: &RepoRef) -> Result<Vec<RemoteRepo>> {
+        Err(HostError::Unsupported)
+    }
     /// Organizaciones, grupos o workspaces donde la cuenta puede crear
     /// repos, además de la suya.
     fn owners(&self) -> Result<Vec<String>> {

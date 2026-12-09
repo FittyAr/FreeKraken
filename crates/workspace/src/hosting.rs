@@ -945,12 +945,13 @@ impl Workspace {
             .path()
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
+        let described = repo.read(cx).git().description().unwrap_or_default();
         let accounts = self.hosting.accounts.clone();
         let hosts: Vec<Option<Arc<dyn Host>>> = accounts
             .iter()
             .map(|(_, account)| self.host_for(account).ok())
             .collect();
-        let form = cx.new(|cx| PublishForm::new(accounts, &name, window, cx));
+        let form = cx.new(|cx| PublishForm::new(accounts, &name, described, window, cx));
         // Dónde más puede crearlo cada cuenta (organizaciones, grupos…).
         let owners = cx.background_spawn(async move {
             hosts
@@ -2116,14 +2117,18 @@ impl PublishForm {
     fn new(
         accounts: Vec<(i32, Account)>,
         name: &str,
+        described: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("publish.name")));
         let name = name.to_owned();
         input.update(cx, |input, cx| input.set_value(name, window, cx));
-        let description =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("publish.description")));
+        let description = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("publish.description"))
+                .default_value(described)
+        });
         Self {
             accounts,
             selected: 0,

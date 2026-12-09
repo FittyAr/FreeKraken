@@ -1,0 +1,9 @@
+*.class
+*.jar
+*.war
+target/
+build/
+.gradle/
+!gradle/wrapper/gradle-wrapper.jar
+out/
+hs_err_pid*

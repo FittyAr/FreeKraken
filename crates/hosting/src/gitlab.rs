@@ -688,6 +688,14 @@ impl Host for GitLab {
         })
     }
 
+    fn forks(&self, repo: &RepoRef) -> Result<Vec<RemoteRepo>> {
+        let v = self.http.get(
+            &Self::project(repo, "forks"),
+            &[("order_by", "last_activity_at"), ("per_page", "100")],
+        )?;
+        Ok(v.list("").into_iter().map(repo_of).collect())
+    }
+
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
         let v = self
             .http

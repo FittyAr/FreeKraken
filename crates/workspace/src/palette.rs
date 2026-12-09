@@ -287,6 +287,7 @@ impl Workspace {
             | "palette.terminal"
             | "palette.new_terminal"
             | "palette.open_editor"
+            | "palette.open_difftool"
             | "palette.open_terminal"
             | "palette.reveal"
             | "palette.maintenance"
@@ -479,6 +480,11 @@ impl Workspace {
                     "palette.open_editor",
                     IconName::ExternalLink,
                     Box::new(crate::actions::OpenInEditor),
+                ),
+                action(
+                    "palette.open_difftool",
+                    IconName::ExternalLink,
+                    Box::new(crate::actions::OpenInDiffTool),
                 ),
                 action(
                     "palette.open_terminal",

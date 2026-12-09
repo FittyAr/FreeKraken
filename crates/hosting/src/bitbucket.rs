@@ -784,6 +784,14 @@ impl Host for Bitbucket {
             .collect())
     }
 
+    fn forks(&self, repo: &RepoRef) -> Result<Vec<RemoteRepo>> {
+        let v = self.http.get(
+            &Self::repo_path(repo, "forks"),
+            &[("pagelen", "100"), ("sort", "-updated_on")],
+        )?;
+        Ok(v.list("/values").into_iter().map(repo_of).collect())
+    }
+
     fn fork(&self, repo: &RepoRef) -> Result<RemoteRepo> {
         let v = self
             .http

@@ -693,6 +693,44 @@ fn remote_repos_know_if_archived_and_their_parent() {
     assert_eq!(repos[0].owner(), "P");
 }
 
+#[test]
+fn forks_of_a_repo() {
+    let cases = [
+        (
+            ProviderKind::GitHub,
+            "/repos/org/app/forks",
+            r#"[{"full_name":"ana/app","clone_url":"c","ssh_url":"git@github.com:ana/app.git"}]"#,
+        ),
+        (
+            ProviderKind::GitLab,
+            "/projects/org%2Fapp/forks",
+            r#"[{"path_with_namespace":"ana/app","http_url_to_repo":"c"}]"#,
+        ),
+        (
+            ProviderKind::Gitea,
+            "/repos/org/app/forks",
+            r#"[{"full_name":"ana/app","clone_url":"c"}]"#,
+        ),
+        (
+            ProviderKind::Bitbucket,
+            "/repositories/org/app/forks",
+            r#"{"values":[{"full_name":"ana/app"}]}"#,
+        ),
+    ];
+    for (kind, path, body) in cases {
+        let s = MockServer::start();
+        s.route("GET", path, 200, body);
+        let host = connect(&account(kind, &s), "t");
+        let forks = host.forks(&repo(kind, "org", "app")).unwrap();
+        assert_eq!(forks.len(), 1, "{kind:?}");
+        assert_eq!(forks[0].full_name, "ana/app", "{kind:?}");
+    }
+    let s = MockServer::start();
+    let azure = connect(&account(ProviderKind::AzureDevOps, &s), "t");
+    let repo = repo(ProviderKind::AzureDevOps, "o/P", "app");
+    assert!(matches!(azure.forks(&repo), Err(HostError::Unsupported)));
+}
+
 /// Cuerpo JSON de la primera petición `method` a `path`.
 fn sent_to(server: &MockServer, method: &str, path: &str) -> serde_json::Value {
     let request = server

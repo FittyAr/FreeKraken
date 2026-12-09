@@ -172,6 +172,21 @@ pub struct RefLabel {
 }
 
 impl RefsSnapshot {
+    /// Remoto y nombre de la rama publicada que sigue la rama local `name`,
+    /// si existe.
+    pub fn published_branch(&self, name: &str) -> Option<(String, String)> {
+        let upstream = self
+            .branches
+            .iter()
+            .find(|b| b.name == name)?
+            .upstream
+            .as_ref()?;
+        self.remote_branches
+            .iter()
+            .find(|r| r.short_name() == *upstream)
+            .map(|r| (r.remote.clone(), r.name.clone()))
+    }
+
     /// Puntas para recorrer el grafo: HEAD, ramas, remotos y tags.
     pub fn tips(&self) -> Vec<Oid> {
         let mut tips: Vec<Oid> = self.head.oid().into_iter().collect();

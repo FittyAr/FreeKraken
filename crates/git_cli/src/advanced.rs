@@ -599,6 +599,21 @@ impl GitCli {
         self.launch(&args)
     }
 
+    /// Abre la herramienta de diff con todo el repo: `HEAD` frente al árbol
+    /// de trabajo, carpeta contra carpeta.
+    pub fn launch_dir_difftool(&self, tool: Option<&str>) -> Result<()> {
+        let mut args = vec![
+            "difftool".to_owned(),
+            "--no-prompt".into(),
+            "--dir-diff".into(),
+        ];
+        if let Some(tool) = tool {
+            args.push(format!("--tool={tool}"));
+        }
+        args.push("HEAD".into());
+        self.launch(&args)
+    }
+
     /// Marca resueltos los archivos (con su contenido actual).
     pub fn mark_resolved(&self, paths: &[PathBuf]) -> Result<CmdOutput> {
         self.stage(paths)
@@ -701,6 +716,53 @@ impl GitCli {
         }
         args.push(path.as_os_str().to_owned());
         self.run(&args, None)
+    }
+
+    /// Comprueba que los commits de `branch` están en alguna otra rama que
+    /// no sea su copia en `remote`, para poder borrar las dos sin perderlos.
+    pub fn check_branch_kept_elsewhere(
+        &self,
+        branch: &str,
+        remote: &str,
+        name: &str,
+    ) -> Result<()> {
+        let out = self.run(
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(symref)",
+                &format!("--contains=refs/heads/{branch}"),
+                "refs/heads",
+                "refs/remotes",
+            ],
+            None,
+        )?;
+        let own = [
+            format!("refs/heads/{branch}"),
+            format!("refs/remotes/{remote}/{name}"),
+        ];
+        let kept = out.stdout.lines().any(|line| {
+            let (refname, symref) = line.split_once(' ').unwrap_or((line, ""));
+            symref.is_empty() && !own.iter().any(|own| own == refname)
+        });
+        // La copia remota puede llevar commits que la local no tiene.
+        let ahead = self
+            .run(
+                &[
+                    "rev-list",
+                    "--count",
+                    &format!("refs/heads/{branch}..{}", own[1]),
+                    "--",
+                ],
+                None,
+            )?
+            .stdout;
+        if kept && ahead.trim() == "0" {
+            Ok(())
+        } else {
+            Err(GitError::Backend(format!(
+                "la rama {branch} tiene commits que no están en ninguna otra rama"
+            )))
+        }
     }
 
     /// Rehace los enlaces entre el repo y sus worktrees después de mover

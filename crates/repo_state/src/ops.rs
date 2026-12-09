@@ -11,7 +11,7 @@ use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
     CmdOutput, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli,
     GitflowConfig, LfsFilters, LocalChanges, MergeMode, Progress, ProgressKind, PullMode,
-    PushOptions, RebaseStep, RefState, ResetMode, Sequence, TaskMerge,
+    PushOptions, RebaseStep, RefState, Rescue, ResetMode, Sequence, TaskMerge,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -197,9 +197,12 @@ pub enum Operation {
     },
     /// Quita el worktree y luego borra su rama, solo si ya está fusionada
     /// (`git branch -d`): una rama con trabajo sin fusionar se queda.
+    /// Con `remote` (remoto y nombre allí) también la borra del remoto; en
+    /// ese caso sus commits tienen que estar además en otra rama.
     RemoveWorktreeAndBranch {
         path: PathBuf,
         branch: String,
+        remote: Option<(String, String)>,
     },
     /// Mueve o renombra un worktree.
     MoveWorktree {
@@ -747,6 +750,51 @@ impl Operation {
         )
     }
 
+    /// No mueve refs locales, pero se guarda lo que borra para poder
+    /// deshacerla (descartar, borrar un stash, quitar un remoto…).
+    pub fn rescuable(&self) -> bool {
+        matches!(
+            self,
+            Operation::Discard { .. }
+                | Operation::ApplyPatch {
+                    cached: false,
+                    reverse: true,
+                    ..
+                }
+                | Operation::StashDrop(_)
+                | Operation::RemoveRemote(_)
+                | Operation::DeleteRemoteBranch { .. }
+        )
+    }
+
+    /// Si se puede deshacer al terminar.
+    pub fn undoable(&self) -> bool {
+        self.journaled() || self.rescuable()
+    }
+
+    /// Guarda lo que la operación va a borrar. Si no se puede, se hace
+    /// igual, sin deshacer.
+    fn rescue(&self, git: &GitCli) -> Option<Rescue> {
+        let saved = match self {
+            Operation::Discard { tracked, untracked } => git.rescue_discard(tracked, untracked),
+            Operation::ApplyPatch {
+                patch,
+                cached: false,
+                reverse: true,
+            } => Ok(Some(Rescue::Patch(patch.clone()))),
+            Operation::StashDrop(index) => git.rescue_stash(*index),
+            Operation::RemoveRemote(name) => git.rescue_remote(name).map(Some),
+            Operation::DeleteRemoteBranch { remote, name } => {
+                Ok(git.rescue_remote_branch(remote, name))
+            }
+            _ => Ok(None),
+        };
+        saved.unwrap_or_else(|err| {
+            tracing::warn!(%err, kind = self.kind(), "no se podrá deshacer");
+            None
+        })
+    }
+
     /// Worktree de tarea que crea o quita, para deshacerlo.
     pub fn task_worktree(&self) -> Option<TaskWorktree> {
         match self {
@@ -804,6 +852,13 @@ impl Operation {
                 | Operation::LfsLock(_)
                 | Operation::LfsUnlock { .. }
         ) || matches!(self, Operation::RebaseStack { push, .. } if !push.is_empty())
+            || matches!(
+                self,
+                Operation::RemoveWorktreeAndBranch {
+                    remote: Some(_),
+                    ..
+                }
+            )
     }
 
     /// Cómo se reparte el avance de sus etapas (SYNC-05).
@@ -954,9 +1009,23 @@ impl Operation {
                 branch,
                 start,
             } => git.worktree_add_at(path, branch.as_deref(), &start.to_string()),
-            Operation::RemoveWorktreeAndBranch { path, branch } => git
-                .worktree_remove(path, false)
-                .and_then(|_| git.delete_branch(branch, false)),
+            Operation::RemoveWorktreeAndBranch {
+                path,
+                branch,
+                remote,
+            } => {
+                if let Some((remote, name)) = remote {
+                    git.check_branch_kept_elsewhere(branch, remote, name)?;
+                }
+                git.worktree_remove(path, false)?;
+                let out = git.delete_branch(branch, false)?;
+                match remote {
+                    Some((remote, name)) => {
+                        git.delete_remote_branch(remote, name, cancel, on_progress)
+                    }
+                    None => Ok(out),
+                }
+            }
             Operation::UpdateSubmodules => git.submodule_update(true, cancel, on_progress),
             Operation::LfsPull => git.lfs_pull(cancel, on_progress),
             Operation::MoveWorktree { from, to } => git.worktree_move(from, to),
@@ -1124,6 +1193,15 @@ pub struct JournalEntry {
     pub message: Option<String>,
     /// Worktree de tarea que la operación creó o quitó.
     pub worktree: Option<TaskWorktree>,
+    /// Lo que borró una operación que no mueve refs locales.
+    pub rescue: Option<Rescue>,
+}
+
+/// Lo que se apunta de una operación que se puede deshacer.
+pub(crate) struct Recorded {
+    pub before: RefState,
+    pub after: RefState,
+    pub rescue: Option<Rescue>,
 }
 
 /// Resultado de la última operación terminada.
@@ -1168,6 +1246,9 @@ pub(crate) enum Job {
         to: RefState,
         /// Worktree de tarea y si debe existir al terminar.
         worktree: Option<(TaskWorktree, bool)>,
+        /// Lo guardado de una operación que no mueve refs, y si se deshace
+        /// (`true`) o se rehace.
+        rescue: Option<Box<(Rescue, bool)>>,
     },
 }
 
@@ -1180,11 +1261,19 @@ impl Job {
     }
 
     pub fn is_network(&self) -> bool {
-        matches!(self, Job::Run(op) if op.is_network())
+        match self {
+            Job::Run(op) => op.is_network(),
+            Job::Restore { rescue, .. } => {
+                rescue.as_ref().is_some_and(|saved| saved.0.is_network())
+            }
+        }
     }
 
     pub fn is_cancelable(&self) -> bool {
-        matches!(self, Job::Run(op) if op.is_cancelable())
+        match self {
+            Job::Run(op) => op.is_cancelable(),
+            Job::Restore { .. } => self.is_network(),
+        }
     }
 
     pub fn progress_kind(&self) -> ProgressKind {
@@ -1201,20 +1290,48 @@ pub(crate) fn run_job(
     git: &GitCli,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(Progress),
-) -> (Result<CmdOutput>, Option<(RefState, RefState)>) {
+) -> (Result<CmdOutput>, Option<Recorded>) {
     match job {
         Job::Run(op) => {
-            let before = op.journaled().then(|| git.ref_state().ok()).flatten();
+            let before = op.undoable().then(|| git.ref_state().ok()).flatten();
+            let rescue = op.rescue(git);
             let result = op.execute(git, cancel, on_progress);
-            let snapshots = match (&result, before) {
-                (Ok(_), Some(before)) => git
+            let recorded = match (&result, before, rescue) {
+                (Ok(_), Some(before), Some(mut rescue)) => match git.rescue_settle(&mut rescue) {
+                    Ok(()) => Some(Recorded {
+                        after: before.clone(),
+                        before,
+                        rescue: Some(rescue),
+                    }),
+                    Err(err) => {
+                        tracing::warn!(%err, "no se podrá deshacer");
+                        None
+                    }
+                },
+                (Ok(_), Some(before), None) => git
                     .ref_state()
                     .ok()
                     .filter(|after| !before.same_as(after))
-                    .map(|after| (before, after)),
+                    .map(|after| Recorded {
+                        before,
+                        after,
+                        rescue: None,
+                    }),
                 _ => None,
             };
-            (result, snapshots)
+            (result, recorded)
+        }
+        Job::Restore {
+            rescue: Some(saved),
+            ..
+        } => {
+            let (rescue, undo) = saved.as_ref();
+            let result = if *undo {
+                git.rescue_undo(rescue, cancel, on_progress)
+            } else {
+                git.rescue_redo(rescue, cancel, on_progress)
+            };
+            (result, None)
         }
         Job::Restore {
             from, to, worktree, ..

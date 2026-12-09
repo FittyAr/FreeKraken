@@ -839,16 +839,35 @@ impl Workspace {
                             .and_then(|w| w.branch.clone())
                     });
                     if let Some(branch) = branch {
+                        // Su copia publicada, si la tiene.
+                        let remote = refs.as_ref().and_then(|s| s.refs.published_branch(&branch));
                         entries.push(Some((
                             t_with("menu.remove_worktree_branch", &[("name", &branch)]),
                             confirmed(
                                 Operation::RemoveWorktreeAndBranch {
                                     path: path.clone(),
-                                    branch,
+                                    branch: branch.clone(),
+                                    remote: None,
                                 },
                                 t("menu.delete_title"),
                             ),
                         )));
+                        if let Some((remote, name)) = remote {
+                            entries.push(Some((
+                                t_with(
+                                    "menu.remove_worktree_branch_remote",
+                                    &[("name", &branch), ("remote", &remote)],
+                                ),
+                                confirmed(
+                                    Operation::RemoveWorktreeAndBranch {
+                                        path: path.clone(),
+                                        branch,
+                                        remote: Some((remote, name)),
+                                    },
+                                    t("menu.delete_title"),
+                                ),
+                            )));
+                        }
                     }
                 }
                 entries.push(None);

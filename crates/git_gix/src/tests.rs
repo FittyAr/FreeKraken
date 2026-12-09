@@ -121,6 +121,8 @@ fn reads_upstream_and_ahead_behind() {
     let repo = history();
     repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
     repo.git(&["push", "--quiet", "-u", "origin", "main"]);
+    // `origin/HEAD` no cuenta como otra rama remota.
+    repo.git(&["remote", "set-head", "origin", "main"]);
     repo.commit("a.txt", "uno\ndos\ntres\n", "Local sin publicar");
 
     let refs = open(&repo).refs().unwrap();

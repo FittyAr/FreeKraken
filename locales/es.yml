@@ -10,6 +10,7 @@ tabs:
     copy_path: "Copiar ruta"
     reveal: "Mostrar en el gestor de archivos"
     open_editor: "Abrir en el editor externo"
+    open_difftool: "Comparar todo en la herramienta de diff externa"
     open_terminal: "Abrir en una terminal externa"
     maintenance: "Mantenimiento"
     gc: "Compactar (git gc)"
@@ -512,6 +513,7 @@ palette:
   blame_of: "Blame %{file}"
   blame_placeholder: "Archivo para ver su blame…"
   new_file: "Nuevo archivo…"
+  open_difftool: "Comparar todo el repositorio en la herramienta de diff externa"
 ops:
   new_tag_message: "Mensaje (opcional: crea un tag anotado)"
   push_rejected: "El remoto rechazó el push"
@@ -815,6 +817,8 @@ menu:
   worktree_branch: "Rama nueva (vacío: sin rama, HEAD desacoplado)"
   remove_worktree_branch: "Quitar el worktree y borrar la rama «%{name}»"
   remove_worktree_branch_detail: "La rama solo se borra si ya está fusionada; si tiene trabajo sin fusionar, se queda."
+  remove_worktree_branch_remote: "Quitar el worktree y borrar la rama «%{name}» aquí y en %{remote}"
+  remove_worktree_branch_remote_detail: "Solo se borran si sus commits están también en otra rama; si no, no se toca nada."
 lock:
   title: "Otro git dejó el repositorio bloqueado"
   body: "La operación no pudo empezar porque existe %{path}. Lo crea git mientras trabaja y lo borra al terminar: si sigue ahí, otro git está en marcha o se cerró a medias."
@@ -852,6 +856,10 @@ sync:
   detached_title: "¿Cambiar a %{sha} sin rama?"
   detached_body: "Quedarás en HEAD separado: los commits que hagas no estarán en ninguna rama y se pueden perder al cambiar de rama. Para trabajar ahí, crea una rama desde ese commit."
   detached_confirm: "Cambiar sin rama"
+  remote_fork_filter: "Filtrar forks"
+  remote_forks: "O elige un fork de este repositorio:"
+  remote_forks_loading: "Buscando forks…"
+  remote_forks_none: "Este repositorio no tiene forks."
 checkout:
   title: "Hay cambios sin commitear"
   body: "¿Qué quieres hacer con ellos al cambiar de rama?"
@@ -1075,6 +1083,22 @@ init:
   not_a_repo_title: "No es un repositorio"
   here: "Inicializar aquí"
   empty_folder: "La carpeta está vacía."
+  title: "Crear un repositorio"
+  name: "Nombre (vacío: usar la carpeta tal cual)"
+  parent: "Carpeta"
+  browse: "Elegir…"
+  dest: "Se creará en %{path}"
+  invalid_dest: "Elige una carpeta y un nombre sin barras."
+  description: "Descripción (opcional)"
+  branch: "Rama inicial (por defecto: %{name})"
+  holder: "Titular de la licencia"
+  license: "Licencia"
+  none: "ninguna"
+  readme: "Crear un README"
+  attributes: "Crear un .gitattributes (normaliza los finales de línea)"
+  lfs: "Usar Git LFS para archivos grandes"
+  lfs_patterns: "Patrones separados por espacios (*.psd *.zip)"
+  lfs_failed: "El repositorio se creó, pero no se pudo activar Git LFS."
 
 patch:
   saved: "Parche guardado en %{path}"
@@ -2380,3 +2404,6 @@ dictionaries:
     nl_NL: "Neerlandés (Países Bajos)"
     pt_BR: "Portugués (Brasil)"
     pt_PT: "Portugués (Portugal)"
+
+difftool:
+  missing: "No hay una herramienta de diff externa: elígela en Preferencias o en la clave diff.tool de git."

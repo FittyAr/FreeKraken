@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 
 mod about;
 pub mod actions;
+mod add_remote;
 mod agents;
 mod ai;
 mod ai_privacy;
@@ -42,6 +43,7 @@ mod left_sections;
 mod lock_file;
 mod modules_ui;
 mod multi_select;
+mod new_repo;
 mod onboarding;
 mod op_errors;
 mod op_feedback;
