@@ -358,7 +358,9 @@ impl Workspace {
                 )
             })?;
             let info = reader.info();
-            let root = info.workdir.clone().unwrap_or(info.git_dir.clone());
+            // La misma forma con la que se abre: si no, al abrirlo saldría
+            // otra entrada en la lista.
+            let root = crate::tabs::normalize(&info.workdir.unwrap_or(info.git_dir));
             repositories::set_path(&db, id, &root).map_err(|err| err.to_string())?;
             remember_remote_url(&db, id, reader.as_ref());
             // `repair` sin rutas arregla los enlaces desde esta carpeta: los

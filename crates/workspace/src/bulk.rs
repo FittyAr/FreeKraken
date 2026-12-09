@@ -273,6 +273,7 @@ impl Workspace {
                             continue;
                         };
                         if let Some(path) = locate_in(&root, name) {
+                            let path = crate::tabs::normalize(&path);
                             match repositories::set_path(&db, id, &path) {
                                 Ok(()) => found += 1,
                                 Err(err) => tracing::warn!(%err, "no se pudo mover el repo"),
@@ -389,6 +390,7 @@ impl Workspace {
                         let (base, _) = crate::git_env::with_pac_proxy(base, pac_origin);
                         freekraken_git_cli::clone(&options, &base, &cancel, &mut |_| {})
                             .map_err(|e| e.to_string())?;
+                        let dest = crate::tabs::normalize(&dest);
                         let repo = repositories::touch(&db, &dest).map_err(|e| e.to_string())?;
                         repositories::add_to_group(&db, repo.id, &group).map_err(|e| e.to_string())
                     })

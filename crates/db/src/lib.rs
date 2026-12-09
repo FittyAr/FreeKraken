@@ -201,6 +201,77 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// Las rutas `\\?\UNC\…` de versiones anteriores pasan a `\\…`, y las
+    /// dos entradas de un mismo repo se funden sin perder nada.
+    #[test]
+    fn extended_network_paths_are_rewritten_and_merged() {
+        let db = Database::open_in_memory().unwrap();
+        let plain = Path::new(r"\\wsl.localhost\Ubuntu\root\web");
+        let old = repositories::touch(&db, Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\root\web"));
+        let old = old.unwrap().id;
+        let new = repositories::touch(&db, plain).unwrap().id;
+        let alone = repositories::touch(&db, Path::new(r"\\?\UNC\nas\git\api")).unwrap();
+        let local = repositories::touch(&db, Path::new(r"C:\code\app")).unwrap();
+        repositories::set_alias(&db, old, Some("Web")).unwrap();
+        repositories::set_favorite(&db, old, true).unwrap();
+        repositories::add_to_group(&db, old, "Trabajo").unwrap();
+        repositories::add_to_group(&db, new, "Trabajo").unwrap();
+        repositories::add_to_group(&db, old, "Cliente").unwrap();
+        db.with(|conn| {
+            conn.batch_execute(&format!(
+                r"INSERT INTO session_tabs (position, repository_id) VALUES (0, {old});
+                  INSERT INTO repo_settings VALUES ({old}, 'a', 'vieja'), ({old}, 'b', 'vieja'),
+                      ({new}, 'a', 'nueva');
+                  INSERT INTO app_state VALUES
+                      ('commit-draft:\\?\UNC\nas\git\api:main', '1', 0),
+                      ('commit-draft:C:\code\app:main', '2', 0);"
+            ))?;
+            conn.batch_execute(include_str!(
+                "../migrations/2026-12-09-000000_plain_unc_paths/up.sql"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+
+        let repos = repositories::all(&db).unwrap();
+        let find = |id: i32| repos.iter().find(|r| r.id == id);
+        assert!(find(old).is_none());
+        let merged = find(new).unwrap();
+        assert_eq!(merged.path, plain.to_str().unwrap());
+        assert_eq!(merged.alias.as_deref(), Some("Web"));
+        assert!(merged.favorite);
+        assert_eq!(merged.groups, ["Cliente", "Trabajo"]);
+        assert_eq!(find(alone.id).unwrap().path, r"\\nas\git\api");
+        assert_eq!(find(local.id).unwrap().path, r"C:\code\app");
+
+        db.with(|conn| {
+            let tabs: Vec<i32> = schema::session_tabs::table
+                .select(schema::session_tabs::repository_id)
+                .load(conn)?;
+            assert_eq!(tabs, [new]);
+            let settings: Vec<(String, String)> = schema::repo_settings::table
+                .filter(schema::repo_settings::repository_id.eq(new))
+                .order(schema::repo_settings::setting)
+                .select((schema::repo_settings::setting, schema::repo_settings::value))
+                .load(conn)?;
+            let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+            assert_eq!(settings, [pair("a", "nueva"), pair("b", "vieja")]);
+            let drafts: Vec<String> = schema::app_state::table
+                .order(schema::app_state::payload)
+                .select(schema::app_state::state_key)
+                .load(conn)?;
+            assert_eq!(
+                drafts,
+                [
+                    r"commit-draft:\\nas\git\api:main",
+                    r"commit-draft:C:\code\app:main"
+                ]
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn migrations_can_be_reverted() {
         let mut conn = SqliteConnection::establish(":memory:").unwrap();
