@@ -21,7 +21,7 @@ pub use search::AuthorGroup;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use freekraken_git::{CommitQuery, GitError, RefKind, RefLabel};
+use freekraken_git::{CommitQuery, GitError, RefKind, RefLabel, is_bot};
 use freekraken_graph::Row;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{
@@ -75,6 +75,8 @@ const GRAPH_TITLE_MIN: f32 = 56.0;
 const AVATAR: f32 = 18.0;
 /// Diámetro del punto de merge.
 const MERGE_DOT: f32 = 8.0;
+/// Lado del recuento de co-autores, en la esquina del nodo.
+const CO_AUTHORS: f32 = 11.0;
 
 /// Ancho de una columna de texto: crece con el zoom igual que la letra.
 fn column(width_at_100: f32) -> gpui::Rems {
@@ -1782,7 +1784,10 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         ),
         GraphItem::Commit(c) => (
             c.summary.clone(),
-            c.author.name.clone(),
+            match c.other_authors().count() {
+                0 => c.author.name.clone(),
+                others => format!("{} +{others}", c.author.name),
+            },
             format::relative_time(c.author.time, ctx.now),
             c.oid.short(7),
             false,
@@ -1799,6 +1804,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         GraphItem::Commit(c) if !c.is_merge() => {
             Some(match ctx.avatars.read(cx).image(&c.author.email) {
                 Some(image) => NodeAvatar::Image(image),
+                None if is_bot(&c.author.name, &c.author.email) => NodeAvatar::Bot,
                 None => NodeAvatar::Initials(format::initials(&c.author.name)),
             })
         }
@@ -1937,12 +1943,9 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                 ColumnId::Graph => h_flex()
                     .flex_shrink_0()
                     .child(render_graph_cell(
-                        &data.row,
-                        &data.item,
+                        data,
                         avatar.clone(),
-                        ctx.graph_width,
-                        ctx.row_height,
-                        ctx.dark,
+                        ctx,
                         theme.background,
                     ))
                     // Commit de una rama local que no está en ningún remoto (GRAPH-18).
@@ -2280,19 +2283,49 @@ fn lane_x(origin: Pixels, lane: u16) -> Pixels {
 #[derive(Clone)]
 enum NodeAvatar {
     Initials(String),
+    /// Cuenta automática sin imagen.
+    Bot,
     Image(Arc<gpui::Image>),
 }
 
+/// Quién firma un commit: lo que dicen su nodo y su etiqueta (GRAPH-20).
+struct Attribution {
+    bot: bool,
+    /// Co-autores, sin contar al autor.
+    others: usize,
+    text: String,
+}
+
+fn attribution(item: &GraphItem) -> Option<Attribution> {
+    let GraphItem::Commit(commit) = item else {
+        return None;
+    };
+    let bot = is_bot(&commit.author.name, &commit.author.email);
+    let others: Vec<&str> = commit.other_authors().map(|p| p.name.as_str()).collect();
+    let mut text = if bot {
+        t_with("graph.node_bot", &[("name", &commit.author.name)])
+    } else {
+        commit.author.name.clone()
+    };
+    if !others.is_empty() {
+        text.push('\n');
+        text.push_str(&t_with("graph.node_with", &[("names", &others.join(", "))]));
+    }
+    Some(Attribution {
+        bot,
+        others: others.len(),
+        text,
+    })
+}
+
 fn render_graph_cell(
-    row: &Row,
-    item: &GraphItem,
+    data: &RowData,
     avatar: Option<NodeAvatar>,
-    width: Pixels,
-    height: Pixels,
-    dark: bool,
+    ctx: &RowContext,
     background: Hsla,
 ) -> impl IntoElement {
-    let row = row.clone();
+    let (ix, item, row) = (data.ix, &data.item, data.row.clone());
+    let (width, height, dark) = (ctx.graph_width, ctx.row_height, ctx.dark);
     let kind = match item {
         GraphItem::Wip(_) => NodeKind::Wip,
         GraphItem::Stash(_) => NodeKind::Stash,
@@ -2319,13 +2352,20 @@ fn render_graph_cell(
             .absolute()
             .size_full(),
         )
-        .when_some(avatar, |this, avatar| {
+        .when_some(avatar.zip(attribution(item)), |this, (avatar, who)| {
+            // Los bots llevan un nodo cuadrado; las personas, redondo.
+            let corner = if who.bot { px(4.) } else { px(AVATAR) };
+            let tip: SharedString = who.text.into();
             let node = div()
+                .id(("graph-node", ix))
+                .tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
                 .absolute()
                 .left(node_x - px(AVATAR / 2.0))
                 .top(height / 2.0 - px(AVATAR / 2.0))
                 .size(px(AVATAR))
-                .rounded_full()
+                .rounded(corner)
                 .overflow_hidden()
                 .bg(node_color)
                 .border_2()
@@ -2339,12 +2379,42 @@ fn render_graph_cell(
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(gpui::black())
                     .child(initials),
+                NodeAvatar::Bot => node.child(
+                    Icon::new(IconName::Bot)
+                        .size(px(AVATAR - 6.))
+                        .text_color(gpui::black()),
+                ),
                 NodeAvatar::Image(image) => node.child(
                     gpui::img(image)
                         .size_full()
-                        .rounded_full()
+                        .rounded(corner)
                         .object_fit(gpui::ObjectFit::Cover),
                 ),
+            })
+            // Cuántas personas más firman el commit.
+            .when(who.others > 0, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(node_x + px(AVATAR / 2.0 - CO_AUTHORS * 0.6))
+                        .top(height / 2.0 + px(AVATAR / 2.0 - CO_AUTHORS * 0.7))
+                        .size(px(CO_AUTHORS))
+                        .rounded_full()
+                        .bg(background)
+                        .border_1()
+                        .border_color(node_color)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(7.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .debug_selector(move || format!("graph-co-authors-{ix}"))
+                        .child(if who.others > 9 {
+                            "+".to_owned()
+                        } else {
+                            format!("+{}", who.others)
+                        }),
+                )
             })
         })
 }
@@ -2463,6 +2533,7 @@ mod tests {
             author: who.clone(),
             committer: who,
             summary: "x".into(),
+            co_authors: Vec::new(),
         })
     }
 

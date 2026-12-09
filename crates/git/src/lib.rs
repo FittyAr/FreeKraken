@@ -43,7 +43,7 @@ pub use refs::{
 };
 pub use tag_version::{NextTags, next_tags};
 pub use text::{DecodedSides, decode_sides};
-pub use trailers::{Person, take_co_authors, with_co_authors};
+pub use trailers::{Person, is_bot, take_co_authors, with_co_authors};
 pub use worktree::{
     LineSide, WipFile, WipSide, WorkingStatus, change_blocks, changes_between, partial_patch,
     partial_patch_picks,
@@ -75,11 +75,20 @@ pub struct CommitInfo {
     pub committer: Signature,
     /// Primera línea del mensaje.
     pub summary: String,
+    /// Co-autores declarados con `Co-authored-by:`.
+    pub co_authors: Vec<Person>,
 }
 
 impl CommitInfo {
     pub fn is_merge(&self) -> bool {
         self.parents.len() > 1
+    }
+
+    /// Co-autores distintos del autor.
+    pub fn other_authors(&self) -> impl Iterator<Item = &Person> {
+        self.co_authors
+            .iter()
+            .filter(|p| !p.email.eq_ignore_ascii_case(&self.author.email))
     }
 }
 
@@ -89,8 +98,6 @@ pub struct CommitDetail {
     pub info: CommitInfo,
     /// Mensaje completo, sin la línea de resumen ni la línea en blanco que la sigue.
     pub body: String,
-    /// Co-autores declarados con `Co-authored-by:`.
-    pub co_authors: Vec<(String, String)>,
     /// Archivos cambiados respecto al primer padre (o al árbol vacío en la raíz).
     pub files: Vec<FileChange>,
     /// Notas del commit (`git notes`), una por ref de notes (GRAPH-22).
@@ -290,7 +297,7 @@ pub trait RepoReader: Send + Sync {
 }
 
 /// Extrae los `Co-authored-by: Nombre <email>` de un mensaje.
-pub fn parse_co_authors(message: &str) -> Vec<(String, String)> {
+pub fn parse_co_authors(message: &str) -> Vec<Person> {
     message
         .lines()
         .filter_map(|line| {
@@ -301,12 +308,7 @@ pub fn parse_co_authors(message: &str) -> Vec<(String, String)> {
             let value = value.trim();
             let open = value.rfind('<')?;
             let close = value.rfind('>')?;
-            (open < close).then(|| {
-                (
-                    value[..open].trim().to_owned(),
-                    value[open + 1..close].trim().to_owned(),
-                )
-            })
+            (open < close).then(|| Person::new(value[..open].trim(), value[open + 1..close].trim()))
         })
         .collect()
 }
@@ -348,8 +350,8 @@ mod tests {
         assert_eq!(
             parse_co_authors(msg),
             vec![
-                ("Luis Pérez".to_owned(), "luis@example.com".to_owned()),
-                ("Eva".to_owned(), "eva@x.y".to_owned()),
+                Person::new("Luis Pérez", "luis@example.com"),
+                Person::new("Eva", "eva@x.y"),
             ]
         );
     }

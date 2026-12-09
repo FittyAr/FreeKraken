@@ -36,10 +36,34 @@ impl Person {
         valid.then(|| Self::new(name, email))
     }
 
+    /// Cuenta automática: un bot del proveedor (`nombre[bot]`, los de
+    /// proyecto de GitLab) o una dirección que no es de nadie
+    /// (`noreply@…`).
+    pub fn is_bot(&self) -> bool {
+        is_bot(&self.name, &self.email)
+    }
+
     /// Mismo correo, sin distinguir mayúsculas.
     pub fn same_email(&self, other: &Person) -> bool {
         self.email.eq_ignore_ascii_case(&other.email)
     }
+}
+
+/// Como [`Person::is_bot`], con el nombre y el correo sueltos.
+pub fn is_bot(name: &str, email: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let local = email
+        .split_once('@')
+        .map_or(email, |(local, _)| local)
+        .to_ascii_lowercase();
+    let gitlab = ["project_", "group_"]
+        .iter()
+        .any(|prefix| local.starts_with(prefix))
+        && local.contains("_bot");
+    name.ends_with("[bot]")
+        || local.ends_with("[bot]")
+        || gitlab
+        || matches!(local.as_str(), "noreply" | "no-reply")
 }
 
 impl std::fmt::Display for Person {
@@ -142,6 +166,30 @@ mod tests {
             Person::new("Eva", "eva@x.y").to_string(),
             "Eva <eva@x.y>".to_owned()
         );
+    }
+
+    #[test]
+    fn bots_are_told_apart_from_people() {
+        for (name, email) in [
+            (
+                "dependabot[bot]",
+                "49699333+dependabot[bot]@users.noreply.github.com",
+            ),
+            (
+                "Actualizador",
+                "project_12_bot_3f@noreply.gitlab.example.com",
+            ),
+            ("Asistente", "noreply@example.com"),
+        ] {
+            assert!(is_bot(name, email), "{name}");
+        }
+        for (name, email) in [
+            ("Ana", "123+ana@users.noreply.github.com"),
+            ("Bot Martínez", "bot@example.com"),
+            ("Luis", "project_manager@example.com"),
+        ] {
+            assert!(!is_bot(name, email), "{name}");
+        }
     }
 
     #[test]

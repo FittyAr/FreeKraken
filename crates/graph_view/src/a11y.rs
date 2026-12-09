@@ -33,6 +33,18 @@ pub fn row_label(item: &GraphItem, labels: &[RefLabel], now: i64) -> String {
             ],
         ),
     };
+    let others: Vec<&str> = match item {
+        GraphItem::Commit(c) => c.other_authors().map(|p| p.name.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    let main = if others.is_empty() {
+        main
+    } else {
+        format!(
+            "{main} {}",
+            t_with("graph.a11y.co_authors", &[("names", &others.join(", "))])
+        )
+    };
     if labels.is_empty() {
         return main;
     }
@@ -80,6 +92,7 @@ mod tests {
             author: sig.clone(),
             committer: sig,
             summary: "Arregla el login".into(),
+            co_authors: Vec::new(),
         })
     }
 
@@ -102,6 +115,23 @@ mod tests {
         assert_eq!(
             row_label(&commit(2), &[], NOW),
             "Merge abababa: Arregla el login. Ana Prueba, 3 h."
+        );
+    }
+
+    #[test]
+    fn co_authors_are_named_once() {
+        freekraken_i18n::set_locale("es");
+        let GraphItem::Commit(mut info) = commit(1) else {
+            unreachable!()
+        };
+        info.co_authors = vec![
+            freekraken_git::Person::new("Luis", "luis@example.com"),
+            // El autor repetido como co-autor no se cuenta.
+            freekraken_git::Person::new("Ana", "ANA@example.com"),
+        ];
+        assert_eq!(
+            row_label(&GraphItem::Commit(info), &[], NOW),
+            "Commit abababa: Arregla el login. Ana Prueba, 3 h. Con Luis."
         );
     }
 

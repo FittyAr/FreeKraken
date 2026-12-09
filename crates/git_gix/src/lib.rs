@@ -13,6 +13,8 @@ mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{PoisonError, RwLock};
+use std::time::SystemTime;
 
 use freekraken_git::{
     Blame, Branch, CommitDetail, CommitInfo, FileChange, FileDiff, FileRevision, FileStatus,
@@ -31,8 +33,57 @@ const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Repo abierto con gitoxide.
 pub struct GixRepo {
-    repo: gix::ThreadSafeRepository,
+    open: RwLock<Open>,
     info: RepoInfo,
+}
+
+/// El repo y la huella de los archivos de configuración con los que se
+/// abrió: gix los lee una sola vez, así que hay que volver a abrirlo cuando
+/// cambian (un remoto o un upstream nuevos, por ejemplo).
+#[derive(Clone)]
+struct Open {
+    repo: gix::ThreadSafeRepository,
+    config: ConfigStamp,
+}
+
+/// Archivos de configuración con su fecha y tamaño (`None`: no existe).
+type ConfigStamp = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
+
+impl Open {
+    fn new(repo: gix::Repository) -> Self {
+        let mut paths: Vec<PathBuf> = repo
+            .config_snapshot()
+            .sections()
+            .filter_map(|section| section.meta().path.clone())
+            .collect();
+        // Estos dos pueden crearse más tarde.
+        paths.push(repo.common_dir().join("config"));
+        paths.push(repo.git_dir().join("config.worktree"));
+        paths.sort();
+        paths.dedup();
+        let config = paths
+            .into_iter()
+            .map(|path| {
+                let stamp = file_stamp(&path);
+                (path, stamp)
+            })
+            .collect();
+        Self {
+            repo: repo.into_sync(),
+            config,
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.config
+            .iter()
+            .all(|(path, stamp)| file_stamp(path) == *stamp)
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = path.metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl std::fmt::Debug for GixRepo {
@@ -69,7 +120,7 @@ impl GixRepo {
             is_shallow: repo.is_shallow().unwrap_or(false),
         };
         Ok(Self {
-            repo: repo.into_sync(),
+            open: RwLock::new(Open::new(repo)),
             info,
         })
     }
@@ -85,7 +136,17 @@ impl GixRepo {
     }
 
     fn local(&self) -> gix::Repository {
-        let mut repo = self.repo.to_thread_local();
+        let open = self
+            .open
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut repo = open.repo.to_thread_local();
+        // Si la configuración está a medio escribir, se sigue con la anterior.
+        if !open.is_current() && repo.reload().is_ok() {
+            let fresh = Open::new(repo.clone());
+            *self.open.write().unwrap_or_else(PoisonError::into_inner) = fresh;
+        }
         repo.object_cache_size_if_unset(OBJECT_CACHE_BYTES);
         repo
     }
@@ -157,6 +218,7 @@ fn commit_info(commit: &gix::Commit<'_>) -> Result<CommitInfo> {
         author: signature(decoded.author().map_err(be)?),
         committer: signature(decoded.committer().map_err(be)?),
         summary: summary.to_owned(),
+        co_authors: parse_co_authors(&message),
     })
 }
 
@@ -327,7 +389,6 @@ impl RepoReader for GixRepo {
         let (_, body) = split_message(&message);
         let files = changed_files(&repo, &commit)?;
         Ok(CommitDetail {
-            co_authors: parse_co_authors(&message),
             body: body.to_owned(),
             info,
             files,

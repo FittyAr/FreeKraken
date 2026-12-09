@@ -2012,7 +2012,7 @@ impl DiffView {
             })
             .collect();
         let this = cx.entity().downgrade();
-        let render: MarkerRender = Rc::new(move |marker, _, _| {
+        let render: MarkerRender = Rc::new(move |marker, _, cx| {
             let block = positions.iter().position(|p| p == marker.position());
             let menu_view = this.clone();
             let this = this.clone();
@@ -2032,6 +2032,8 @@ impl DiffView {
             // En el carril solo cabe un botón: el resto va en su menú.
             div()
                 .id(("wip-block-menu", block))
+                // El menú no hereda la letra del código.
+                .font_family(cx.theme().font_family.clone())
                 .child(button)
                 .context_menu(move |popup, _, _| block_menu(&menu_view, block, popup))
                 .into_any_element()

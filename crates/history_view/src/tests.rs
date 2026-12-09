@@ -30,6 +30,7 @@ fn commit(n: u8, time: i64) -> CommitInfo {
         author: sig.clone(),
         committer: sig,
         summary: format!("commit {n}"),
+        co_authors: Vec::new(),
     }
 }
 

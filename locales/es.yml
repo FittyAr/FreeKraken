@@ -133,6 +133,8 @@ right:
   show_less: "Mostrar menos"
   merged_pull: "Fusionado en el PR"
   notes: "Notas (%{name})"
+  bot: "Bot"
+  bot_tip: "Cuenta automática: no es una persona"
 empty:
   title: "No hay repositorios abiertos"
   title_more: "Abrir otro repositorio"
@@ -217,6 +219,7 @@ graph:
     commit: "Commit %{sha}: %{message}. %{author}, %{when}."
     merge: "Merge %{sha}: %{message}. %{author}, %{when}."
     stash: "Stash: %{message}, %{when}."
+    co_authors: "Con %{names}."
     refs: "Referencias: %{refs}."
     ref_head: "HEAD desacoplado %{name}"
     ref_current: "rama actual %{name}"
@@ -237,6 +240,8 @@ graph:
   hide_notes: "Ocultar las marcas de notas"
   prefetch_ref: "«%{name}»: lo que `git maintenance` trajo en segundo plano, sin mover la rama remota."
   notes_ref: "Este commit tiene una nota (%{name}). Se ve en el detalle del commit."
+  node_bot: "%{name} (cuenta automática)"
+  node_with: "Con %{names}"
 
 errors:
   not_a_repo: "%{path} no es un repositorio Git"

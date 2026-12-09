@@ -133,6 +133,8 @@ right:
   show_less: "Show less"
   merged_pull: "Merged in pull request"
   notes: "Notes (%{name})"
+  bot: "Bot"
+  bot_tip: "Automated account: not a person"
 empty:
   title: "No repositories open"
   title_more: "Open another repository"
@@ -217,6 +219,7 @@ graph:
     commit: "Commit %{sha}: %{message}. %{author}, %{when}."
     merge: "Merge %{sha}: %{message}. %{author}, %{when}."
     stash: "Stash: %{message}, %{when}."
+    co_authors: "With %{names}."
     refs: "References: %{refs}."
     ref_head: "detached HEAD %{name}"
     ref_current: "current branch %{name}"
@@ -237,6 +240,8 @@ graph:
   hide_notes: "Hide note markers"
   prefetch_ref: "“%{name}”: what `git maintenance` fetched in the background, without moving the remote branch."
   notes_ref: "This commit has a note (%{name}). It shows in the commit details."
+  node_bot: "%{name} (automated account)"
+  node_with: "With %{names}"
 
 errors:
   not_a_repo: "%{path} is not a Git repository"

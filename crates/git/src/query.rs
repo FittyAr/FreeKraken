@@ -299,6 +299,7 @@ mod tests {
             author: sig.clone(),
             committer: sig,
             summary: summary.into(),
+            co_authors: Vec::new(),
         }
     }
 

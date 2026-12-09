@@ -123,16 +123,15 @@ impl Workspace {
             Some(tab) => {
                 let source = tab.commit.co_authors.avatars.clone();
                 let provider = hosting.map_or_else(Vec::new, |h| h.people.clone());
-                detail
-                    .co_authors
+                info.co_authors
                     .iter()
-                    .map(|(name, email)| {
-                        let person = freekraken_git::Person::new(name.clone(), email.clone());
+                    .map(|person| {
                         h_flex()
                             .gap_1p5()
                             .text_xs()
-                            .child(source.render_with(&person, &provider, gpui::px(16.), cx))
-                            .child(format!("{name} <{email}>"))
+                            .child(source.render_with(person, &provider, gpui::px(16.), cx))
+                            .child(div().min_w_0().truncate().child(person.to_string()))
+                            .when(person.is_bot(), |this| this.child(bot_badge(cx)))
                             .into_any_element()
                     })
                     .collect()
@@ -259,7 +258,7 @@ impl Workspace {
                     cx,
                 ))
             })
-            .when(!detail.co_authors.is_empty(), |this| {
+            .when(!info.co_authors.is_empty(), |this| {
                 this.child(
                     v_flex()
                         .gap_1()
@@ -643,6 +642,25 @@ fn signature_badge(signature: &SignatureStatus, cx: &App) -> impl IntoElement {
         })
 }
 
+/// Marca de una cuenta automática (GRAPH-20).
+fn bot_badge(cx: &App) -> impl IntoElement {
+    h_flex()
+        .id("bot-badge")
+        .flex_shrink_0()
+        .gap_0p5()
+        .px_1()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::Bot).xsmall())
+        .child(t("right.bot"))
+        .tooltip(|window, cx| {
+            gpui::component::tooltip::Tooltip::new(t("right.bot_tip")).build(window, cx)
+        })
+}
+
 fn signature_row(
     title: &str,
     sig: &Signature,
@@ -654,9 +672,17 @@ fn signature_row(
             v_flex()
                 .min_w_0()
                 .child(
-                    div()
-                        .truncate()
-                        .child(format!("{} <{}>", sig.name, sig.email)),
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{} <{}>", sig.name, sig.email)),
+                        )
+                        .when(freekraken_git::is_bot(&sig.name, &sig.email), |this| {
+                            this.child(bot_badge(cx))
+                        }),
                 )
                 .child(
                     div()

@@ -135,6 +135,28 @@ fn reads_upstream_and_ahead_behind() {
     assert!(refs.remotes[0].url.is_some());
 }
 
+/// Un remoto o un upstream puestos con el repo ya abierto se ven sin
+/// volver a abrirlo.
+#[test]
+fn config_changes_are_seen_without_reopening() {
+    let remote = TestRepo::bare();
+    let repo = history();
+    let gix = open(&repo);
+    assert!(gix.refs().unwrap().remotes.is_empty());
+
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    repo.git(&["push", "--quiet", "-u", "origin", "main"]);
+    let refs = gix.refs().unwrap();
+    assert_eq!(refs.remotes.len(), 1);
+    let main = refs.branches.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+
+    repo.git(&["branch", "--unset-upstream", "main"]);
+    let refs = gix.refs().unwrap();
+    let main = refs.branches.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream, None);
+}
+
 #[test]
 fn counts_commits_between_branches_and_reads_config() {
     let repo = history();
@@ -249,8 +271,8 @@ fn commit_detail_lists_files_with_stats() {
         "Cuerpo largo.\n\nCo-authored-by: Luis <luis@example.com>"
     );
     assert_eq!(
-        detail.co_authors,
-        vec![("Luis".to_owned(), "luis@example.com".to_owned())]
+        detail.info.co_authors,
+        vec![freekraken_git::Person::new("Luis", "luis@example.com")]
     );
     let files: Vec<_> = detail
         .files

@@ -122,17 +122,10 @@ fn create_link(target: &[u8], path: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_file(String::from_utf8_lossy(target).as_ref(), path)
 }
 
+#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-        Ok(())
-    }
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 impl GitCli {
@@ -454,6 +447,7 @@ impl GitCli {
                 std::fs::remove_file(&full)?;
             }
             std::fs::write(&full, bytes)?;
+            #[cfg(unix)]
             set_mode(&full, content.mode)?;
         }
         Ok(())

@@ -209,7 +209,7 @@ impl Workspace {
             };
             dialog
                 .title(t("checkout.title"))
-                .w(gpui::px(460.))
+                .w(gpui::px(600.))
                 .child(div().text_sm().child(t("checkout.body")))
                 .footer(
                     h_flex()
