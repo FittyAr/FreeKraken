@@ -1214,11 +1214,14 @@ fn groups_clone_in_bulk_and_terminals_close_together(cx: &mut TestAppContext) {
     assert_eq!(summary.failed.len(), 1);
     let cloned = parent.path().join(upstream.path().file_name().unwrap());
     assert!(cloned.join(".git").is_dir());
+    // Se guarda con la ruta con la que se abre (en Windows, sin nombres
+    // cortos), para que abrirlo no añada otra entrada.
+    let canonical = dunce::canonicalize(&cloned).unwrap();
     let known = ws.read_with(h.cx, |w, _| w.known_repos().to_vec());
     assert!(
         known
             .iter()
-            .any(|r| std::path::Path::new(&r.path) == cloned && r.in_group("Nuevo"))
+            .any(|r| std::path::Path::new(&r.path) == canonical && r.in_group("Nuevo"))
     );
 
     // «Matar todas» cierra las terminales de la pestaña y oculta el panel.
