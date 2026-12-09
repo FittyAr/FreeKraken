@@ -77,6 +77,7 @@ fn pull_of(v: &Value) -> PullRequest {
             .iter()
             .map(|r| r.string("/display_name"))
             .collect(),
+        assignees: Vec::new(),
         author_avatar: v.opt_string("/author/links/avatar/href"),
     }
 }
@@ -685,6 +686,25 @@ impl Host for Bitbucket {
         }
         if let Some(text) = &update.body {
             body.insert("description".into(), text.clone().into());
+        }
+        if let Some(branch) = &update.target_branch {
+            body.insert(
+                "destination".into(),
+                json!({ "branch": { "name": branch } }),
+            );
+        }
+        if let Some(draft) = update.draft {
+            body.insert("draft".into(), draft.into());
+        }
+        if let Some(names) = &update.reviewers {
+            let mut reviewers = Vec::new();
+            for name in names {
+                let user = self
+                    .assignee(repo, std::slice::from_ref(name))
+                    .ok_or_else(|| HostError::UnknownUser(name.clone()))?;
+                reviewers.push(user);
+            }
+            body.insert("reviewers".into(), Value::Array(reviewers));
         }
         let mut v = if body.is_empty() {
             None

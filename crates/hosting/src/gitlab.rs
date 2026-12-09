@@ -50,6 +50,9 @@ fn regex_rule(v: &Value, key: &str, negate: bool) -> Option<RulePattern> {
     })
 }
 
+/// Prefijos del título que marcan un borrador; el primero es el que se pone.
+const DRAFT_PREFIXES: &[&str] = &["Draft:", "[Draft]", "(Draft)"];
+
 pub(crate) struct GitLab {
     http: Http,
     host: String,
@@ -107,6 +110,11 @@ fn mr_of(v: &Value) -> PullRequest {
         labels: labels(v),
         reviewers: v
             .list("/reviewers")
+            .iter()
+            .map(|r| r.string("/username"))
+            .collect(),
+        assignees: v
+            .list("/assignees")
             .iter()
             .map(|r| r.string("/username"))
             .collect(),
@@ -327,7 +335,7 @@ impl Host for GitLab {
 
     fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest> {
         let title = if new.draft {
-            format!("Draft: {}", new.title)
+            crate::draft_title(&new.title, DRAFT_PREFIXES, true)
         } else {
             new.title.clone()
         };
@@ -471,11 +479,42 @@ impl Host for GitLab {
                 if open { "reopen" } else { "close" }.into(),
             );
         }
-        let v = self.http.send(
-            "PUT",
-            &Self::project(repo, &format!("merge_requests/{number}")),
-            &Value::Object(body),
-        )?;
+        let path = Self::project(repo, &format!("merge_requests/{number}"));
+        if let Some(branch) = &update.target_branch {
+            body.insert("target_branch".into(), branch.clone().into());
+        }
+        if let Some(draft) = update.draft {
+            let title = match &update.title {
+                Some(title) => title.clone(),
+                None => self.http.get(&path, &[])?.string("/title"),
+            };
+            let title = crate::draft_title(&title, DRAFT_PREFIXES, draft);
+            body.insert("title".into(), title.into());
+        }
+        if let Some(labels) = &update.labels {
+            body.insert("labels".into(), labels.join(",").into());
+        }
+        for (key, names) in [
+            ("reviewer_ids", &update.reviewers),
+            ("assignee_ids", &update.assignees),
+        ] {
+            if let Some(names) = names {
+                let mut ids = Vec::new();
+                for name in names {
+                    let id = self.user_ids(std::slice::from_ref(name));
+                    if id.is_empty() {
+                        return Err(HostError::UnknownUser(name.clone()));
+                    }
+                    ids.extend(id);
+                }
+                // El 0 es «nadie»: una lista vacía se ignora.
+                if ids.is_empty() {
+                    ids.push(0);
+                }
+                body.insert(key.into(), json!(ids));
+            }
+        }
+        let v = self.http.send("PUT", &path, &Value::Object(body))?;
         Ok(mr_of(&v))
     }
 

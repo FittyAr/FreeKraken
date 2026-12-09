@@ -59,6 +59,7 @@ mod plugin_panel;
 mod plugins;
 mod preferences;
 mod profiles;
+mod pull_edit;
 mod pull_extras;
 mod pull_groups;
 mod pull_stack;

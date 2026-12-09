@@ -106,6 +106,19 @@ impl ProviderKind {
         }
     }
 
+    /// Si los PRs se asignan a personas, además de tener revisores.
+    pub fn pulls_have_assignees(self) -> bool {
+        matches!(
+            self,
+            ProviderKind::GitHub | ProviderKind::GitLab | ProviderKind::Gitea
+        )
+    }
+
+    /// Si los PRs llevan etiquetas.
+    pub fn pulls_have_labels(self) -> bool {
+        self.pulls_have_assignees() || self == ProviderKind::AzureDevOps
+    }
+
     /// Host público por defecto (vacío si el proveedor solo existe como
     /// instalación propia).
     pub fn default_host(self) -> &'static str {
@@ -199,6 +212,9 @@ pub enum HostError {
     Status { code: u16, message: String },
     #[error("respuesta inesperada del proveedor: {0}")]
     Parse(String),
+    /// Nadie del proyecto se llama así en el proveedor.
+    #[error("no se encuentra a «{0}» en el proveedor")]
+    UnknownUser(String),
     #[error("este proveedor no lo permite")]
     Unsupported,
     #[error("no hay token guardado para la cuenta")]
@@ -413,6 +429,8 @@ pub struct PullRequest {
     pub updated: i64,
     pub labels: Vec<String>,
     pub reviewers: Vec<String>,
+    #[serde(default)]
+    pub assignees: Vec<String>,
     /// Avatar del autor en el proveedor.
     #[serde(default)]
     pub author_avatar: Option<String>,
@@ -727,6 +745,43 @@ pub struct PullUpdate {
     pub body: Option<String>,
     /// `Some(false)` lo cierra sin fusionar; `Some(true)` lo reabre.
     pub open: Option<bool>,
+    /// Rama destino.
+    pub target_branch: Option<String>,
+    pub draft: Option<bool>,
+    /// Listas completas: quien no esté se quita.
+    pub reviewers: Option<Vec<String>>,
+    pub assignees: Option<Vec<String>>,
+    pub labels: Option<Vec<String>>,
+}
+
+/// Lo que hay que añadir y lo que hay que quitar para pasar de `current` a
+/// `wanted`.
+pub(crate) fn list_changes(current: &[String], wanted: &[String]) -> (Vec<String>, Vec<String>) {
+    let missing = |from: &[String], of: &[String]| -> Vec<String> {
+        from.iter()
+            .filter(|x| !of.iter().any(|y| y.eq_ignore_ascii_case(x)))
+            .cloned()
+            .collect()
+    };
+    (missing(wanted, current), missing(current, wanted))
+}
+
+/// Título con el prefijo de borrador del proveedor, o sin ninguno de
+/// `prefixes`.
+pub(crate) fn draft_title(title: &str, prefixes: &[&str], draft: bool) -> String {
+    let mut bare = title.trim();
+    while let Some(rest) = prefixes.iter().find_map(|p| {
+        bare.get(..p.len())
+            .filter(|head| head.eq_ignore_ascii_case(p))
+            .map(|_| bare[p.len()..].trim_start())
+    }) {
+        bare = rest;
+    }
+    if draft {
+        format!("{} {bare}", prefixes[0])
+    } else {
+        bare.to_owned()
+    }
 }
 
 /// Cliente del proveedor de `account` con `token`.

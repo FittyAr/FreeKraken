@@ -538,6 +538,7 @@ mod tests {
             updated: 0,
             labels: Vec::new(),
             reviewers: Vec::new(),
+            assignees: Vec::new(),
             author_avatar: None,
         }
     }

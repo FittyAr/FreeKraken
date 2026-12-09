@@ -13,6 +13,8 @@ use crate::{BranchRules, CheckStep, PatternOperator, ReviewComment, RulePattern}
 
 pub(crate) struct GitHub {
     http: Http,
+    /// Dirección de GraphQL: en un servidor propio no cuelga de la de REST.
+    graphql: String,
     host: String,
 }
 
@@ -84,6 +86,11 @@ pub(crate) fn pull_of(v: &Value) -> PullRequest {
             .iter()
             .map(|r| r.string("/login"))
             .collect(),
+        assignees: v
+            .list("/assignees")
+            .iter()
+            .map(|u| u.string("/login"))
+            .collect(),
         author_avatar: v.opt_string("/user/avatar_url"),
     }
 }
@@ -136,12 +143,32 @@ pub(crate) fn issue_patch(update: &IssueUpdate) -> Value {
 
 /// Cuerpo de `PATCH pulls/N` (GitHub y Gitea).
 pub(crate) fn pull_patch(update: &PullUpdate) -> Value {
-    issue_patch(&IssueUpdate {
+    let mut body = issue_patch(&IssueUpdate {
         title: update.title.clone(),
         body: update.body.clone(),
         open: update.open,
         assignees: None,
-    })
+    });
+    if let Some(base) = &update.target_branch {
+        body["base"] = base.clone().into();
+    }
+    body
+}
+
+/// Pide y retira revisiones hasta que solo queden `wanted` (GitHub y Gitea).
+pub(crate) fn set_reviewers(
+    http: &Http,
+    path: &str,
+    current: &[String],
+    wanted: &[String],
+) -> Result<()> {
+    let (add, remove) = crate::list_changes(current, wanted);
+    for (method, names) in [("POST", add), ("DELETE", remove)] {
+        if !names.is_empty() {
+            http.send(method, path, &json!({ "reviewers": names }))?;
+        }
+    }
+    Ok(())
 }
 
 /// Ruta para crear un repo (GitHub y Gitea): en una organización o en la
@@ -276,14 +303,40 @@ pub(crate) fn pull_head(new: &NewPullRequest) -> String {
 
 impl GitHub {
     pub(crate) fn new(account: &Account, token: &str) -> Self {
+        let base = api_base(account);
+        let graphql = format!("{}/graphql", base.trim_end_matches("/v3"));
         Self {
-            http: Http::new(api_base(account), Auth::Bearer(token.to_owned())),
+            http: Http::new(base, Auth::Bearer(token.to_owned())),
+            graphql,
             host: account.host.clone(),
         }
     }
 
     fn repo_path(repo: &RepoRef, rest: &str) -> String {
         format!("repos/{}/{}/{rest}", repo.owner, repo.name)
+    }
+
+    /// Pasa un PR a borrador o a listo para revisar: solo está en GraphQL.
+    fn set_draft(&self, node_id: &str, draft: bool) -> Result<()> {
+        let mutation = if draft {
+            "convertPullRequestToDraft"
+        } else {
+            "markPullRequestReadyForReview"
+        };
+        let query = format!(
+            "mutation($id: ID!) {{ {mutation}(input: {{ pullRequestId: $id }}) \
+             {{ pullRequest {{ id }} }} }}"
+        );
+        let v = self.http.send(
+            "POST",
+            &self.graphql,
+            &json!({ "query": query, "variables": { "id": node_id } }),
+        )?;
+        // GraphQL responde 200 también cuando falla.
+        match v.str_at("/errors/0/message") {
+            Some(message) => Err(HostError::Parse(message.to_owned())),
+            None => Ok(()),
+        }
     }
 }
 
@@ -517,11 +570,40 @@ impl Host for GitHub {
         number: u64,
         update: &PullUpdate,
     ) -> Result<PullRequest> {
-        let v = self.http.send(
-            "PATCH",
-            &Self::repo_path(repo, &format!("pulls/{number}")),
-            &pull_patch(update),
-        )?;
+        let path = Self::repo_path(repo, &format!("pulls/{number}"));
+        let fields = pull_patch(update);
+        let mut v = if fields.as_object().is_some_and(serde_json::Map::is_empty) {
+            self.http.get(&path, &[])?
+        } else {
+            self.http.send("PATCH", &path, &fields)?
+        };
+        // Etiquetas, asignados, revisores y borrador van cada uno por su
+        // lado.
+        let before = pull_of(&v);
+        let issue = |rest: &str| Self::repo_path(repo, &format!("issues/{number}{rest}"));
+        let mut changed = false;
+        if let Some(labels) = &update.labels {
+            self.http
+                .send("PUT", &issue("/labels"), &json!({ "labels": labels }))?;
+            changed = true;
+        }
+        if let Some(assignees) = &update.assignees {
+            self.http
+                .send("PATCH", &issue(""), &json!({ "assignees": assignees }))?;
+            changed = true;
+        }
+        if let Some(reviewers) = &update.reviewers {
+            let path = format!("{path}/requested_reviewers");
+            set_reviewers(&self.http, &path, &before.reviewers, reviewers)?;
+            changed = true;
+        }
+        if let Some(draft) = update.draft.filter(|d| *d != before.draft) {
+            self.set_draft(&v.string("/node_id"), draft)?;
+            changed = true;
+        }
+        if changed {
+            v = self.http.get(&path, &[])?;
+        }
         Ok(pull_of(&v))
     }
 

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::ServerInfo;
 use crate::github::{
     comment_of, create_repo_body, create_repo_path, issue_of, issue_patch, pull_of, pull_patch,
-    repo_of, review_of, user_of,
+    repo_of, review_of, set_reviewers, user_of,
 };
 use crate::http::{Auth, Http, Json as _, Paging};
 use crate::{
@@ -14,6 +14,9 @@ use crate::{
 };
 use crate::{AccountItems, Comment, IssueUpdate, NewRepo, PullUpdate, Review, ReviewVerdict};
 use crate::{BranchRules, CheckStep, HostError, ReviewComment, timestamp};
+
+/// Prefijos del título que marcan un borrador; el primero es el que se pone.
+const DRAFT_PREFIXES: &[&str] = &["WIP:", "[WIP]"];
 
 pub(crate) struct Gitea {
     http: Http,
@@ -61,6 +64,32 @@ impl Gitea {
 
     fn repo_path(repo: &RepoRef, rest: &str) -> String {
         format!("repos/{}/{}/{rest}", repo.owner, repo.name)
+    }
+
+    /// Identificadores de las etiquetas, del repo o de su organización: la
+    /// API no las acepta por nombre. Las que no existen se omiten.
+    fn label_ids(&self, repo: &RepoRef, names: &[String]) -> Result<Vec<u64>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut known = self
+            .http
+            .get_all(&Self::repo_path(repo, "labels"), &[], Paging::Link)?;
+        // Un usuario no tiene etiquetas de organización: falla y no importa.
+        known.extend(
+            self.http
+                .get_all(&format!("orgs/{}/labels", repo.owner), &[], Paging::Link)
+                .unwrap_or_default(),
+        );
+        Ok(names
+            .iter()
+            .filter_map(|name| {
+                known
+                    .iter()
+                    .find(|l| l.string("/name").eq_ignore_ascii_case(name))?
+                    .u64_at("/id")
+            })
+            .collect())
     }
 }
 
@@ -187,23 +216,25 @@ impl Host for Gitea {
     fn create_pull_request(&self, repo: &RepoRef, new: &NewPullRequest) -> Result<PullRequest> {
         // Los borradores en Gitea se marcan con el prefijo del título.
         let title = if new.draft {
-            format!("WIP: {}", new.title)
+            crate::draft_title(&new.title, DRAFT_PREFIXES, true)
         } else {
             new.title.clone()
         };
-        let v = self.http.send(
-            "POST",
-            &Self::repo_path(repo, "pulls"),
-            // `assignees` va en la creación: Gitea lo acepta en los PRs igual
-            // que en las issues.
-            &json!({
-                "title": title,
-                "body": new.body,
-                "head": crate::github::pull_head(new),
-                "base": new.target_branch,
-                "assignees": new.assignees,
-            }),
-        )?;
+        // `assignees` va en la creación: Gitea lo acepta en los PRs igual
+        // que en las issues.
+        let mut body = json!({
+            "title": title,
+            "body": new.body,
+            "head": crate::github::pull_head(new),
+            "base": new.target_branch,
+            "assignees": new.assignees,
+        });
+        if !new.labels.is_empty() {
+            body["labels"] = json!(self.label_ids(repo, &new.labels)?);
+        }
+        let v = self
+            .http
+            .send("POST", &Self::repo_path(repo, "pulls"), &body)?;
         let pr = pull_of(&v);
         if !new.reviewers.is_empty() {
             self.http.send(
@@ -366,11 +397,13 @@ impl Host for Gitea {
     }
 
     fn create_issue(&self, repo: &RepoRef, new: &NewIssue) -> Result<Issue> {
-        let v = self.http.send(
-            "POST",
-            &Self::repo_path(repo, "issues"),
-            &json!({ "title": new.title, "body": new.body, "assignees": new.assignees }),
-        )?;
+        let mut body = json!({ "title": new.title, "body": new.body, "assignees": new.assignees });
+        if !new.labels.is_empty() {
+            body["labels"] = json!(self.label_ids(repo, &new.labels)?);
+        }
+        let v = self
+            .http
+            .send("POST", &Self::repo_path(repo, "issues"), &body)?;
         Ok(issue_of(&v))
     }
 
@@ -412,11 +445,32 @@ impl Host for Gitea {
         number: u64,
         update: &PullUpdate,
     ) -> Result<PullRequest> {
-        let v = self.http.send(
-            "PATCH",
-            &Self::repo_path(repo, &format!("pulls/{number}")),
-            &pull_patch(update),
-        )?;
+        let path = Self::repo_path(repo, &format!("pulls/{number}"));
+        let mut fields = pull_patch(update);
+        if let Some(assignees) = &update.assignees {
+            fields["assignees"] = json!(assignees);
+        }
+        if let Some(labels) = &update.labels {
+            fields["labels"] = json!(self.label_ids(repo, labels)?);
+        }
+        if let Some(draft) = update.draft {
+            let title = match &update.title {
+                Some(title) => title.clone(),
+                None => self.http.get(&path, &[])?.string("/title"),
+            };
+            fields["title"] = crate::draft_title(&title, DRAFT_PREFIXES, draft).into();
+        }
+        let mut v = if fields.as_object().is_some_and(serde_json::Map::is_empty) {
+            self.http.get(&path, &[])?
+        } else {
+            self.http.send("PATCH", &path, &fields)?
+        };
+        if let Some(reviewers) = &update.reviewers {
+            let current = pull_of(&v).reviewers;
+            let reviewers_path = format!("{path}/requested_reviewers");
+            set_reviewers(&self.http, &reviewers_path, &current, reviewers)?;
+            v = self.http.get(&path, &[])?;
+        }
         Ok(pull_of(&v))
     }
 

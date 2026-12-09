@@ -2218,3 +2218,107 @@ fn gitea_action_steps() {
         Err(HostError::Unsupported)
     );
 }
+
+#[test]
+fn pull_request_people_labels_target_and_draft_can_change() {
+    use crate::PullUpdate;
+    use serde_json::json;
+
+    let names = |list: &[&str]| Some(list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+    let update = PullUpdate {
+        target_branch: Some("estable".into()),
+        draft: Some(false),
+        reviewers: names(&["eva"]),
+        assignees: names(&["luis"]),
+        labels: names(&["ui"]),
+        ..PullUpdate::default()
+    };
+
+    // GitHub: cada cosa por su ruta y el borrador por GraphQL.
+    let s = MockServer::start();
+    let pull = r#"{"number":3,"node_id":"PR_x","title":"t","state":"open","draft":true,
+        "user":{"login":"yo"},"requested_reviewers":[{"login":"ana"}],"html_url":"u"}"#;
+    s.route("PATCH", "/repos/o/r/pulls/3", 200, pull);
+    s.route("GET", "/repos/o/r/pulls/3", 200, pull);
+    s.route("PUT", "/repos/o/r/issues/3/labels", 200, "[]");
+    s.route("PATCH", "/repos/o/r/issues/3", 200, "{}");
+    s.route("POST", "/repos/o/r/pulls/3/requested_reviewers", 201, "{}");
+    s.route(
+        "DELETE",
+        "/repos/o/r/pulls/3/requested_reviewers",
+        200,
+        "{}",
+    );
+    s.route("POST", "/graphql", 200, r#"{"data":{}}"#);
+    connect(&account(ProviderKind::GitHub, &s), "t")
+        .update_pull_request(&repo(ProviderKind::GitHub, "o", "r"), 3, &update)
+        .unwrap();
+    assert_eq!(
+        sent_to(&s, "PATCH", "/repos/o/r/pulls/3"),
+        json!({ "base": "estable" })
+    );
+    let reviewers = "/repos/o/r/pulls/3/requested_reviewers";
+    assert_eq!(
+        sent_to(&s, "POST", reviewers),
+        json!({ "reviewers": ["eva"] })
+    );
+    assert_eq!(
+        sent_to(&s, "DELETE", reviewers),
+        json!({ "reviewers": ["ana"] })
+    );
+    assert_eq!(
+        sent_to(&s, "PUT", "/repos/o/r/issues/3/labels"),
+        json!({ "labels": ["ui"] })
+    );
+    assert!(
+        sent_to(&s, "POST", "/graphql")["query"]
+            .as_str()
+            .unwrap()
+            .contains("markPullRequestReadyForReview")
+    );
+
+    // Gitea: las etiquetas por identificador y el borrador en el título.
+    let s = MockServer::start();
+    let pull = r#"{"number":3,"title":"WIP: t","state":"open","user":{"login":"yo"},
+        "requested_reviewers":[{"login":"eva"}],"html_url":"u"}"#;
+    s.route("PATCH", "/repos/o/r/pulls/3", 200, pull);
+    s.route("GET", "/repos/o/r/pulls/3", 200, pull);
+    s.route("GET", "/repos/o/r/labels", 200, r#"[{"id":8,"name":"ui"}]"#);
+    connect(&account(ProviderKind::Gitea, &s), "t")
+        .update_pull_request(&repo(ProviderKind::Gitea, "o", "r"), 3, &update)
+        .unwrap();
+    assert_eq!(
+        sent_to(&s, "PATCH", "/repos/o/r/pulls/3"),
+        json!({ "base": "estable", "assignees": ["luis"], "labels": [8], "title": "t" })
+    );
+
+    // GitLab: todo en una llamada; quitar a todos es el 0.
+    let s = MockServer::start();
+    s.route("GET", "/users", 200, r#"[{"id":4,"username":"eva"}]"#);
+    let mr =
+        r#"{"iid":5,"title":"Draft: t","state":"opened","author":{"username":"yo"},"web_url":"w"}"#;
+    s.route("GET", "/projects/g%2Fapp/merge_requests/5", 200, mr);
+    s.route("PUT", "/projects/g%2Fapp/merge_requests/5", 200, mr);
+    let edit = PullUpdate {
+        assignees: names(&[]),
+        ..update.clone()
+    };
+    connect(&account(ProviderKind::GitLab, &s), "t")
+        .update_pull_request(&repo(ProviderKind::GitLab, "g", "app"), 5, &edit)
+        .unwrap();
+    assert_eq!(
+        sent_to(&s, "PUT", "/projects/g%2Fapp/merge_requests/5"),
+        json!({
+            "target_branch": "estable", "title": "t", "labels": "ui",
+            "reviewer_ids": [4], "assignee_ids": [0],
+        })
+    );
+}
+
+#[test]
+fn draft_prefixes_are_added_once_and_removed() {
+    let marks = ["Draft:", "[Draft]"];
+    assert_eq!(crate::draft_title("draft: x", &marks, true), "Draft: x");
+    assert_eq!(crate::draft_title("[Draft] Draft: x", &marks, false), "x");
+    assert_eq!(crate::draft_title("Ñu", &marks, true), "Draft: Ñu");
+}

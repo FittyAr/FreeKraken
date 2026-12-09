@@ -1265,6 +1265,7 @@ issues:
   unsupported: "%{provider} no ofrece issues para este repositorio: el gestor de issues está desactivado o el servicio no lo admite."
   new_on_provider: "Nueva issue en %{provider}"
 
+  no_body: "Sin descripción"
 pulls:
   body: "Descripción"
   branches: "%{author} quiere fusionar %{source} en %{target}"
@@ -1367,6 +1368,9 @@ pulls:
   suggestions_push_body: "El commit con las sugerencias está en %{branch}. Publica la rama para que el pull request las recoja."
   suggestions_push_ok: "Publicar la rama"
 
+  draft_state: "Borrador: todavía no está listo para revisar"
+  draft_badge: "Borrador"
+  reviewed_by: "Revisan: %{names}"
 launchpad:
   title: "Launchpad"
   all: "Todo"

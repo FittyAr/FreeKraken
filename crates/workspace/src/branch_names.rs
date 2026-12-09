@@ -362,6 +362,7 @@ mod tests {
             updated: 0,
             labels: Vec::new(),
             reviewers: Vec::new(),
+            assignees: Vec::new(),
             author_avatar: None,
         };
         let prs = [pull(1, "tema", false), pull(2, "otra", true)];

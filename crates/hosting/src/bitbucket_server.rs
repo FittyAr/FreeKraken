@@ -243,6 +243,7 @@ fn pull_of(v: &Value, root: &str) -> PullRequest {
             .collect(),
         // Relativos al servidor y con sesión: la caché de avatares los pide
         // con el token de la cuenta (`avatar_auth`).
+        assignees: Vec::new(),
         author_avatar: v.pointer("/author/user").and_then(|u| avatar_of(root, u)),
     }
 }
@@ -595,16 +596,23 @@ impl Host for BitbucketServer {
         update: &PullUpdate,
     ) -> Result<PullRequest> {
         let (mut current, mut version) = self.version(repo, number)?;
-        if update.title.is_some() || update.body.is_some() {
-            let reviewers: Vec<Value> = current
-                .list("/reviewers")
+        if (PullUpdate {
+            open: None,
+            ..update.clone()
+        }) != PullUpdate::default()
+        {
+            let reviewers = update.reviewers.clone().unwrap_or_else(|| {
+                current
+                    .list("/reviewers")
+                    .iter()
+                    .filter_map(|r| r.get("user").map(login))
+                    .collect()
+            });
+            let reviewers: Vec<Value> = reviewers
                 .iter()
-                .filter_map(|r| {
-                    r.get("user")
-                        .map(|u| json!({ "user": { "name": login(u) } }))
-                })
+                .map(|name| json!({ "user": { "name": name } }))
                 .collect();
-            let body = json!({
+            let mut body = json!({
                 "version": version,
                 "title": update.title.clone().unwrap_or_else(|| current.string("/title")),
                 "description": update
@@ -613,6 +621,13 @@ impl Host for BitbucketServer {
                     .unwrap_or_else(|| current.string("/description")),
                 "reviewers": reviewers,
             });
+            if let Some(branch) = &update.target_branch {
+                body["toRef"] = Self::ref_body(&repo.owner, &repo.name, branch);
+            }
+            // Los servidores anteriores a los borradores rechazan el campo.
+            if let Some(draft) = update.draft {
+                body["draft"] = draft.into();
+            }
             current = self
                 .http
                 .send("PUT", &Self::pull_path(repo, number, ""), &body)?;

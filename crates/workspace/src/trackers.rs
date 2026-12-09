@@ -20,6 +20,7 @@ use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants};
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui::component::text::TextView;
 use gpui::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -405,6 +406,89 @@ impl Workspace {
         }
     }
 
+    fn branch_from_tracker(&mut self, issue: &Issue, window: &mut Window, cx: &mut Context<Self>) {
+        let (issue, name) = (issue.clone(), tracker_branch(issue));
+        self.with_valid_branch_name(
+            name,
+            Rc::new(move |this, name, _, cx| this.branch_for_issue(&issue, name, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// Detalle de una issue o tarjeta del gestor externo: lo que trae la
+    /// lista, sin salir de la app.
+    #[allow(clippy::unused_self, reason = "parte de la vista")]
+    fn open_tracker_issue(&mut self, issue: &Issue, window: &mut Window, cx: &mut Context<Self>) {
+        if window.root::<gpui::base::Root>().flatten().is_none() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let issue = issue.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (this, for_branch, url) = (this.clone(), issue.clone(), issue.web_url.clone());
+            let mut facts = vec![issue.reference()];
+            facts.extend(Some(issue.author.clone()).filter(|a| !a.is_empty()));
+            if !issue.assignees.is_empty() {
+                facts.push(t_with(
+                    "issues.assigned",
+                    &[("names", &issue.assignees.join(", "))],
+                ));
+            }
+            facts.extend(issue.labels.iter().cloned());
+            dialog
+                .title(issue.title.clone())
+                .w(px(640.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .text_sm()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(facts.join(" · ")),
+                        )
+                        .child(
+                            div()
+                                .id("tracker-issue-body")
+                                .max_h(px(420.))
+                                .overflow_y_scroll()
+                                .child(TextView::markdown(
+                                    "tracker-issue",
+                                    if issue.body.trim().is_empty() {
+                                        t("issues.no_body")
+                                    } else {
+                                        issue.body.clone()
+                                    },
+                                )),
+                        ),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("tracker-issue-web")
+                                .label(t("hosting.open_web"))
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                        .child(
+                            Button::new("tracker-issue-branch")
+                                .primary()
+                                .label(t("issues.create_branch"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.branch_from_tracker(&for_branch, window, cx);
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
     fn tracker_row(ix: usize, issue: &Issue, cx: &mut Context<Self>) -> AnyElement {
         let url = issue.web_url.clone();
         let view = cx.entity();
@@ -424,23 +508,15 @@ impl Workspace {
             &issue.body,
         ))
         .on_click({
-            let url = url.clone();
-            move |_, _, cx| cx.open_url(&url)
+            let issue = issue.clone();
+            cx.listener(move |this, _, window, cx| this.open_tracker_issue(&issue, window, cx))
         })
         .context_menu(move |menu, _, _| {
             let (view, issue, url) = (view.clone(), menu_issue.clone(), url.clone());
             menu.item(PopupMenuItem::new(t("issues.create_branch")).on_click(
                 move |_, window, cx| {
-                    let (issue, name) = (issue.clone(), tracker_branch(&issue));
                     view.update(cx, |this, cx| {
-                        this.with_valid_branch_name(
-                            name,
-                            Rc::new(move |this, name, _, cx| {
-                                this.branch_for_issue(&issue, name, cx);
-                            }),
-                            window,
-                            cx,
-                        );
+                        this.branch_from_tracker(&issue, window, cx);
                     });
                 },
             ))

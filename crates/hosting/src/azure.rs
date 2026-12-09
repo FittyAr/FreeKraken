@@ -355,6 +355,7 @@ impl Azure {
                 .iter()
                 .map(|r| r.string("/displayName"))
                 .collect(),
+            assignees: Vec::new(),
             author_avatar: v.opt_string("/createdBy/imageUrl"),
         }
     }
@@ -609,14 +610,75 @@ impl Host for Azure {
                 if open { "active" } else { "abandoned" }.into(),
             );
         }
-        let v = self.http.send(
-            "PATCH",
-            &format!(
+        if let Some(branch) = &update.target_branch {
+            body.insert(
+                "targetRefName".into(),
+                format!("refs/heads/{branch}").into(),
+            );
+        }
+        if let Some(draft) = update.draft {
+            body.insert("isDraft".into(), draft.into());
+        }
+        let path = |rest: &str| {
+            format!(
                 "{}?api-version=7.1",
-                Self::repo_path(repo, &format!("pullrequests/{number}"))
-            ),
-            &Value::Object(body),
-        )?;
+                Self::repo_path(repo, &format!("pullrequests/{number}{rest}"))
+            )
+        };
+        let read = || self.http.get(&path(""), &[]);
+        let mut v = if body.is_empty() {
+            read()?
+        } else {
+            self.http.send("PATCH", &path(""), &Value::Object(body))?
+        };
+        // Revisores y etiquetas se ponen y se quitan de uno en uno.
+        let before = Self::pull_of(repo, &v, &Self::web_base(repo));
+        if let Some(reviewers) = &update.reviewers {
+            let (add, remove) = crate::list_changes(&before.reviewers, reviewers);
+            for name in add {
+                let id = self
+                    .identity_ids(repo, std::slice::from_ref(&name))
+                    .pop()
+                    .ok_or(HostError::UnknownUser(name))?;
+                self.http.send(
+                    "PUT",
+                    &path(&format!("/reviewers/{id}")),
+                    &json!({ "id": id, "vote": 0 }),
+                )?;
+            }
+            for reviewer in v.list("/reviewers") {
+                if remove.contains(&reviewer.string("/displayName")) {
+                    let id = reviewer.string("/id");
+                    self.http
+                        .send("DELETE", &path(&format!("/reviewers/{id}")), &Value::Null)?;
+                }
+            }
+        }
+        if let Some(labels) = &update.labels {
+            // La respuesta de un cambio puede venir sin etiquetas.
+            let current: Vec<String> = self
+                .http
+                .get(&path("/labels"), &[])?
+                .list("/value")
+                .iter()
+                .map(|l| l.string("/name"))
+                .collect();
+            let (add, remove) = crate::list_changes(&current, labels);
+            for name in add {
+                self.http
+                    .send("POST", &path("/labels"), &json!({ "name": name }))?;
+            }
+            for name in remove {
+                self.http.send(
+                    "DELETE",
+                    &path(&format!("/labels/{}", encode_segment(&name))),
+                    &Value::Null,
+                )?;
+            }
+        }
+        if update.reviewers.is_some() || update.labels.is_some() {
+            v = read()?;
+        }
         Ok(Self::pull_of(repo, &v, &Self::web_base(repo)))
     }
 

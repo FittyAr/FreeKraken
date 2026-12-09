@@ -310,7 +310,7 @@ impl Http {
         Ok(items)
     }
 
-    /// POST, PUT o PATCH con cuerpo JSON (o sin cuerpo con `Value::Null`).
+    /// POST, PUT, PATCH o DELETE con cuerpo JSON (o sin cuerpo con `Value::Null`).
     pub(crate) fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
         self.send_as(method, path, body, "application/json")
     }
@@ -328,6 +328,8 @@ impl Http {
         let req = match method {
             "PUT" => self.agent.put(url),
             "PATCH" => self.agent.patch(url),
+            // Algunas API piden el detalle de lo que se quita en el cuerpo.
+            "DELETE" => self.agent.delete(url).force_send_body(),
             _ => self.agent.post(url),
         };
         let req = self.authorize(req);

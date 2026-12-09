@@ -185,7 +185,7 @@ pub(crate) fn pull_template(root: &Path) -> Option<String> {
 }
 
 /// Lista separada por comas, sin vacíos.
-fn split_list(text: &str) -> Vec<String> {
+pub(crate) fn split_list(text: &str) -> Vec<String> {
     text.split(',')
         .map(|s| s.trim().trim_start_matches('@').to_owned())
         .filter(|s| !s.is_empty())
@@ -500,7 +500,7 @@ impl Workspace {
     }
 
     /// Cambia el título, la descripción o el estado de un PR en el proveedor.
-    fn update_pull(
+    pub(crate) fn update_pull(
         &mut self,
         number: u64,
         update: PullUpdate,
@@ -514,61 +514,6 @@ impl Workspace {
             window,
             cx,
         );
-    }
-
-    /// Formulario para editar el título y la descripción de `pr`.
-    #[allow(clippy::unused_self, reason = "parte de la vista")]
-    fn open_pull_edit(&mut self, pr: &PullRequest, window: &mut Window, cx: &mut Context<Self>) {
-        if window.root::<gpui::base::Root>().flatten().is_none() {
-            return;
-        }
-        let initial = NewIssue {
-            title: pr.title.clone(),
-            body: pr.body.clone(),
-            ..NewIssue::default()
-        };
-        let number = pr.number;
-        let form = cx.new(|cx| IssueForm::new(&initial, FormKind::EditPull, window, cx));
-        let this = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let submit = {
-                let (this, form) = (this.clone(), form.clone());
-                Button::new("pull-edit-submit")
-                    .primary()
-                    .label(t("issues.save"))
-                    .on_click(move |_, window, cx| {
-                        let edited = form.read(cx).build(cx);
-                        if edited.title.trim().is_empty() {
-                            return;
-                        }
-                        let update = PullUpdate {
-                            title: Some(edited.title),
-                            body: Some(edited.body),
-                            ..PullUpdate::default()
-                        };
-                        let _ = this.update(cx, |this, cx| {
-                            this.update_pull(number, update, window, cx);
-                        });
-                        window.close_dialog(cx);
-                    })
-            };
-            dialog
-                .title(t("pulls.edit_title"))
-                .w(px(600.))
-                .child(form.clone())
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("pull-edit-cancel")
-                                .label(t("wip.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(submit),
-                )
-        });
     }
 
     fn rerun_checks(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1155,6 +1100,25 @@ impl Workspace {
             if !pr.labels.is_empty() {
                 body = body.child(tags(&pr.labels, cx));
             }
+            let people = [
+                ("pulls.draft_badge", pr.draft, String::new()),
+                (
+                    "pulls.reviewed_by",
+                    !pr.reviewers.is_empty(),
+                    pr.reviewers.join(", "),
+                ),
+                (
+                    "issues.assigned",
+                    !pr.assignees.is_empty(),
+                    pr.assignees.join(", "),
+                ),
+            ];
+            body = body.children(
+                people
+                    .into_iter()
+                    .filter(|(_, show, _)| *show)
+                    .map(|(key, _, names)| muted(t_with(key, &[("names", &names)]), cx)),
+            );
             body = body.children(self.render_pull_stack(number, view.busy, cx));
             let busy = view.busy;
             let open = pr.state == freekraken_hosting::PrState::Open;
@@ -2438,8 +2402,6 @@ enum FormKind {
     NewIssue,
     /// Issue existente: también asignados (las etiquetas solo al crearla).
     EditIssue,
-    /// Pull request existente: solo título y descripción.
-    EditPull,
 }
 
 impl IssueForm {
@@ -2501,9 +2463,7 @@ impl Render for IssueForm {
             .when(self.kind == FormKind::NewIssue, |this| {
                 this.child(Input::new(&self.labels))
             })
-            .when(self.kind != FormKind::EditPull, |this| {
-                this.child(Input::new(&self.assignees))
-            })
+            .child(Input::new(&self.assignees))
     }
 }
 
@@ -2552,6 +2512,7 @@ mod tests {
             updated: 0,
             labels: Vec::new(),
             reviewers: Vec::new(),
+            assignees: Vec::new(),
             author_avatar: None,
         }
     }

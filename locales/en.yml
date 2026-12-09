@@ -1265,6 +1265,7 @@ issues:
   unsupported: "%{provider} has no issues for this repository: the issue tracker is turned off or the service does not offer one."
   new_on_provider: "New issue on %{provider}"
 
+  no_body: "No description"
 pulls:
   body: "Description"
   branches: "%{author} wants to merge %{source} into %{target}"
@@ -1367,6 +1368,9 @@ pulls:
   suggestions_push_body: "The commit with the suggestions is on %{branch}. Push the branch so the pull request picks them up."
   suggestions_push_ok: "Push the branch"
 
+  draft_state: "Draft: not ready for review yet"
+  draft_badge: "Draft"
+  reviewed_by: "Reviewers: %{names}"
 launchpad:
   title: "Launchpad"
   all: "All"
