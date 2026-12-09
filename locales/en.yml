@@ -2,6 +2,10 @@ _version: 1
 app:
   name: "FreeKraken"
   tagline: "Free Git client"
+  menu_file: "File"
+  menu_view: "View"
+  menu_repo: "Repository"
+  menu_branch: "Branch"
 tabs:
   menu:
     close: "Close"
@@ -99,6 +103,13 @@ left:
   push_tags: "Push"
   drop_stashes: "Drop stashes"
   drop_stashes_body: "These will be dropped: %{stashes}. They cannot be recovered from FreeKraken."
+  reviewers: "Reviewers: %{names}"
+  add_branch: "New branch"
+  add_worktree: "New worktree"
+  add_pull: "Create a pull request for the current branch"
+  add_tag: "New tag"
+  add_stash: "Stash the changes"
+  add_submodule: "Add a submodule"
 right:
   compare_hint: "Ctrl+click another commit or the pending changes to compare them"
   compare_hint_mac: "⌘+click another commit or the pending changes to compare them"
@@ -135,6 +146,9 @@ right:
   notes: "Notes (%{name})"
   bot: "Bot"
   bot_tip: "Automated account: not a person"
+  worktree_changes_one: "%{count} file with uncommitted changes"
+  worktree_changes_other: "%{count} files with uncommitted changes"
+  worktree_open: "Open the worktree"
 empty:
   title: "No repositories open"
   title_more: "Open another repository"
@@ -242,6 +256,19 @@ graph:
   notes_ref: "This commit has a note (%{name}). It shows in the commit details."
   node_bot: "%{name} (automated account)"
   node_with: "With %{names}"
+  focused: "Show only the current branch, the main one and their remotes"
+  signatures: "Verify and mark signatures"
+  tag_unpublished: "Not published: no remote has this tag"
+  worktree_wip_one: "%{name}: %{count} uncommitted change"
+  worktree_wip_other: "%{name}: %{count} uncommitted changes"
+  progress_merge: "Merge"
+  progress_rebase: "Rebase"
+  progress_cherry_pick: "Cherry-pick"
+  progress_revert: "Revert"
+  progress_apply: "Apply patches"
+  progress_ready: "%{name} in progress, no conflicts left"
+  progress_conflicts_one: "%{name} in progress: %{count} conflicted file"
+  progress_conflicts_other: "%{name} in progress: %{count} conflicted files"
 
 errors:
   not_a_repo: "%{path} is not a Git repository"
@@ -528,6 +555,8 @@ palette:
   new_file: "New file…"
   open_difftool: "Compare the whole repository in the external diff tool"
   shortcuts: "Keyboard shortcuts"
+  compare_branch: "Compare with a branch…"
+  update_default: "Update from the remote's main branch"
 ops:
   new_tag_message: "Message (optional: creates an annotated tag)"
   push_rejected: "The remote rejected the push"
@@ -684,6 +713,8 @@ ops:
   add_worktree_at: "Create worktree at %{name}"
   remove_worktree_branch: "Remove the worktree and branch %{name}"
   branch_rule: "“%{name}” does not follow this repo's branch naming rule: %{pattern}"
+  restore_files_one: "Restore %{count} file"
+  restore_files_other: "Restore %{count} files"
 wip:
   large_files: "Files over 100 MiB: %{files}. Many servers reject them on push; consider tracking them with Git LFS (git lfs track) before committing."
   markers_title: "Conflict markers left"
@@ -781,6 +812,7 @@ wip:
   hidden_body_other: "The commit includes %{count} files hidden by the filter:"
   submodule: "Submodule"
   submodule_tip: "This is a submodule: the commit records which commit it points to, not its files"
+  ignore_untrack: "%{ignore} and stop tracking it"
 menu:
   checkout: "Check out %{name}"
   stash_apply_file: "Apply this file from the stash"
@@ -850,6 +882,9 @@ menu:
   remove_worktree_branch_remote_detail: "They are only deleted if their commits are also on another branch; otherwise nothing is touched."
   delete_open_pulls: "It has an open PR, which will stay open on the provider:\n%{pulls}"
   delete_closes_pulls: "It has an open PR. Deleting the published branch makes the provider close it:\n%{pulls}"
+  restore_files_one: "Restore %{count} file to this version"
+  restore_files_other: "Restore the %{count} selected files to this version"
+  compare_branch: "Compare with the current branch…"
 lock:
   title: "Another git left the repository locked"
   body: "The operation could not start because %{path} exists. Git creates it while working and removes it when done: if it is still there, another git is running or quit halfway."
@@ -990,6 +1025,7 @@ sequence:
   rebase_preview_body_other: "%{count} commits of %{current} will be reapplied:"
   preview_more_one: "… and %{count} more"
   preview_more_other: "… and %{count} more"
+  no_default: "No remote has a main branch to update from"
 
 conflict:
   search_placeholder: "Search the conflict blocks (the result has its own search)"
@@ -1059,7 +1095,7 @@ conflict:
 rebase:
   title_one: "Interactive rebase of %{count} commit from %{base}"
   title_other: "Interactive rebase of %{count} commits from %{base}"
-  hint: "Newest at the top, oldest at the bottom. Reorder with the arrows and choose what to do with each commit. “Squash” joins it with the one below and “Edit” stops there so you can change it."
+  hint: "Newest (top) to oldest. Drag the rows or move them with Alt+↑/↓ and choose what to do with each: P pick, R reword, S squash, F fixup, E edit, D drop. “Squash” joins it with the one below; “Edit” stops there so you can change it."
   pick: "Pick"
   reword: "Reword"
   squash: "Squash"
@@ -1075,6 +1111,7 @@ rebase:
   published_other: "%{count} of these commits are already published on the remote: you will need to force push, and anyone who fetched them will have to adapt."
   autostash: "There are uncommitted changes: they are stashed before starting and restored at the end."
   edit: "Edit"
+  reset: "Reset"
 
 clone:
   title: "Clone a repository"
@@ -1641,6 +1678,7 @@ prefs:
     hide_ambiguous: "Hide refs with ambiguous names"
     hide_prefetch: "Hide prefetch refs (git maintenance)"
     hide_notes: "Hide the markers of commits with a note"
+    signatures: "Verify the signature of visible commits (may call gpg or ssh)"
   diff:
     title: "Diff"
     layout: "Layout"
@@ -1969,6 +2007,17 @@ gitflow:
   pending: "Continuing will finish %{branch}"
   finish_versioned: "Finish %{branch}: merged into %{main} with tag %{tag} and back into %{develop}"
   tag_message: "Tag message"
+branch_compare:
+  title: "%{current} vs. %{other}"
+  none: "None"
+  behind_one: "%{count} commit in %{other} is missing from %{current}"
+  behind_other: "%{count} commits in %{other} are missing from %{current}"
+  ahead_one: "%{count} commit is only in %{current}"
+  ahead_other: "%{count} commits are only in %{current}"
+  nothing: "%{current} already contains everything in %{other}"
+  clean: "Can be merged without conflicts"
+  diff: "View the differences"
+  merge: "Merge %{other}…"
 picker:
   merge_title: "Merge a branch"
   rebase_title: "Rebase onto another branch"
@@ -1982,6 +2031,10 @@ picker:
   conflicts_other: "%{count} conflicting files"
   none: "No branch matches"
   busy: "Finish or abort the operation in progress first"
+  rebase_from_title: "Move the commits onto another branch"
+  rebase_from_hint: "Pick the branch the selected commits go on. %{current} keeps them, without the earlier ones that are not in that branch."
+  compare_title: "Compare with a branch"
+  compare_hint: "Pick the branch to compare %{current} with. Next to it, whether merging it would conflict."
 drop:
   rebase_interactive: "Interactive rebase of %{current} onto %{name}…"
   fast_forward: "Fast-forward %{branch} to %{to}"
@@ -2287,6 +2340,8 @@ multi:
   squash_title_other: "Squash %{count} commits"
   squash_ok: "Squash commits"
   squash_unavailable: "Only commits in the history of the current branch can be squashed, with no merges since the oldest one."
+  rebase_onto_one: "Move this commit onto another branch (rebase)…"
+  rebase_onto_other: "Move these %{count} commits onto another branch (rebase)…"
 submodule:
   uninitialized: "not initialized"
   out_of_sync: "out of sync"
@@ -2514,3 +2569,14 @@ keymap:
   jj_previous: "Jujutsu: previous change"
   jj_next: "Jujutsu: next change"
   jj_close: "Jujutsu: close the diff"
+  group_rebase: "INTERACTIVE REBASE"
+  focus_message: "Write the commit message"
+  graph_branch_next: "Next commit on the same branch"
+  graph_branch_previous: "Previous commit on the same branch"
+  graph_open_diff: "Open the diff"
+  diff_apply_lines: "Stage the selected lines (or the only block)"
+  conflict_previous: "Previous conflict"
+  conflict_next: "Next conflict"
+  conflict_save: "Save and mark as resolved"
+  rebase_up: "Commit above"
+  rebase_down: "Commit below"

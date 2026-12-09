@@ -40,6 +40,7 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("freekraken::CloneRepository", "palette.clone"),
             ("freekraken::InitRepository", "palette.init"),
             ("freekraken::SwitchRepository", "palette.switch_repo"),
+            ("freekraken::ShowHome", "palette.home"),
             ("freekraken::NewTab", "keymap.new_tab"),
             ("freekraken::CloseTab", "palette.close_tab"),
             ("freekraken::NextTab", "palette.next_tab"),
@@ -79,6 +80,8 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("freekraken::SwitchBranch", "palette.switch_branch"),
             ("freekraken::MergeBranch", "palette.merge_branch"),
             ("freekraken::RebaseBranch", "palette.rebase_branch"),
+            ("freekraken::CompareBranch", "palette.compare_branch"),
+            ("freekraken::UpdateFromDefault", "palette.update_default"),
             ("freekraken::ContinueOperation", "palette.continue"),
             ("freekraken::AbortOperation", "palette.abort"),
             ("freekraken::SkipCommit", "palette.skip"),
@@ -124,6 +127,7 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("freekraken_daily::ToggleWipTree", "wip.tree_view"),
             ("freekraken::StageAll", "keymap.stage_all"),
             ("freekraken::UnstageAll", "keymap.unstage_all"),
+            ("freekraken::FocusCommitMessage", "keymap.focus_message"),
             ("freekraken::CommitChanges", "keymap.commit"),
             ("freekraken::StageAllAndCommit", "keymap.stage_and_commit"),
             ("freekraken::GenerateCommitMessage", "palette.ai_commit"),
@@ -138,6 +142,12 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("commit_graph::ExtendNext", "keymap.graph_extend_down"),
             ("commit_graph::SelectFirst", "keymap.graph_first"),
             ("commit_graph::SelectLast", "keymap.graph_last"),
+            ("commit_graph::BranchNext", "keymap.graph_branch_next"),
+            (
+                "commit_graph::BranchPrevious",
+                "keymap.graph_branch_previous",
+            ),
+            ("commit_graph::OpenDiff", "keymap.graph_open_diff"),
             ("commit_graph::ShowAll", "keymap.graph_show_all"),
             ("commit_graph::FocusSearch", "keymap.graph_search"),
             ("commit_graph::ClearSearch", "keymap.graph_clear_search"),
@@ -153,7 +163,26 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("diff_view::SearchDiff", "keymap.diff_search"),
             ("diff_view::CloseSearch", "keymap.close_search"),
             ("diff_view::OpenExternalDiff", "keymap.diff_external"),
+            ("diff_view::ApplyLines", "keymap.diff_apply_lines"),
+            ("diff_view::PreviousConflict", "keymap.conflict_previous"),
+            ("diff_view::NextConflict", "keymap.conflict_next"),
+            ("diff_view::SaveConflict", "keymap.conflict_save"),
             ("diff_view::CloseDiff", "keymap.diff_close"),
+        ],
+    ),
+    (
+        "keymap.group_rebase",
+        &[
+            ("rebase::Pick", "rebase.pick"),
+            ("rebase::Reword", "rebase.reword"),
+            ("rebase::Squash", "rebase.squash"),
+            ("rebase::Fixup", "rebase.fixup"),
+            ("rebase::Edit", "rebase.edit"),
+            ("rebase::Drop", "rebase.drop"),
+            ("rebase::MoveUp", "rebase.move_up"),
+            ("rebase::MoveDown", "rebase.move_down"),
+            ("rebase::RowUp", "keymap.rebase_up"),
+            ("rebase::RowDown", "keymap.rebase_down"),
         ],
     ),
     (
@@ -171,6 +200,15 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
 ];
+
+/// Clave del texto de una acción de la lista.
+pub(crate) fn action_text(action: &str) -> Option<&'static str> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, actions)| *actions)
+        .find(|(name, _)| *name == action)
+        .map(|(_, text)| *text)
+}
 
 /// Atajos registrados al arrancar, antes de los cambios del usuario.
 struct DefaultBindings(Rc<[KeyBinding]>);
@@ -381,8 +419,7 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| {
                     use futures::StreamExt as _;
                     while rx.next().await.is_some() {
-                        let reloaded =
-                            this.update_in(cx, |this, window, cx| this.reload_keymap(window, cx));
+                        let reloaded = this.update_in(cx, Workspace::reload_keymap);
                         if reloaded.is_err() {
                             break;
                         }
@@ -413,6 +450,8 @@ impl Workspace {
             }
         };
         let problems = apply(&keymap, cx);
+        #[cfg(target_os = "macos")]
+        crate::app_menu::install_native(cx);
         if !problems.is_empty() {
             let text = problems
                 .iter()
@@ -467,7 +506,7 @@ pub(crate) struct ShortcutsDialog {
     recording: Option<&'static str>,
     /// Aviso de la última tecla (no vale, o ya la usa otra acción).
     notice: Option<String>,
-    _interceptor: Option<Subscription>,
+    interceptor: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -488,7 +527,7 @@ impl ShortcutsDialog {
             filter,
             recording: None,
             notice: None,
-            _interceptor: None,
+            interceptor: None,
             _subscriptions: subscriptions,
         }
     }
@@ -499,7 +538,7 @@ impl ShortcutsDialog {
         self.recording = Some(action);
         self.notice = None;
         let this = cx.weak_entity();
-        self._interceptor = Some(cx.intercept_keystrokes(move |event, window, cx| {
+        self.interceptor = Some(cx.intercept_keystrokes(move |event, window, cx| {
             let key = event.keystroke.clone();
             cx.stop_propagation();
             let _ = this.update(cx, |this, cx| this.recorded(&key, window, cx));
@@ -509,7 +548,7 @@ impl ShortcutsDialog {
 
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.recording = None;
-        self._interceptor = None;
+        self.interceptor = None;
         cx.notify();
     }
 
@@ -646,8 +685,7 @@ impl Render for ShortcutsDialog {
         let keys = current_keys(cx);
         let changed: Vec<String> = cx
             .try_global::<UserKeymap>()
-            .map(|k| k.0.keys().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|k| k.0.keys().cloned().collect());
         let mut rows: Vec<AnyElement> = Vec::new();
         for (group, actions) in GROUPS {
             let mut found = Vec::new();
@@ -715,6 +753,17 @@ impl Render for ShortcutsDialog {
 mod tests {
     use super::*;
 
+    const OWN: [&str; 8] = [
+        "freekraken::",
+        "freekraken_daily::",
+        "commit_graph::",
+        "diff_view::",
+        "file_history::",
+        "editor_view::",
+        "jj_view::",
+        "rebase::",
+    ];
+
     /// Todas las acciones con atajo por defecto salen en la lista, y las de
     /// la lista existen y tienen texto.
     #[gpui::test]
@@ -722,15 +771,6 @@ mod tests {
         cx.update(|cx| {
             freekraken_ui::init(cx);
             crate::init(cx);
-            const OWN: [&str; 7] = [
-                "freekraken::",
-                "freekraken_daily::",
-                "commit_graph::",
-                "diff_view::",
-                "file_history::",
-                "editor_view::",
-                "jj_view::",
-            ];
             for binding in cx.key_bindings().borrow().bindings() {
                 let name = binding.action().name();
                 if OWN.iter().any(|prefix| name.starts_with(prefix)) {

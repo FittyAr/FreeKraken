@@ -2115,29 +2115,41 @@ fn wip_file_menu(
     menu = menu.separator();
     let tracked = status != FileStatus::Untracked;
     let ignore = |pattern: String| -> FileAction {
-        let untrack = if tracked { vec![p.clone()] } else { Vec::new() };
         Rc::new(move |this, _, cx| {
             this.run_operation(
                 Operation::Ignore {
                     pattern: pattern.clone(),
-                    untrack: untrack.clone(),
+                    untrack: tracked,
                 },
                 cx,
             );
         })
     };
-    menu = menu.item(item(t("wip.ignore_file"), ignore(format!("/{rel}"))));
+    // Con un archivo que ya se sigue, ignorar también deja de seguir todo lo
+    // que coincide: si no, el patrón no tendría efecto.
+    let label = |key: &str, names: &[(&str, &str)]| {
+        let text = t_with(key, names);
+        if tracked {
+            t_with("wip.ignore_untrack", &[("ignore", &text)])
+        } else {
+            text
+        }
+    };
+    menu = menu.item(item(
+        label("wip.ignore_file", &[]),
+        ignore(format!("/{rel}")),
+    ));
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         let pattern = format!("*.{ext}");
         menu = menu.item(item(
-            t_with("wip.ignore_ext", &[("ext", &pattern)]),
+            label("wip.ignore_ext", &[("ext", &pattern)]),
             ignore(pattern.clone()),
         ));
     }
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let dir = format!("/{}/", dir.to_string_lossy().replace('\\', "/"));
         menu = menu.item(item(
-            t_with("wip.ignore_dir", &[("dir", &dir)]),
+            label("wip.ignore_dir", &[("dir", &dir)]),
             ignore(dir.clone()),
         ));
     }

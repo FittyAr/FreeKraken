@@ -3,6 +3,7 @@
 //! No depende de GPUI: se testea con repos reales de `test_support`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -20,6 +21,31 @@ pub enum NodeId {
     /// Cambios sin commitear (siempre arriba).
     Wip,
     Commit(Oid),
+    /// Cambios sin commitear de otro worktree (su posición en
+    /// [`RefsSnapshot::worktrees`]).
+    Worktree(usize),
+}
+
+/// Otro worktree del repo con cambios sin commitear (GRAPH-07).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeWip {
+    /// Posición en [`RefsSnapshot::worktrees`].
+    pub index: usize,
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub head: Oid,
+    /// Archivos con cambios, sin contar los que no se siguen.
+    pub changed: usize,
+}
+
+impl WorktreeWip {
+    /// Nombre de su carpeta.
+    pub fn name(&self) -> String {
+        self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    }
 }
 
 /// Qué representa una fila del grafo.
@@ -28,6 +54,7 @@ pub enum GraphItem {
     Wip(StatusSummary),
     Commit(CommitInfo),
     Stash(Stash),
+    Worktree(WorktreeWip),
 }
 
 impl GraphItem {
@@ -36,12 +63,13 @@ impl GraphItem {
             GraphItem::Wip(_) => NodeId::Wip,
             GraphItem::Commit(c) => NodeId::Commit(c.oid),
             GraphItem::Stash(s) => NodeId::Commit(s.oid),
+            GraphItem::Worktree(w) => NodeId::Worktree(w.index),
         }
     }
 
     pub fn oid(&self) -> Option<Oid> {
         match self.node_id() {
-            NodeId::Wip => None,
+            NodeId::Wip | NodeId::Worktree(_) => None,
             NodeId::Commit(oid) => Some(oid),
         }
     }
@@ -87,15 +115,45 @@ impl RepoSnapshot {
     #[must_use]
     pub fn with_working(&self, working: Arc<WorkingStatus>) -> Self {
         let status = working.summary();
+        let in_progress = InProgress::detect(&self.info.git_dir);
         let mut items: Vec<GraphItem> = self
             .items
             .iter()
             .filter(|i| !matches!(i, GraphItem::Wip(_)))
             .cloned()
             .collect();
-        if !status.is_clean() {
+        if shows_wip(&status, in_progress.as_ref()) {
             items.insert(0, GraphItem::Wip(status.clone()));
         }
+        self.with_items(items, status, working, in_progress)
+    }
+
+    /// Copia con las filas de los otros worktrees que tienen cambios
+    /// (GRAPH-07).
+    #[must_use]
+    pub fn with_worktrees(&self, changes: &[(PathBuf, usize)]) -> Self {
+        let mut items: Vec<GraphItem> = self
+            .items
+            .iter()
+            .filter(|i| !matches!(i, GraphItem::Worktree(_)))
+            .cloned()
+            .collect();
+        insert_worktrees(&mut items, &self.info, &self.refs, changes);
+        self.with_items(
+            items,
+            self.status.clone(),
+            self.working.clone(),
+            self.in_progress.clone(),
+        )
+    }
+
+    fn with_items(
+        &self,
+        items: Vec<GraphItem>,
+        status: StatusSummary,
+        working: Arc<WorkingStatus>,
+        in_progress: Option<InProgress>,
+    ) -> Self {
         let rows = layout_items(&items, self.refs.head.oid(), self.pinned);
         let (owners, owner_labels) = compute_owners(&items, &self.labels);
         Self {
@@ -109,7 +167,7 @@ impl RepoSnapshot {
             owners,
             owner_labels,
             has_more: self.has_more,
-            in_progress: InProgress::detect(&self.info.git_dir),
+            in_progress,
             commit_graph: self.commit_graph,
             approximate: self.approximate,
             pinned: self.pinned,
@@ -169,6 +227,8 @@ pub struct SnapshotOptions {
     pub pinned: Option<RefKey>,
     /// Refs ocultas o en modo «solo» (GRAPH-11).
     pub filter: RefFilter,
+    /// Archivos con cambios de cada worktree, por su ruta.
+    pub worktree_changes: Vec<(PathBuf, usize)>,
 }
 
 impl Default for SnapshotOptions {
@@ -177,6 +237,7 @@ impl Default for SnapshotOptions {
             commit_limit: 2000,
             pinned: None,
             filter: RefFilter::default(),
+            worktree_changes: Vec::new(),
         }
     }
 }
@@ -233,7 +294,12 @@ fn build(
     let has_more = commits.len() > options.commit_limit;
     commits.truncate(options.commit_limit);
 
-    let items = assemble_items(commits, &visible, &status);
+    let in_progress = InProgress::detect(&info.git_dir);
+    let mut items = assemble_items(commits, &visible);
+    if shows_wip(&status, in_progress.as_ref()) {
+        items.insert(0, GraphItem::Wip(status.clone()));
+    }
+    insert_worktrees(&mut items, &info, &refs, &options.worktree_changes);
     let pinned = options
         .pinned
         .as_ref()
@@ -243,7 +309,6 @@ fn build(
     let labels = visible.labels();
     let (owners, owner_labels) = compute_owners(&items, &labels);
 
-    let in_progress = InProgress::detect(&info.git_dir);
     Ok(RepoSnapshot {
         info,
         refs,
@@ -262,22 +327,59 @@ fn build(
     })
 }
 
-/// Ordena las filas: WIP arriba (si hay cambios) y cada stash justo antes de
-/// su commit base, de modo que el orden sigue siendo topológico.
-fn assemble_items(
-    commits: Vec<CommitInfo>,
+/// La fila WIP se ve con cambios sin commitear y, aunque no los haya,
+/// mientras hay un merge, un rebase o similar a medias (GRAPH-08).
+fn shows_wip(status: &StatusSummary, in_progress: Option<&InProgress>) -> bool {
+    !status.is_clean()
+        || in_progress.is_some_and(|p| p.kind != freekraken_git::InProgressKind::Bisect)
+}
+
+/// Pone la fila de cada worktree con cambios, salvo el abierto, justo antes
+/// de su commit. Los que están en un commit sin cargar no se ven.
+fn insert_worktrees(
+    items: &mut Vec<GraphItem>,
+    info: &RepoInfo,
     refs: &RefsSnapshot,
-    status: &StatusSummary,
-) -> Vec<GraphItem> {
+    changes: &[(PathBuf, usize)],
+) {
+    for (index, worktree) in refs.worktrees.iter().enumerate() {
+        if info.workdir.as_ref() == Some(&worktree.path) {
+            continue;
+        }
+        let files = changes
+            .iter()
+            .find(|(path, _)| *path == worktree.path)
+            .map_or(0, |(_, files)| *files);
+        let Some(head) = worktree.head.filter(|_| files > 0) else {
+            continue;
+        };
+        let row = items
+            .iter()
+            .position(|item| matches!(item, GraphItem::Commit(c) if c.oid == head));
+        if let Some(row) = row {
+            items.insert(
+                row,
+                GraphItem::Worktree(WorktreeWip {
+                    index,
+                    path: worktree.path.clone(),
+                    branch: worktree.branch.clone(),
+                    head,
+                    changed: files,
+                }),
+            );
+        }
+    }
+}
+
+/// Ordena las filas: cada stash va justo antes de su commit base, de modo
+/// que el orden sigue siendo topológico.
+fn assemble_items(commits: Vec<CommitInfo>, refs: &RefsSnapshot) -> Vec<GraphItem> {
     let mut stashes_by_base: HashMap<Oid, Vec<&Stash>> = HashMap::new();
     for stash in &refs.stashes {
         stashes_by_base.entry(stash.base).or_default().push(stash);
     }
 
     let mut items = Vec::with_capacity(commits.len() + refs.stashes.len() + 1);
-    if !status.is_clean() {
-        items.push(GraphItem::Wip(status.clone()));
-    }
     for commit in commits {
         if let Some(stashes) = stashes_by_base.get(&commit.oid) {
             items.extend(stashes.iter().map(|s| GraphItem::Stash((*s).clone())));
@@ -338,6 +440,7 @@ fn parents_of(item: &GraphItem, head: Option<Oid>) -> Vec<NodeId> {
         GraphItem::Wip(_) => head.map(NodeId::Commit).into_iter().collect(),
         GraphItem::Commit(c) => c.parents.iter().copied().map(NodeId::Commit).collect(),
         GraphItem::Stash(s) => vec![NodeId::Commit(s.base)],
+        GraphItem::Worktree(w) => vec![NodeId::Commit(w.head)],
     }
 }
 
@@ -382,6 +485,7 @@ mod tests {
                 GraphItem::Wip(s) => format!("wip {}", s.total()),
                 GraphItem::Commit(c) => c.summary.clone(),
                 GraphItem::Stash(s) => format!("stash {}", s.index),
+                GraphItem::Worktree(w) => format!("worktree {} {}", w.name(), w.changed),
             })
             .collect()
     }
@@ -412,6 +516,62 @@ mod tests {
                 .iter()
                 .any(|e| e.top.is_none() && e.bottom == Some(head.lane))
         );
+    }
+
+    #[test]
+    fn other_worktrees_with_changes_get_a_row() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Uno");
+        repo.git(&["branch", "tema"]);
+        repo.commit("a", "2\n", "Dos");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("otro");
+        repo.git(&["worktree", "add", path.to_str().unwrap(), "tema"]);
+        let snapshot = build(&repo);
+        assert_eq!(kinds(&snapshot), vec!["Dos", "Uno"]);
+        let path = snapshot
+            .refs
+            .worktrees
+            .iter()
+            .find(|w| !w.is_main)
+            .unwrap()
+            .path
+            .clone();
+        let with = snapshot.with_worktrees(&[(path.clone(), 3)]);
+        assert_eq!(kinds(&with), vec!["Dos", "worktree otro 3", "Uno"]);
+        assert_eq!(with.rows.len(), 3);
+        // Sin cambios deja de verse; con otro status, sigue.
+        let refreshed = with.with_working(with.working.clone());
+        assert_eq!(kinds(&refreshed), kinds(&with));
+        assert_eq!(
+            kinds(&with.with_worktrees(&[(path, 0)])),
+            vec!["Dos", "Uno"]
+        );
+    }
+
+    #[test]
+    fn an_operation_in_progress_keeps_its_row() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Uno");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        std::fs::write(repo.path().join(".git/MERGE_HEAD"), head).unwrap();
+        assert_eq!(kinds(&build(&repo)), vec!["wip 0", "Uno"]);
+    }
+
+    #[test]
+    fn the_focused_view_shows_the_current_and_main_branches() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Base");
+        repo.git(&["switch", "-c", "ajena"]);
+        repo.commit("b", "1\n", "Ajeno");
+        repo.git(&["tag", "v1"]);
+        repo.git(&["switch", "-c", "mia", "main"]);
+        repo.commit("c", "1\n", "Mío");
+        let reader = GixRepo::discover(repo.path()).unwrap();
+        let mut options = SnapshotOptions::default();
+        options.filter.focused = true;
+        let snapshot = build_snapshot(&reader, &options, &AtomicBool::new(false)).unwrap();
+        assert_eq!(kinds(&snapshot), vec!["Mío", "Base"]);
     }
 
     #[test]

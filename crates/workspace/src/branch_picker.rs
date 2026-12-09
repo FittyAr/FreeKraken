@@ -1,5 +1,5 @@
-//! Elegir la rama que se fusiona en la actual (Ctrl+Mayús+M) o sobre la que
-//! se hace rebase (Ctrl+Mayús+E), con un indicador por rama de si habrá
+//! Elegir la rama que se fusiona en la actual (Ctrl+Mayús+M), sobre la que
+//! se hace rebase (Ctrl+Mayús+E) o con la que se compara (Ctrl+Mayús+B), con un indicador por rama de si habrá
 //! conflictos, calculado en segundo plano con `git merge-tree` (OP-01, OP-04).
 
 use std::collections::HashMap;
@@ -26,6 +26,11 @@ pub enum BranchPurpose {
     Merge,
     /// Hacer rebase de la actual sobre ella.
     Rebase,
+    /// Llevar sobre ella los últimos commits de la actual, desde el que
+    /// sigue a este (OP-05).
+    RebaseFrom(Oid),
+    /// Comparar la actual con ella.
+    Compare,
 }
 
 /// Lo que se sabe de una rama del selector.
@@ -41,7 +46,7 @@ pub(crate) enum BranchStatus {
 }
 
 impl BranchStatus {
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match self {
             BranchStatus::Computing => t("picker.computing"),
             BranchStatus::UpToDate => t("picker.up_to_date"),
@@ -51,7 +56,7 @@ impl BranchStatus {
         }
     }
 
-    fn icon(&self) -> IconName {
+    pub(crate) fn icon(&self) -> IconName {
         match self {
             BranchStatus::Computing => IconName::LoaderCircle,
             BranchStatus::UpToDate => IconName::Check,
@@ -122,7 +127,13 @@ impl BranchPicker {
         let head = snapshot.refs.head.oid();
         let mut status = HashMap::new();
         let mut pending = Vec::new();
-        for (name, tip) in candidates.iter().take(CHECKED) {
+        // Con solo una parte de los commits, la predicción no vale.
+        let checked = if matches!(purpose, BranchPurpose::RebaseFrom(_)) {
+            0
+        } else {
+            CHECKED
+        };
+        for (name, tip) in candidates.iter().take(checked) {
             if snapshot.head_contains(*tip) == Some(true) {
                 status.insert(name.clone(), BranchStatus::UpToDate);
             } else {
@@ -175,10 +186,24 @@ impl BranchPicker {
 
     fn choose(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let purpose = self.purpose;
+        let tip = self
+            .candidates
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, tip)| *tip);
         window.close_dialog(cx);
         let _ = self.workspace.update(cx, |this, cx| match purpose {
             BranchPurpose::Merge => this.merge_into_current(name, MergeMode::Default, window, cx),
             BranchPurpose::Rebase => this.rebase_current_onto(name, window, cx),
+            BranchPurpose::RebaseFrom(base) => this.run_operation(
+                freekraken_repo_state::Operation::RebaseFrom { onto: name, base },
+                cx,
+            ),
+            BranchPurpose::Compare => {
+                if let Some(tip) = tip {
+                    this.compare_with_branch(name, tip, window, cx);
+                }
+            }
         });
     }
 }
@@ -229,6 +254,10 @@ impl Render for BranchPicker {
         let hint = match self.purpose {
             BranchPurpose::Merge => t_with("picker.merge_hint", &[("current", &self.current)]),
             BranchPurpose::Rebase => t_with("picker.rebase_hint", &[("current", &self.current)]),
+            BranchPurpose::RebaseFrom(_) => {
+                t_with("picker.rebase_from_hint", &[("current", &self.current)])
+            }
+            BranchPurpose::Compare => t_with("picker.compare_hint", &[("current", &self.current)]),
         };
         v_flex()
             .gap_2()
@@ -275,7 +304,7 @@ impl Workspace {
         let (Some(snapshot), git) = (repo.snapshot().cloned(), repo.git().clone()) else {
             return;
         };
-        if snapshot.in_progress.is_some() {
+        if snapshot.in_progress.is_some() && purpose != BranchPurpose::Compare {
             crate::view::notify_error(window, t("picker.busy"), cx);
             return;
         }
@@ -285,6 +314,8 @@ impl Workspace {
         let title = t(match purpose {
             BranchPurpose::Merge => "picker.merge_title",
             BranchPurpose::Rebase => "picker.rebase_title",
+            BranchPurpose::RebaseFrom(_) => "picker.rebase_from_title",
+            BranchPurpose::Compare => "picker.compare_title",
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog

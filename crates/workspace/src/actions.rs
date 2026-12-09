@@ -92,6 +92,10 @@ actions!(
         AiResolveConflict,
         MergeBranch,
         RebaseBranch,
+        CompareBranch,
+        UpdateFromDefault,
+        FocusCommitMessage,
+        ShowHome,
         ExplainWorkingChanges,
         ExplainBranch,
         RunGc,
@@ -184,8 +188,22 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("alt-a"), ToggleAgents, ctx),
         KeyBinding::new(primary!("alt-n"), NewAgentTask, ctx),
         KeyBinding::new(primary!("/"), ShowShortcuts, ctx),
+        KeyBinding::new(primary!("n"), InitRepository, ctx),
+        KeyBinding::new(primary!("l"), Fetch, ctx),
+        KeyBinding::new(primary!("e"), SwitchBranch, ctx),
+        KeyBinding::new(primary!("k"), FocusCommitMessage, ctx),
+        KeyBinding::new(primary!("shift-a"), OpenInEditor, ctx),
+        KeyBinding::new(primary!("shift-b"), CompareBranch, ctx),
+        KeyBinding::new(primary!("alt-s"), StashChanges, ctx),
+        KeyBinding::new(primary!("alt-shift-s"), PopStash, ctx),
+        KeyBinding::new(primary!("alt-u"), UpdateFromDefault, ctx),
+        KeyBinding::new(primary!("alt-p"), CreatePullRequest, ctx),
+        KeyBinding::new(primary!("alt-o"), ShowHome, ctx),
+        KeyBinding::new("alt-o", RevealRepository, ctx),
+        KeyBinding::new("alt-t", OpenInTerminal, ctx),
     ]);
     crate::daily::init(cx);
+    crate::rebase::init(cx);
     freekraken_graph_view::init(cx);
     freekraken_diff_view::init(cx);
     freekraken_editor_view::init(cx);

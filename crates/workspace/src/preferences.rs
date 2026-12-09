@@ -567,6 +567,13 @@ impl Workspace {
                     .item(item(
                         "prefs.graph.hide_notes",
                         f.switch(|s| s.graph.hide_notes, |s, v| s.graph.hide_notes = v),
+                    ))
+                    .item(item(
+                        "prefs.graph.signatures",
+                        f.switch(
+                            |s| s.graph.show_signatures,
+                            |s, v| s.graph.show_signatures = v,
+                        ),
                     )),
             )
             .group(

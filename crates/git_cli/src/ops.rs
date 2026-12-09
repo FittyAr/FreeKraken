@@ -199,9 +199,10 @@ impl GitCli {
         Ok(())
     }
 
-    /// Añade `pattern` al `.gitignore` de la raíz (si no está ya). Los
-    /// archivos ya seguidos dejan de seguirse con `rm --cached`.
-    pub fn ignore(&self, pattern: &str, untrack: &[PathBuf]) -> Result<CmdOutput> {
+    /// Añade `pattern` al `.gitignore` de la raíz (si no está ya). Con
+    /// `untrack`, todos los archivos seguidos que coinciden dejan de
+    /// seguirse (`rm --cached`: siguen en el disco).
+    pub fn ignore(&self, pattern: &str, untrack: bool) -> Result<CmdOutput> {
         let file = self.workdir().join(".gitignore");
         let current = match std::fs::read_to_string(&file) {
             Ok(text) => text,
@@ -217,14 +218,27 @@ impl GitCli {
             text.push('\n');
             std::fs::write(&file, text)?;
         }
-        if untrack.is_empty() {
-            Ok(CmdOutput::default())
-        } else {
-            self.run(
-                &paths_args(&["rm", "--cached", "-q", "--ignore-unmatch"], untrack),
-                None,
-            )
+        if !untrack {
+            return Ok(CmdOutput::default());
         }
+        let exclude = format!("--exclude={pattern}");
+        let tracked = self
+            .run(&["ls-files", "-z", "--cached", "--ignored", &exclude], None)?
+            .stdout;
+        if tracked.is_empty() {
+            return Ok(CmdOutput::default());
+        }
+        self.run(
+            &[
+                "rm",
+                "--cached",
+                "-q",
+                "--ignore-unmatch",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            Some(tracked.as_bytes()),
+        )
     }
 
     /// Valor de una clave de configuración (`git config --get`).

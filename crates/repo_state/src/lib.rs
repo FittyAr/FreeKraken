@@ -27,7 +27,8 @@ pub use repository::{
     CompareState, Comparison, DetailState, LoadState, MIN_COMMIT_LIMIT, RepoEvent, Repository,
 };
 pub use snapshot::{
-    GraphItem, NodeId, RepoSnapshot, SnapshotOptions, build_exact_snapshot, build_snapshot,
+    GraphItem, NodeId, RepoSnapshot, SnapshotOptions, WorktreeWip, build_exact_snapshot,
+    build_snapshot,
 };
 pub use tasks::{WorktreeCard, load_card, suggest_task_names};
 pub use watch::{Change, RepoWatcher, classify};

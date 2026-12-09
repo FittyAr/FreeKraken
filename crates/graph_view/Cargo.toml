@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 freekraken-avatars.workspace = true
 freekraken-git.workspace = true
+freekraken-git-cli.workspace = true
 freekraken-graph.workspace = true
 freekraken-i18n.workspace = true
 freekraken-repo-state.workspace = true

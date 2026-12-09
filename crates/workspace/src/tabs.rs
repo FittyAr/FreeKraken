@@ -49,6 +49,9 @@ pub(crate) struct RepoTab {
     pub commit: crate::wip::CommitBox,
     /// Vista Jujutsu, si el repo es un repo jj colocado.
     pub jj: crate::jj::JjTab,
+    /// Archivos elegidos con Ctrl+clic en el detalle de un commit, para
+    /// restaurarlos juntos.
+    pub file_picks: crate::detail::FilePicks,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -279,6 +282,10 @@ impl Workspace {
                 &graph,
                 window,
                 move |this, _, event: &GraphViewEvent, window, cx| match event {
+                    GraphViewEvent::OpenDiff => this.open_first_diff(window, cx),
+                    GraphViewEvent::OpenWorktree(path) => {
+                        this.open_paths(vec![path.clone()], window, cx);
+                    }
                     GraphViewEvent::RefDropped { source, target } => {
                         this.on_ref_dropped(source, target, window, cx);
                     }
@@ -389,6 +396,7 @@ impl Workspace {
             alias,
             commit,
             jj: crate::jj::JjTab::default(),
+            file_picks: crate::detail::FilePicks::default(),
             _subscriptions: subscriptions,
         });
         tracing::info!(target: ACTIVITY_TARGET, "{}", t_with("activity.repo_opened", &[("name", &name)]));
@@ -714,6 +722,36 @@ impl Workspace {
 
     /// Abre el diff de `path` en el commit seleccionado de la pestaña activa,
     /// o en la comparación de dos commits si la hay.
+    /// Diff del primer archivo de lo seleccionado: el commit, la comparación
+    /// o los cambios sin commitear.
+    pub(crate) fn open_first_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let repo = tab.repo.read(cx);
+        let first = match (repo.comparison(), repo.detail()) {
+            (CompareState::Ready(comparison), _) => comparison.files.first(),
+            (CompareState::None, DetailState::Ready(detail)) => detail.files.first(),
+            _ => None,
+        };
+        if let Some(path) = first.map(|f| f.path.clone()) {
+            self.open_file_diff(path, window, cx);
+            return;
+        }
+        if repo.selected() != Some(freekraken_repo_state::NodeId::Wip) {
+            return;
+        }
+        let working = repo.snapshot().map(|s| s.working.clone());
+        let Some(working) = working else { return };
+        let first = [
+            (freekraken_git::WipSide::Unstaged, &working.unstaged),
+            (freekraken_git::WipSide::Staged, &working.staged),
+        ]
+        .into_iter()
+        .find_map(|(side, files)| Some((side, files.first()?.path.clone())));
+        if let Some((side, path)) = first {
+            self.open_wip_diff(path, side, window, cx);
+        }
+    }
+
     pub fn open_file_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else { return };
         let repo = tab.repo.read(cx);

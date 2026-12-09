@@ -57,6 +57,11 @@ use binary::BinaryContent;
 
 /// Contexto de teclado de la vista.
 pub const CONTEXT: &str = "DiffView";
+/// El diff con el foco fuera de la búsqueda: las teclas sueltas no escriben.
+const LINES_CONTEXT: &str = "DiffLines";
+/// La herramienta de conflictos, con el foco fuera del resultado y de la
+/// búsqueda.
+const CONFLICT_CONTEXT: &str = "ConflictBlocks";
 /// Contexto de la caja de búsqueda (Esc la cierra en vez de cerrar el diff).
 pub(crate) const SEARCH_CONTEXT: &str = "DiffSearch";
 
@@ -70,7 +75,11 @@ actions!(
         NextChange,
         SearchDiff,
         CloseSearch,
-        OpenExternalDiff
+        OpenExternalDiff,
+        ApplyLines,
+        PreviousConflict,
+        NextConflict,
+        SaveConflict
     ]
 );
 
@@ -97,6 +106,18 @@ pub fn init(cx: &mut App) {
             },
             OpenExternalDiff,
             ctx,
+        ),
+        KeyBinding::new("space", ApplyLines, Some(LINES_CONTEXT)),
+        KeyBinding::new("up", PreviousConflict, Some(CONFLICT_CONTEXT)),
+        KeyBinding::new("down", NextConflict, Some(CONFLICT_CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            },
+            SaveConflict,
+            Some(conflict::CONTEXT),
         ),
         KeyBinding::new("escape", CloseSearch, Some(SEARCH_CONTEXT)),
     ]);
@@ -1067,6 +1088,19 @@ impl DiffView {
     pub fn apply_selection(&mut self, discard: bool, cx: &mut Context<Self>) {
         let picks = self.selection_picks(cx);
         self.apply_picks(&picks, discard, cx);
+    }
+
+    /// Espacio: stagea (o quita del stage) las líneas elegidas o, sin
+    /// selección, el único bloque del archivo.
+    fn apply_lines(&mut self, cx: &mut Context<Self>) {
+        if self.wip_side().is_none() || !self.can_pick_lines() {
+            return;
+        }
+        if !self.selection_picks(cx).is_empty() {
+            self.apply_selection(false, cx);
+        } else if self.file_diff().map(|d| change_blocks(d).len()) == Some(1) {
+            self.apply_block(0, cx);
+        }
     }
 
     /// Líneas del bloque de cambios `block`.
@@ -2235,10 +2269,19 @@ fn line_side(side: DiffSide) -> LineSide {
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = self
+            .search
+            .as_ref()
+            .is_some_and(|s| s.input.read(cx).focus_handle(cx).is_focused(window));
+        let context = if searching {
+            CONTEXT.to_owned()
+        } else {
+            format!("{CONTEXT} {LINES_CONTEXT}")
+        };
         v_flex()
             .id("diff-view")
-            .key_context(CONTEXT)
+            .key_context(context.as_str())
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
@@ -2258,6 +2301,7 @@ impl Render for DiffView {
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| {
                 this.step_change(false, cx);
             }))
+            .on_action(cx.listener(|this, _: &ApplyLines, _, cx| this.apply_lines(cx)))
             .on_action(cx.listener(|this, _: &OpenExternalDiff, _, cx| {
                 this.open_in_diff_tool(cx);
             }))

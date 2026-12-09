@@ -21,6 +21,8 @@ pub enum RefKey {
     AllRemotes,
     Tag(String),
     AllTags,
+    /// Un stash, por su commit.
+    Stash(Oid),
     Stashes,
 }
 
@@ -39,6 +41,7 @@ impl RefKey {
                 .find(|b| &b.remote == remote && &b.name == name)
                 .map(|b| b.target),
             RefKey::Tag(name) => refs.tags.iter().find(|t| &t.name == name).map(|t| t.target),
+            RefKey::Stash(oid) => Some(*oid),
             RefKey::AllLocals
             | RefKey::WholeRemote(_)
             | RefKey::AllRemotes
@@ -54,11 +57,14 @@ pub struct RefFilter {
     pub hidden: BTreeSet<RefKey>,
     /// Si no está vacío, solo se muestran estas.
     pub solo: BTreeSet<RefKey>,
+    /// Vista enfocada (GRAPH-13): solo la rama actual, la principal y las
+    /// remotas que siguen.
+    pub focused: bool,
 }
 
 impl RefFilter {
     pub fn is_active(&self) -> bool {
-        !self.hidden.is_empty() || !self.solo.is_empty()
+        !self.hidden.is_empty() || !self.solo.is_empty() || self.focused
     }
 
     pub fn is_hidden(&self, key: &RefKey) -> bool {
@@ -89,6 +95,7 @@ impl RefFilter {
     pub fn clear(&mut self) {
         self.hidden.clear();
         self.solo.clear();
+        self.focused = false;
     }
 
     fn visible(&self, keys: &[RefKey]) -> bool {
@@ -116,8 +123,33 @@ impl RefFilter {
         self.visible(&[RefKey::Tag(name.to_owned()), RefKey::AllTags])
     }
 
-    pub fn stashes_visible(&self) -> bool {
-        self.visible(&[RefKey::Stashes])
+    pub fn stash_visible(&self, oid: Oid) -> bool {
+        self.visible(&[RefKey::Stash(oid), RefKey::Stashes])
+    }
+
+    /// Ramas de la vista enfocada: la actual, la principal del remoto, la
+    /// local que la sigue y los upstreams de ambas. Los tags y stashes se
+    /// quedan, pero solo se ven los que caen en esas ramas.
+    fn focus(refs: &mut RefsSnapshot) {
+        let main = refs.default_branch(&["upstream", "origin"]);
+        let short = main.as_deref().and_then(|m| m.split_once('/')).map(|m| m.1);
+        refs.branches.retain(|b| {
+            b.is_head
+                || main
+                    .as_deref()
+                    .is_some_and(|m| b.upstream.as_deref() == Some(m))
+                || short.map_or(matches!(b.name.as_str(), "main" | "master"), |s| {
+                    b.name == s
+                })
+        });
+        let upstreams: BTreeSet<String> = refs
+            .branches
+            .iter()
+            .filter_map(|b| b.upstream.clone())
+            .chain(main)
+            .collect();
+        refs.remote_branches
+            .retain(|r| upstreams.contains(&r.short_name()));
     }
 
     /// Copia de `refs` sin las ramas, tags y stashes ocultos.
@@ -127,8 +159,9 @@ impl RefFilter {
         out.remote_branches
             .retain(|r| self.remote_visible(&r.remote, &r.name));
         out.tags.retain(|t| self.tag_visible(&t.name));
-        if !self.stashes_visible() {
-            out.stashes.clear();
+        out.stashes.retain(|s| self.stash_visible(s.oid));
+        if self.focused {
+            Self::focus(&mut out);
         }
         out
     }
@@ -136,7 +169,12 @@ impl RefFilter {
     /// Puntas desde las que recorrer el grafo. HEAD entra siempre, salvo en
     /// modo «solo» si su rama no está entre las elegidas.
     pub fn tips(&self, refs: &RefsSnapshot) -> Vec<Oid> {
-        let visible = self.apply(refs);
+        let mut visible = self.apply(refs);
+        if self.focused {
+            // Un tag o un stash de otra rama no la trae de vuelta.
+            visible.tags.clear();
+            visible.stashes.clear();
+        }
         let head_visible = match &refs.head {
             _ if self.solo.is_empty() => true,
             Head::Branch { name, .. } => self.local_visible(name),
@@ -150,9 +188,6 @@ impl RefFilter {
             if !from_branches {
                 tips.retain(|oid| *oid != head);
             }
-        }
-        if !self.stashes_visible() {
-            return tips;
         }
         // Los stashes visibles necesitan su commit base en el grafo.
         for stash in &visible.stashes {
@@ -205,6 +240,7 @@ mod tests {
                 name: "v1".into(),
                 target: oid(4),
                 annotated: false,
+                message: None,
             }],
             stashes: vec![],
             remotes: vec![],

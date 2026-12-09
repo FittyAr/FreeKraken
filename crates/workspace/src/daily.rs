@@ -13,7 +13,7 @@ use freekraken_diff_view::WipAction;
 use freekraken_git::{Oid, WipSide, WorkingStatus};
 use freekraken_git_cli::WhitespaceReport;
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{Operation, Repository};
+use freekraken_repo_state::{Operation, RefKey, Repository};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
@@ -208,7 +208,11 @@ impl Workspace {
     }
 
     /// Lee de la base los ajustes por repo de esta tanda.
-    pub(crate) fn load_daily_settings(&mut self, repo: &Entity<Repository>) {
+    pub(crate) fn load_daily_settings(
+        &mut self,
+        repo: &Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.tab_db_id(repo) else {
             return;
         };
@@ -223,6 +227,7 @@ impl Workspace {
             .flatten()
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
+        Self::hide_stashes_in_graph(repo, &hidden, cx);
         self.daily.hidden_stashes.insert(repo.entity_id(), hidden);
     }
 
@@ -230,7 +235,7 @@ impl Workspace {
     /// espacios, corrector y commits sin publicar.
     pub(crate) fn daily_on_snapshot(&mut self, repo: &Entity<Repository>, cx: &mut Context<Self>) {
         if !self.daily.push_after_commit.contains_key(&repo.entity_id()) {
-            self.load_daily_settings(repo);
+            self.load_daily_settings(repo, cx);
         }
         if self.daily.selection.repo == Some(repo.entity_id())
             && let Some(snapshot) = repo.read(cx).snapshot()
@@ -878,7 +883,12 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let tags = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.daily.remote_tags.insert(id, tags.map(Arc::new));
+                let tags = tags.map(Arc::new);
+                if let Some(tab) = this.tabs.iter().find(|t| t.repo.entity_id() == id) {
+                    tab.graph
+                        .update(cx, |graph, cx| graph.set_remote_tags(tags.clone(), cx));
+                }
+                this.daily.remote_tags.insert(id, tags);
                 cx.notify();
             });
         })
@@ -936,6 +946,7 @@ impl Workspace {
                     .any(|s| s.oid.to_string() == *h)
             });
         }
+        Self::hide_stashes_in_graph(&repo, hidden, cx);
         let value = serde_json::to_string(&hidden.iter().collect::<Vec<_>>()).ok();
         if let Some(id) = self.tab_db_id(&repo)
             && let Err(err) = freekraken_db::repo_settings::set(
@@ -948,6 +959,24 @@ impl Workspace {
             tracing::warn!(%err, "no se pudo guardar los stashes ocultos");
         }
         cx.notify();
+    }
+
+    /// Los stashes ocultos tampoco se ven en el grafo.
+    fn hide_stashes_in_graph(
+        repo: &Entity<Repository>,
+        hidden: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let hidden: Vec<Oid> = hidden.iter().filter_map(|oid| oid.parse().ok()).collect();
+        repo.update(cx, |repo, cx| {
+            repo.update_filter(
+                |filter| {
+                    filter.hidden.retain(|key| !matches!(key, RefKey::Stash(_)));
+                    filter.hidden.extend(hidden.into_iter().map(RefKey::Stash));
+                },
+                cx,
+            );
+        });
     }
 
     pub fn toggle_show_hidden_stashes(&mut self, cx: &mut Context<Self>) {

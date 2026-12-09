@@ -28,6 +28,7 @@ show_minimap = true
 hide_ambiguous_refs = false
 hide_prefetch_refs = true
 hide_notes = false
+show_signatures = false
 
 [diff]
 layout = "unified"

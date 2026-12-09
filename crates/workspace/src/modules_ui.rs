@@ -553,6 +553,17 @@ impl Workspace {
                     new.worktrees_read = Some((paths, Instant::now()));
                 }
                 let changed = *old != new;
+                // Los otros worktrees con cambios se ven en el grafo.
+                let rows: Vec<(PathBuf, usize)> = new
+                    .worktrees
+                    .iter()
+                    .filter(|(_, summary)| summary.changed > 0)
+                    .map(|(path, summary)| (path.clone(), summary.changed))
+                    .collect();
+                if let Some(tab) = this.tabs.iter().find(|t| t.repo.entity_id() == id) {
+                    tab.repo
+                        .update(cx, |repo, cx| repo.set_worktree_changes(rows, cx));
+                }
                 let structure = &mut this.extras.entry(id).or_default().structure;
                 if changed {
                     *structure = new;

@@ -35,7 +35,8 @@ pub enum Operation {
     /// Añade un patrón al `.gitignore` y deja de seguir `untrack`.
     Ignore {
         pattern: String,
-        untrack: Vec<PathBuf>,
+        /// Dejar de seguir todo lo que coincide con el patrón.
+        untrack: bool,
     },
     Commit(CommitOptions),
     /// Reparte lo preparado en varios commits (uno por grupo, en orden).
@@ -111,6 +112,12 @@ pub enum Operation {
         onto: String,
         branch: Option<String>,
     },
+    /// Lleva los commits de la rama actual que siguen a `base` sobre `onto`
+    /// y deja atrás los demás (`git rebase --onto`).
+    RebaseFrom {
+        onto: String,
+        base: Oid,
+    },
     /// Rebase interactivo desde `base` (del commit más antiguo al más nuevo).
     RebaseInteractive {
         base: String,
@@ -170,9 +177,9 @@ pub enum Operation {
         path: PathBuf,
         content: String,
     },
-    RestoreFile {
+    RestoreFiles {
         commit: Oid,
-        path: PathBuf,
+        paths: Vec<PathBuf>,
     },
     ApplyPatchFile {
         file: PathBuf,
@@ -468,7 +475,9 @@ impl Operation {
                 mode: MergeMode::Squash,
             } => one("ops.squash", target),
             Operation::Merge { target, .. } => one("ops.merge", target),
-            Operation::Rebase { onto, .. } => one("ops.rebase", onto),
+            Operation::Rebase { onto, .. } | Operation::RebaseFrom { onto, .. } => {
+                one("ops.rebase", onto)
+            }
             Operation::RebaseInteractive { .. } => t("ops.rebase_interactive"),
             Operation::ReorderCommits { moved, .. } => count_label("ops.reorder_commits", *moved),
             Operation::CherryPick(commits) => count_label("ops.cherry_pick", commits.len()),
@@ -501,9 +510,10 @@ impl Operation {
             Operation::Skip(_) => t("ops.skip"),
             Operation::Resolve { paths, .. } => count_label("ops.resolve", paths.len()),
             Operation::WriteResolution { .. } => count_label("ops.resolve", 1),
-            Operation::RestoreFile { path, .. } => {
-                one("ops.restore_file", &path.display().to_string())
-            }
+            Operation::RestoreFiles { paths, .. } => match paths.as_slice() {
+                [path] => one("ops.restore_file", &path.display().to_string()),
+                _ => count_label("ops.restore_files", paths.len()),
+            },
             Operation::ApplyPatchFile { .. } => t("ops.apply_patch_file"),
             Operation::AddWorktree { branch, .. } => one("ops.add_worktree", branch),
             Operation::RemoveWorktree { .. } => t("ops.remove_worktree"),
@@ -635,7 +645,7 @@ impl Operation {
             Operation::Pull(_) => "pull",
             Operation::Push(_) => "push",
             Operation::Merge { .. } => "merge",
-            Operation::Rebase { .. } => "rebase",
+            Operation::Rebase { .. } | Operation::RebaseFrom { .. } => "rebase",
             Operation::RebaseInteractive { .. } => "rebase_interactive",
             Operation::ReorderCommits { .. } => "reorder_commits",
             Operation::CherryPick(_)
@@ -651,7 +661,7 @@ impl Operation {
             Operation::Abort(_) => "abort",
             Operation::Skip(_) => "skip",
             Operation::Resolve { .. } | Operation::WriteResolution { .. } => "resolve",
-            Operation::RestoreFile { .. } => "restore_file",
+            Operation::RestoreFiles { .. } => "restore_file",
             Operation::ApplyPatchFile { .. } => "apply_patch_file",
             Operation::AddWorktree { .. } | Operation::AddWorktreeAt { .. } => "add_worktree",
             Operation::RemoveWorktree { .. } | Operation::RemoveWorktreeAndBranch { .. } => {
@@ -723,6 +733,7 @@ impl Operation {
                 | Operation::DeleteTag(_)
                 | Operation::Merge { .. }
                 | Operation::Rebase { .. }
+                | Operation::RebaseFrom { .. }
                 | Operation::RebaseInteractive { .. }
                 | Operation::ReorderCommits { .. }
                 | Operation::CherryPick(_)
@@ -905,7 +916,7 @@ impl Operation {
                 reverse,
             } => git.apply_patch(patch, *cached, *reverse),
             Operation::Discard { tracked, untracked } => done(git.discard(tracked, untracked)),
-            Operation::Ignore { pattern, untrack } => git.ignore(pattern, untrack),
+            Operation::Ignore { pattern, untrack } => git.ignore(pattern, *untrack),
             Operation::Commit(options) => git.commit_cancelable(options, cancel, on_progress),
             Operation::ComposeCommits { groups, options } => git
                 .commit_staged_in_groups(groups, options)
@@ -965,6 +976,7 @@ impl Operation {
             Operation::Push(options) => git.push(options, cancel, on_progress),
             Operation::Merge { target, mode } => git.merge(target, *mode, None),
             Operation::Rebase { onto, branch } => git.rebase(onto, branch.as_deref()),
+            Operation::RebaseFrom { onto, base } => git.rebase_from(onto, *base),
             Operation::RebaseInteractive { base, steps }
             | Operation::SquashCommits { base, steps }
             | Operation::ReorderCommits { base, steps, .. } => git.rebase_interactive(base, steps),
@@ -996,7 +1008,7 @@ impl Operation {
             } => git.resolve_with(paths, *side),
             Operation::Resolve { paths, side: None } => git.mark_resolved(paths),
             Operation::WriteResolution { path, content } => git.write_resolution(path, content),
-            Operation::RestoreFile { commit, path } => git.restore_file(*commit, path),
+            Operation::RestoreFiles { commit, paths } => git.restore_files(*commit, paths),
             Operation::ApplyPatchFile { file, am } => git.apply_patch_file(file, *am),
             Operation::AddWorktree {
                 path,

@@ -16,8 +16,9 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, px,
 };
 
 use crate::Workspace;
@@ -31,10 +32,65 @@ struct RebaseRow {
     message: Option<Entity<TextareaState>>,
 }
 
+/// Contexto de teclado de la lista (sin el foco en un mensaje).
+const CONTEXT: &str = "RebaseEditor";
+
+actions!(
+    rebase,
+    [
+        Pick, Reword, Squash, Fixup, Drop, Edit, MoveUp, MoveDown, RowUp, RowDown
+    ]
+);
+
+/// Registra las teclas de la lista.
+pub(crate) fn init(cx: &mut gpui::App) {
+    let ctx = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("p", Pick, ctx),
+        KeyBinding::new("r", Reword, ctx),
+        KeyBinding::new("s", Squash, ctx),
+        KeyBinding::new("f", Fixup, ctx),
+        KeyBinding::new("d", Drop, ctx),
+        KeyBinding::new("e", Edit, ctx),
+        KeyBinding::new("alt-up", MoveUp, ctx),
+        KeyBinding::new("alt-down", MoveDown, ctx),
+        KeyBinding::new("up", RowUp, ctx),
+        KeyBinding::new("down", RowDown, ctx),
+        KeyBinding::new("k", RowUp, ctx),
+        KeyBinding::new("j", RowDown, ctx),
+    ]);
+}
+
+/// Fila que se arrastra para reordenarla.
+#[derive(Debug, Clone)]
+struct DraggedRow {
+    ix: usize,
+    summary: String,
+}
+
+impl Render for DraggedRow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(self.summary.clone())
+    }
+}
+
 /// Editor de la lista de tareas del rebase interactivo.
 pub(crate) struct RebaseEditor {
     /// Del commit más antiguo al más nuevo (el orden de `git rebase -i`).
     rows: Vec<RebaseRow>,
+    /// La lista tal como se abrió, para restablecerla.
+    initial: Vec<(Oid, String)>,
+    /// Fila a la que se aplican las teclas.
+    current: usize,
+    focus: FocusHandle,
     reader: Arc<dyn RepoReader>,
 }
 
@@ -103,18 +159,85 @@ pub(crate) fn commits_since(
 }
 
 impl RebaseEditor {
-    fn new(commits: Vec<(Oid, String)>, reader: Arc<dyn RepoReader>) -> Self {
+    fn new(
+        commits: Vec<(Oid, String)>,
+        reader: Arc<dyn RepoReader>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            rows: commits
-                .into_iter()
-                .map(|(oid, summary)| RebaseRow {
-                    oid,
-                    summary,
-                    action: RebaseAction::Pick,
-                    message: None,
-                })
-                .collect(),
+            rows: Self::fresh_rows(&commits),
+            current: commits.len().saturating_sub(1),
+            initial: commits,
+            focus: cx.focus_handle(),
             reader,
+        }
+    }
+
+    fn fresh_rows(commits: &[(Oid, String)]) -> Vec<RebaseRow> {
+        commits
+            .iter()
+            .map(|(oid, summary)| RebaseRow {
+                oid: *oid,
+                summary: summary.clone(),
+                action: RebaseAction::Pick,
+                message: None,
+            })
+            .collect()
+    }
+
+    /// Vuelve al orden y a las acciones del principio.
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows = Self::fresh_rows(&self.initial);
+        self.current = self.rows.len().saturating_sub(1);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn is_changed(&self) -> bool {
+        self.rows.len() != self.initial.len()
+            || self
+                .rows
+                .iter()
+                .zip(&self.initial)
+                .any(|(row, (oid, _))| row.oid != *oid || row.action != RebaseAction::Pick)
+    }
+
+    /// Acción de la fila actual, por teclado. La más antigua no puede
+    /// unirse a la anterior: no la hay.
+    fn act(&mut self, action: RebaseAction, window: &mut Window, cx: &mut Context<Self>) {
+        let melds = matches!(action, RebaseAction::Squash | RebaseAction::Fixup);
+        if !(melds && self.current == 0) {
+            self.set_action(self.current, action, window, cx);
+        }
+    }
+
+    fn go(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(to) = self.current.checked_add_signed(delta)
+            && to < self.rows.len()
+        {
+            self.current = to;
+            cx.notify();
+        }
+    }
+
+    /// Lleva la fila `from` al sitio de `to`.
+    fn move_row(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.rows.len() || to >= self.rows.len() {
+            return;
+        }
+        let row = self.rows.remove(from);
+        self.rows.insert(to, row);
+        self.current = to;
+        self.fix_oldest();
+        cx.notify();
+    }
+
+    /// La primera de la lista no tiene con qué unirse.
+    fn fix_oldest(&mut self) {
+        if let Some(row) = self.rows.first_mut()
+            && matches!(row.action, RebaseAction::Squash | RebaseAction::Fixup)
+        {
+            row.action = RebaseAction::Pick;
         }
     }
 
@@ -177,15 +300,21 @@ impl RebaseEditor {
             && to < self.rows.len()
         {
             self.rows.swap(ix, to);
+            self.current = to;
+            self.fix_oldest();
             cx.notify();
         }
     }
 }
 
 impl Render for RebaseEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(clippy::too_many_lines, reason = "render declarativo de la lista")]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // Con el foco en un mensaje, las letras son texto.
+        let listening = self.focus.is_focused(window);
         let total = self.rows.len();
+        let drop_target = theme.drop_target;
         // Se muestra del más nuevo (arriba) al más antiguo, como el grafo.
         let rows = (0..total).rev().map(|ix| {
             let row = &self.rows[ix];
@@ -193,6 +322,25 @@ impl Render for RebaseEditor {
             let melded = matches!(row.action, RebaseAction::Squash | RebaseAction::Fixup);
             v_flex()
                 .id(("rebase-row", ix))
+                .when(ix == self.current, |d| d.bg(theme.list_active))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.current = ix;
+                        cx.notify();
+                    }),
+                )
+                .on_drag(
+                    DraggedRow {
+                        ix,
+                        summary: row.summary.clone(),
+                    },
+                    |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                )
+                .drag_over::<DraggedRow>(move |style, _, _, _| style.bg(drop_target))
+                .on_drop(cx.listener(move |this, dragged: &DraggedRow, _, cx| {
+                    this.move_row(dragged.ix, ix, cx);
+                }))
                 .gap_1()
                 .py_1()
                 .border_b_1()
@@ -270,14 +418,52 @@ impl Render for RebaseEditor {
         v_flex()
             .gap_2()
             .child(
-                div()
+                h_flex()
+                    .gap_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(t("rebase.hint")),
+                    .child(div().flex_1().min_w_0().child(t("rebase.hint")))
+                    .child(
+                        Button::new("rebase-reset")
+                            .xsmall()
+                            .ghost()
+                            .label(t("rebase.reset"))
+                            .disabled(!self.is_changed())
+                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                    ),
             )
             .child(
                 v_flex()
                     .id("rebase-rows")
+                    .track_focus(&self.focus)
+                    .when(listening, |d| d.key_context(CONTEXT))
+                    .on_action(cx.listener(|this, _: &Pick, window, cx| {
+                        this.act(RebaseAction::Pick, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Reword, window, cx| {
+                        this.act(RebaseAction::Reword, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Squash, window, cx| {
+                        this.act(RebaseAction::Squash, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Fixup, window, cx| {
+                        this.act(RebaseAction::Fixup, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Drop, window, cx| {
+                        this.act(RebaseAction::Drop, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Edit, window, cx| {
+                        this.act(RebaseAction::Edit, window, cx);
+                    }))
+                    // Arriba está lo más nuevo, que en la lista va al final.
+                    .on_action(cx.listener(|this, _: &RowUp, _, cx| this.go(1, cx)))
+                    .on_action(cx.listener(|this, _: &RowDown, _, cx| this.go(-1, cx)))
+                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                        this.shift(this.current, 1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                        this.shift(this.current, -1, cx);
+                    }))
                     .max_h(px(420.))
                     .overflow_y_scroll()
                     .children(rows),
@@ -347,7 +533,7 @@ impl Workspace {
                 return;
             }
         };
-        let editor = cx.new(|_| RebaseEditor::new(commits, reader));
+        let editor = cx.new(|cx| RebaseEditor::new(commits, reader, cx));
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
@@ -361,6 +547,9 @@ impl Workspace {
         if has_tracked_changes(&snapshot) {
             notes.push(t("rebase.autostash"));
         }
+        let focus = editor.read(cx).focus.clone();
+        // Cuando el diálogo ya está abierto: él se queda con el foco.
+        cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
         window.open_dialog(cx, move |dialog, _, cx| {
             let start = {
                 let this = this.clone();
@@ -411,4 +600,90 @@ impl Workspace {
 
 fn snapshot_count(editor: &Entity<RebaseEditor>, cx: &gpui::App) -> usize {
     editor.read(cx).rows.len()
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+    use freekraken_test_support::TestRepo;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn open(cx: &mut TestAppContext) -> (Entity<RebaseEditor>, Vec<Oid>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            freekraken_ui::init(cx);
+            crate::init(cx);
+        });
+        let repo = TestRepo::new();
+        let commits: Vec<(Oid, String)> = ["uno", "dos", "tres"]
+            .iter()
+            .map(|s| (repo.commit("a.txt", s, s).parse().unwrap(), (*s).to_owned()))
+            .collect();
+        let oids = commits.iter().map(|(oid, _)| *oid).collect();
+        let reader = Arc::new(freekraken_git_gix::GixRepo::discover(repo.path()).unwrap());
+        let (editor, cx) = cx.add_window_view(|_, cx| RebaseEditor::new(commits, reader, cx));
+        editor.update_in(cx, |editor, window, cx| window.focus(&editor.focus, cx));
+        cx.run_until_parked();
+        (editor, oids, cx)
+    }
+
+    fn plan(editor: &Entity<RebaseEditor>, cx: &mut VisualTestContext) -> Vec<(Oid, RebaseAction)> {
+        editor.read_with(cx, |editor, cx| {
+            editor
+                .steps(cx)
+                .into_iter()
+                .map(|step| (step.commit, step.action))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_list_is_driven_by_the_keyboard(cx: &mut TestAppContext) {
+        let (editor, oids, cx) = open(cx);
+        let [first, second, third] = oids[..] else {
+            panic!("tres commits");
+        };
+        // Empieza en el más nuevo: se une al de debajo, que pasa a quitarse.
+        cx.simulate_keystrokes("s down d");
+        assert_eq!(
+            plan(&editor, cx),
+            [
+                (first, RebaseAction::Pick),
+                (second, RebaseAction::Drop),
+                (third, RebaseAction::Squash),
+            ]
+        );
+        // El más antiguo no puede unirse a nada.
+        cx.simulate_keystrokes("down f");
+        assert_eq!(plan(&editor, cx)[0], (first, RebaseAction::Pick));
+        // Subir dos puestos el más antiguo lo deja el último.
+        cx.simulate_keystrokes("alt-up alt-up");
+        assert_eq!(
+            plan(&editor, cx)
+                .iter()
+                .map(|(oid, _)| *oid)
+                .collect::<Vec<_>>(),
+            [second, third, first]
+        );
+        editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.is_changed());
+            editor.reset(window, cx);
+            assert!(!editor.is_changed());
+        });
+        assert_eq!(plan(&editor, cx)[2], (third, RebaseAction::Pick));
+    }
+
+    #[gpui::test]
+    fn dropping_a_row_moves_it_and_keeps_the_oldest_valid(cx: &mut TestAppContext) {
+        let (editor, oids, cx) = open(cx);
+        cx.simulate_keystrokes("s");
+        editor.update(cx, |editor, cx| editor.move_row(2, 0, cx));
+        assert_eq!(
+            plan(&editor, cx),
+            [
+                (oids[2], RebaseAction::Pick),
+                (oids[0], RebaseAction::Pick),
+                (oids[1], RebaseAction::Pick),
+            ]
+        );
+    }
 }

@@ -873,13 +873,26 @@ impl Workspace {
             commit
         };
         let tool_commit = (!workdir).then_some(commit);
+        // Con varios elegidos y el menú en uno de ellos, se restauran todos.
+        let paths = self
+            .active_tab()
+            .and_then(|tab| tab.file_picks.of(commit, base))
+            .filter(|picks| picks.contains(path))
+            .map_or_else(
+                || vec![path.to_path_buf()],
+                |picks| picks.iter().cloned().collect(),
+            );
+        let restore_label = if paths.len() > 1 {
+            t_count("menu.restore_files", paths.len(), &[])
+        } else {
+            t("menu.restore_file")
+        };
         let restore = {
-            let path = path.to_path_buf();
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-                    let op = Operation::RestoreFile {
+                    let op = Operation::RestoreFiles {
                         commit: restore_from,
-                        path: path.clone(),
+                        paths: paths.clone(),
                     };
                     this.run_confirmed(op, t("menu.restore_title"), window, cx);
                 },
@@ -902,7 +915,7 @@ impl Workspace {
             ) as MenuAction
         };
         let mut entries = vec![
-            Some((t("menu.restore_file"), restore)),
+            Some((restore_label, restore)),
             Some((t("menu.external_diff"), external)),
             None,
             Some((t("menu.copy_path"), copy)),

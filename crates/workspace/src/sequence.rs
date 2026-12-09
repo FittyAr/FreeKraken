@@ -182,6 +182,19 @@ impl Workspace {
     #[allow(clippy::needless_pass_by_value, reason = "se guarda en la operación")]
     /// Rebase de la rama actual sobre `onto`, tras confirmar (reescribe
     /// la historia de la rama).
+    /// Fusiona en la rama actual la rama por defecto del remoto, o la de
+    /// `upstream` en un fork (Ctrl+Alt+U, OP-03).
+    pub fn update_from_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.active_snapshot(cx).and_then(|s| update_source(&s));
+        match source {
+            Some(source) => self.merge_into_current(source, MergeMode::Default, window, cx),
+            None if self.active_tab().is_some() => {
+                crate::view::notify_error(window, t("sequence.no_default"), cx);
+            }
+            None => {}
+        }
+    }
+
     pub fn rebase_current_onto(
         &mut self,
         onto: String,
@@ -341,6 +354,17 @@ impl Workspace {
             entries.push(Some((
                 t_with("menu.update_rebase", &names),
                 rebase(default),
+            )));
+        }
+        if let Some((name, Some(tip))) = target.clone()
+            && Some(name.as_str()) != snapshot.refs.head.branch_name()
+        {
+            entries.push(None);
+            entries.push(Some((
+                t("menu.compare_branch"),
+                Rc::new(move |this: &mut Workspace, window: &mut Window, cx| {
+                    this.compare_with_branch(name.clone(), tip, window, cx);
+                }),
             )));
         }
         if let Some((target, tip)) = target
@@ -889,30 +913,13 @@ pub(crate) fn commit_list(preview: &freekraken_repo_state::CommitPreview) -> Str
 
 /// Rama por defecto del remoto principal (`origin/main`, `origin/master`…).
 pub(crate) fn default_branch(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
-    default_branch_from(&snapshot.refs, &["origin"])
+    snapshot.refs.default_branch(&["origin"])
 }
 
 /// Rama desde la que se actualiza la actual (OP-03): en un fork, la rama
 /// por defecto del remoto `upstream`; si no, la de `origin`.
 pub(crate) fn update_source(snapshot: &freekraken_repo_state::RepoSnapshot) -> Option<String> {
-    default_branch_from(&snapshot.refs, &["upstream", "origin"])
-}
-
-/// La rama por defecto del primero de `preferred` que exista (o del primer
-/// remoto) y la tenga.
-fn default_branch_from(refs: &freekraken_git::RefsSnapshot, preferred: &[&str]) -> Option<String> {
-    let remote = preferred
-        .iter()
-        .find_map(|name| refs.remotes.iter().find(|r| r.name == *name))
-        .or_else(|| refs.remotes.first())?;
-    ["main", "master", "trunk", "develop"]
-        .iter()
-        .find_map(|name| {
-            refs.remote_branches
-                .iter()
-                .find(|b| b.remote == remote.name && b.name == *name)
-                .map(freekraken_git::RemoteBranch::short_name)
-        })
+    snapshot.refs.default_branch(&["upstream", "origin"])
 }
 
 /// Paso sobre una operación a medias.
@@ -921,63 +928,6 @@ pub enum SequenceStep {
     Continue,
     Skip,
     Abort,
-}
-
-#[cfg(test)]
-mod default_branch_tests {
-    use freekraken_git::{Head, RefsSnapshot, Remote, RemoteBranch};
-
-    fn refs(remotes: &[&str], branches: &[(&str, &str)]) -> RefsSnapshot {
-        RefsSnapshot {
-            head: Head::Detached(freekraken_git::Oid::ZERO),
-            branches: Vec::new(),
-            remote_branches: branches
-                .iter()
-                .map(|(remote, name)| RemoteBranch {
-                    remote: (*remote).into(),
-                    name: (*name).into(),
-                    target: freekraken_git::Oid::ZERO,
-                })
-                .collect(),
-            tags: Vec::new(),
-            stashes: Vec::new(),
-            remotes: remotes
-                .iter()
-                .map(|name| Remote {
-                    name: (*name).into(),
-                    url: None,
-                })
-                .collect(),
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            extra: freekraken_git::ExtraRefs::default(),
-        }
-    }
-
-    #[test]
-    fn forks_update_from_upstream() {
-        let fork = refs(
-            &["origin", "upstream"],
-            &[("origin", "main"), ("upstream", "master")],
-        );
-        assert_eq!(
-            super::default_branch_from(&fork, &["origin"]).as_deref(),
-            Some("origin/main")
-        );
-        assert_eq!(
-            super::default_branch_from(&fork, &["upstream", "origin"]).as_deref(),
-            Some("upstream/master")
-        );
-        let plain = refs(&["otro"], &[("otro", "develop")]);
-        assert_eq!(
-            super::default_branch_from(&plain, &["upstream", "origin"]).as_deref(),
-            Some("otro/develop")
-        );
-        assert_eq!(
-            super::default_branch_from(&refs(&[], &[]), &["origin"]),
-            None
-        );
-    }
 }
 
 #[cfg(test)]

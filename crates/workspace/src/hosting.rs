@@ -772,6 +772,22 @@ impl Workspace {
         let status = self
             .active_hosting()
             .and_then(|h| self.pull_status(&h.repo, number));
+        // Al pasar el ratón: ramas, etiquetas, revisores y checks (LEFT-09).
+        let mut meta = preview_meta(
+            &format!("{} → {}", pr.source_branch, pr.target_branch),
+            &pr.labels,
+        );
+        if !pr.reviewers.is_empty() {
+            meta.push('\n');
+            meta.push_str(&t_with(
+                "left.reviewers",
+                &[("names", &pr.reviewers.join(", "))],
+            ));
+        }
+        if let Some(checks) = status.and_then(|s| s.checks) {
+            meta.push('\n');
+            meta.push_str(&t(crate::pull_status::checks_icon(checks).1));
+        }
         let status = crate::launchpad::status_cell(
             usize::try_from(number).unwrap_or_default(),
             status,
@@ -791,14 +807,7 @@ impl Workspace {
             cx,
         )
         .child(status)
-        .tooltip(preview_tooltip(
-            pr.title.clone(),
-            preview_meta(
-                &format!("{} → {}", pr.source_branch, pr.target_branch),
-                &pr.labels,
-            ),
-            &pr.body,
-        ))
+        .tooltip(preview_tooltip(pr.title.clone(), meta, &pr.body))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_pull(number, window, cx);
         }))

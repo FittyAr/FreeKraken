@@ -93,6 +93,17 @@ impl Workspace {
                     this.run_operation(Operation::RevertCommits(newest_first.clone()), cx);
                 }),
             )));
+            // Los últimos de la rama, todos seguidos: se pueden llevar a otra.
+            if let Ok((base, chain)) = squash_range(&snapshot, commits)
+                && chain.len() == count
+            {
+                entries.push(Some((
+                    t_count("multi.rebase_onto", count, &[]),
+                    Rc::new(move |this: &mut Workspace, window: &mut Window, cx| {
+                        this.open_branch_picker(crate::BranchPurpose::RebaseFrom(base), window, cx);
+                    }),
+                )));
+            }
             if squash_range(&snapshot, commits).is_ok() {
                 let selected = commits.to_vec();
                 entries.push(Some((

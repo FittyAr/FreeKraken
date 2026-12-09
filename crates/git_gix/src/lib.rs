@@ -152,6 +152,49 @@ impl GixRepo {
     }
 }
 
+/// Remotos configurados, con su URL y su rama principal.
+fn read_remotes(repo: &gix::Repository) -> Vec<Remote> {
+    repo.remote_names()
+        .into_iter()
+        .map(|name| {
+            let name: &gix::bstr::BStr = name.as_ref();
+            let url = repo.find_remote(name).ok().and_then(|r| {
+                r.url(gix::remote::Direction::Fetch)
+                    .map(|u| u.to_bstring().to_string())
+            });
+            let head = format!("refs/remotes/{name}/HEAD");
+            let default_branch = repo.find_reference(&head).ok().and_then(|head| {
+                let target = head.target().try_name()?.shorten().to_string();
+                target.strip_prefix(&format!("{name}/")).map(str::to_owned)
+            });
+            Remote {
+                name: name.to_string(),
+                url,
+                default_branch,
+            }
+        })
+        .collect()
+}
+
+/// Bytes de la anotación de un tag que se guardan: es para leerla al pasar
+/// el ratón.
+const MAX_TAG_MESSAGE: usize = 600;
+
+/// Anotación del objeto tag `id`, sin la firma.
+fn tag_message(repo: &gix::Repository, id: gix::ObjectId) -> Option<String> {
+    let tag = repo.find_object(id).ok()?.try_into_tag().ok()?;
+    let text = tag.decode().ok()?.message.to_str_lossy().trim().to_owned();
+    if text.is_empty() {
+        return None;
+    }
+    let end = text.floor_char_boundary(MAX_TAG_MESSAGE);
+    Some(if end < text.len() {
+        format!("{}…", &text[..end])
+    } else {
+        text
+    })
+}
+
 /// Carpeta de trabajo del repo padre si `workdir` es un submódulo suyo: el
 /// repo que contiene la carpeta de encima la registra en su índice como
 /// submódulo. `None` si es un repo normal.
@@ -324,24 +367,13 @@ impl RepoReader for GixRepo {
                 name: reference.name().shorten().to_str_lossy().into_owned(),
                 target: to_oid(commit.id),
                 annotated: direct.is_some_and(|d| d != commit.id),
+                message: direct
+                    .filter(|d| *d != commit.id)
+                    .and_then(|d| tag_message(&repo, d)),
             });
         }
 
-        let remotes = repo
-            .remote_names()
-            .into_iter()
-            .map(|name| {
-                let name: &gix::bstr::BStr = name.as_ref();
-                let url = repo.find_remote(name).ok().and_then(|r| {
-                    r.url(gix::remote::Direction::Fetch)
-                        .map(|u| u.to_bstring().to_string())
-                });
-                Remote {
-                    name: name.to_string(),
-                    url,
-                }
-            })
-            .collect();
+        let remotes = read_remotes(&repo);
 
         Ok(RefsSnapshot {
             head,

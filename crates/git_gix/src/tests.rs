@@ -133,6 +133,7 @@ fn reads_upstream_and_ahead_behind() {
     assert_eq!(refs.remote_branches[0].short_name(), "origin/main");
     assert_eq!(refs.remotes[0].name, "origin");
     assert!(refs.remotes[0].url.is_some());
+    assert_eq!(refs.remotes[0].default_branch.as_deref(), Some("main"));
 }
 
 /// Un remoto o un upstream puestos con el repo ya abierto se ven sin

@@ -262,7 +262,7 @@ impl Workspace {
     }
 
     /// Commit desde el que nace una rama nueva: el seleccionado o HEAD.
-    fn branch_start(&self, cx: &App) -> String {
+    pub(crate) fn branch_start(&self, cx: &App) -> String {
         self.active_tab()
             .and_then(|tab| match tab.repo.read(cx).selected() {
                 Some(freekraken_repo_state::NodeId::Commit(oid)) => Some(oid.to_string()),
@@ -937,6 +937,7 @@ mod tests {
             remotes: remotes
                 .iter()
                 .map(|name| Remote {
+                    default_branch: None,
                     name: (*name).into(),
                     url: None,
                 })

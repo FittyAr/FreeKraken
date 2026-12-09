@@ -2,6 +2,10 @@ _version: 1
 app:
   name: "FreeKraken"
   tagline: "Cliente Git libre"
+  menu_file: "Archivo"
+  menu_view: "Ver"
+  menu_repo: "Repositorio"
+  menu_branch: "Rama"
 tabs:
   menu:
     close: "Cerrar"
@@ -99,6 +103,13 @@ left:
   push_tags: "Publicar"
   drop_stashes: "Descartar los stashes"
   drop_stashes_body: "Se descartarán: %{stashes}. No se pueden recuperar desde FreeKraken."
+  reviewers: "Revisores: %{names}"
+  add_branch: "Nueva rama"
+  add_worktree: "Nuevo worktree"
+  add_pull: "Crear un pull request de la rama actual"
+  add_tag: "Nuevo tag"
+  add_stash: "Guardar los cambios en un stash"
+  add_submodule: "Añadir un submódulo"
 right:
   compare_hint: "Ctrl+clic en otro commit o en los cambios en curso para compararlos"
   compare_hint_mac: "⌘+clic en otro commit o en los cambios en curso para compararlos"
@@ -135,6 +146,9 @@ right:
   notes: "Notas (%{name})"
   bot: "Bot"
   bot_tip: "Cuenta automática: no es una persona"
+  worktree_changes_one: "%{count} archivo con cambios sin commitear"
+  worktree_changes_other: "%{count} archivos con cambios sin commitear"
+  worktree_open: "Abrir el worktree"
 empty:
   title: "No hay repositorios abiertos"
   title_more: "Abrir otro repositorio"
@@ -242,6 +256,19 @@ graph:
   notes_ref: "Este commit tiene una nota (%{name}). Se ve en el detalle del commit."
   node_bot: "%{name} (cuenta automática)"
   node_with: "Con %{names}"
+  focused: "Ver solo la rama actual, la principal y sus remotas"
+  signatures: "Verificar y marcar las firmas"
+  tag_unpublished: "Sin publicar: ningún remoto tiene este tag"
+  worktree_wip_one: "%{name}: %{count} cambio sin commitear"
+  worktree_wip_other: "%{name}: %{count} cambios sin commitear"
+  progress_merge: "Merge"
+  progress_rebase: "Rebase"
+  progress_cherry_pick: "Cherry-pick"
+  progress_revert: "Revert"
+  progress_apply: "Aplicar parches"
+  progress_ready: "%{name} a medias, sin conflictos pendientes"
+  progress_conflicts_one: "%{name} a medias: %{count} archivo en conflicto"
+  progress_conflicts_other: "%{name} a medias: %{count} archivos en conflicto"
 
 errors:
   not_a_repo: "%{path} no es un repositorio Git"
@@ -528,6 +555,8 @@ palette:
   new_file: "Nuevo archivo…"
   open_difftool: "Comparar todo el repositorio en la herramienta de diff externa"
   shortcuts: "Atajos de teclado"
+  compare_branch: "Comparar con una rama…"
+  update_default: "Actualizar desde la rama principal del remoto"
 ops:
   new_tag_message: "Mensaje (opcional: crea un tag anotado)"
   push_rejected: "El remoto rechazó el push"
@@ -684,6 +713,8 @@ ops:
   add_worktree_at: "Crear worktree en %{name}"
   remove_worktree_branch: "Quitar el worktree y la rama %{name}"
   branch_rule: "«%{name}» no cumple la regla de nombres de rama de este repo: %{pattern}"
+  restore_files_one: "Restaurar %{count} archivo"
+  restore_files_other: "Restaurar %{count} archivos"
 wip:
   large_files: "Archivos de más de 100 MiB: %{files}. Muchos servidores los rechazan en el push; conviene llevarlos con Git LFS (git lfs track) antes de commitear."
   markers_title: "Hay marcas de conflicto"
@@ -781,6 +812,7 @@ wip:
   hidden_body_other: "El commit incluye %{count} archivos que no se ven por el filtro:"
   submodule: "Submódulo"
   submodule_tip: "Es un submódulo: el commit guarda a qué commit apunta, no sus archivos"
+  ignore_untrack: "%{ignore} y dejar de seguirlo"
 menu:
   checkout: "Cambiar a %{name}"
   stash_apply_file: "Aplicar este archivo del stash"
@@ -850,6 +882,9 @@ menu:
   remove_worktree_branch_remote_detail: "Solo se borran si sus commits están también en otra rama; si no, no se toca nada."
   delete_open_pulls: "Tiene un PR abierto, que seguirá abierto en el proveedor:\n%{pulls}"
   delete_closes_pulls: "Tiene un PR abierto. Al borrar la rama publicada, el proveedor lo cerrará:\n%{pulls}"
+  restore_files_one: "Restaurar %{count} archivo a esta versión"
+  restore_files_other: "Restaurar los %{count} archivos elegidos a esta versión"
+  compare_branch: "Comparar con la rama actual…"
 lock:
   title: "Otro git dejó el repositorio bloqueado"
   body: "La operación no pudo empezar porque existe %{path}. Lo crea git mientras trabaja y lo borra al terminar: si sigue ahí, otro git está en marcha o se cerró a medias."
@@ -990,6 +1025,7 @@ sequence:
   rebase_preview_body_other: "Se volverán a aplicar %{count} commits de %{current}:"
   preview_more_one: "… y %{count} más"
   preview_more_other: "… y %{count} más"
+  no_default: "No hay un remoto con una rama principal desde la que actualizar"
 
 conflict:
   search_placeholder: "Buscar en los bloques en conflicto (el resultado tiene su propia búsqueda)"
@@ -1059,7 +1095,7 @@ conflict:
 rebase:
   title_one: "Rebase interactivo de %{count} commit desde %{base}"
   title_other: "Rebase interactivo de %{count} commits desde %{base}"
-  hint: "Del más nuevo (arriba) al más antiguo. Reordena con las flechas y elige qué hacer con cada commit. «Unir» lo junta con el de debajo y «Editar» se detiene en él para cambiarlo."
+  hint: "Del más nuevo (arriba) al más antiguo. Arrastra las filas o muévelas con Alt+↑/↓ y elige qué hacer con cada una: P usar, R reescribir, S unir, F unir sin mensaje, E editar, D quitar. «Unir» la junta con la de debajo; «Editar» se detiene en ella para cambiarla."
   pick: "Usar"
   reword: "Reescribir"
   squash: "Unir"
@@ -1075,6 +1111,7 @@ rebase:
   published_other: "%{count} de estos commits ya están publicados en el remoto: después habrá que forzar el push y quien los haya descargado tendrá que adaptarse."
   autostash: "Hay cambios sin commitear: se guardan en un stash antes de empezar y se restauran al terminar."
   edit: "Editar"
+  reset: "Restablecer"
 
 clone:
   title: "Clonar un repositorio"
@@ -1641,6 +1678,7 @@ prefs:
     hide_ambiguous: "Ocultar las refs con nombre ambiguo"
     hide_prefetch: "Ocultar las refs de prefetch (git maintenance)"
     hide_notes: "Ocultar las marcas de los commits con nota"
+    signatures: "Verificar la firma de los commits a la vista (puede llamar a gpg o ssh)"
   diff:
     title: "Diff"
     layout: "Vista"
@@ -1969,6 +2007,17 @@ gitflow:
   pending: "Al continuar se terminará %{branch}"
   finish_versioned: "Terminar %{branch}: se fusiona en %{main} con el tag %{tag} y vuelve a %{develop}"
   tag_message: "Mensaje del tag"
+branch_compare:
+  title: "%{current} frente a %{other}"
+  none: "Ninguno"
+  behind_one: "%{count} commit de %{other} falta en %{current}"
+  behind_other: "%{count} commits de %{other} faltan en %{current}"
+  ahead_one: "%{count} commit solo está en %{current}"
+  ahead_other: "%{count} commits solo están en %{current}"
+  nothing: "%{current} ya contiene todo lo de %{other}"
+  clean: "Se puede fusionar sin conflictos"
+  diff: "Ver las diferencias"
+  merge: "Fusionar %{other}…"
 picker:
   merge_title: "Fusionar una rama"
   rebase_title: "Rebase sobre otra rama"
@@ -1982,6 +2031,10 @@ picker:
   conflicts_other: "%{count} archivos en conflicto"
   none: "Ninguna rama coincide"
   busy: "Termina o aborta antes la operación en curso"
+  rebase_from_title: "Llevar los commits a otra rama"
+  rebase_from_hint: "Elige la rama sobre la que se ponen los commits elegidos. %{current} queda con ellos y sin los anteriores que no estén en esa rama."
+  compare_title: "Comparar con una rama"
+  compare_hint: "Elige la rama con la que se compara %{current}. Al lado, si habría conflictos al fusionarla."
 drop:
   rebase_interactive: "Rebase interactivo de %{current} sobre %{name}…"
   fast_forward: "Avance rápido de %{branch} hasta %{to}"
@@ -2287,6 +2340,8 @@ multi:
   squash_title_other: "Squash de %{count} commits"
   squash_ok: "Unir commits"
   squash_unavailable: "Solo se pueden unir commits de la historia de la rama actual, sin merges desde el más antiguo."
+  rebase_onto_one: "Llevar este commit a otra rama (rebase)…"
+  rebase_onto_other: "Llevar estos %{count} commits a otra rama (rebase)…"
 submodule:
   uninitialized: "sin inicializar"
   out_of_sync: "desincronizado"
@@ -2514,3 +2569,14 @@ keymap:
   jj_previous: "Jujutsu: change anterior"
   jj_next: "Jujutsu: change siguiente"
   jj_close: "Jujutsu: cerrar el diff"
+  group_rebase: "REBASE INTERACTIVO"
+  focus_message: "Escribir el mensaje del commit"
+  graph_branch_next: "Siguiente commit de la misma rama"
+  graph_branch_previous: "Commit anterior de la misma rama"
+  graph_open_diff: "Abrir el diff"
+  diff_apply_lines: "Stagear las líneas elegidas (o el único bloque)"
+  conflict_previous: "Conflicto anterior"
+  conflict_next: "Conflicto siguiente"
+  conflict_save: "Guardar y marcar como resuelto"
+  rebase_up: "Commit de arriba"
+  rebase_down: "Commit de abajo"

@@ -206,6 +206,9 @@ pub struct GraphSettings {
     /// No marcar en el grafo los commits que tienen una nota
     /// (`refs/notes/…`, GRAPH-22). La nota se ve igualmente en el detalle.
     pub hide_notes: bool,
+    /// Verificar la firma de los commits a la vista y marcarla (GRAPH-19).
+    /// Cada comprobación puede llamar a gpg o a ssh: viene desactivado.
+    pub show_signatures: bool,
 }
 
 impl Default for GraphSettings {
@@ -220,6 +223,7 @@ impl Default for GraphSettings {
             hide_ambiguous_refs: false,
             hide_prefetch_refs: true,
             hide_notes: false,
+            show_signatures: false,
         }
     }
 }

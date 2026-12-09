@@ -8,7 +8,7 @@
 )]
 
 use freekraken_git::Oid;
-use freekraken_i18n::t;
+use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{NodeId, RefKey, RepoSnapshot};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
@@ -57,6 +57,8 @@ struct Leaf {
     selected: bool,
     /// Issue de la que salió la rama (ISS-03).
     link: Option<crate::issue_links::IssueLink>,
+    /// Lo que se lee al pasar el ratón por la fila (LEFT-09).
+    tip: Option<String>,
 }
 
 impl Leaf {
@@ -73,6 +75,7 @@ impl Leaf {
             dimmed: false,
             selected: false,
             link: None,
+            tip: None,
         }
     }
 }
@@ -232,6 +235,7 @@ impl Workspace {
                         main: w.is_main,
                         current: snapshot.info.workdir.as_deref() == Some(w.path.as_path()),
                     }),
+                    tip: Some(w.path.display().to_string()),
                     ..Leaf::plain(
                         if w.locked {
                             IconName::KeyRound
@@ -288,6 +292,7 @@ impl Workspace {
                 .iter()
                 .filter(|s| show_hidden || !hidden(s.oid))
                 .map(|s| Leaf {
+                    filter_key: Some(RefKey::Stash(s.oid)),
                     menu: Some(RefMenu::Stash(s.index)),
                     dimmed: hidden(s.oid),
                     selected: self.is_ref_selected(RefSection::Stash, &s.oid.to_string()),
@@ -396,6 +401,75 @@ impl Workspace {
         leaves
     }
 
+    /// Lo que crea el «+» de una sección, con su texto.
+    fn section_add(&self, id: &str) -> Option<(String, crate::ref_menu::MenuAction)> {
+        let action =
+            |key: &str, run: fn(&mut Workspace, &mut gpui::Window, &mut Context<Workspace>)| {
+                Some((t(key), std::rc::Rc::new(run) as crate::ref_menu::MenuAction))
+            };
+        match id {
+            "local" => action("left.add_branch", |this, window, cx| {
+                let start = this.branch_start(cx);
+                this.prompt_new_branch(start, "", window, cx);
+            }),
+            "worktrees" => action("left.add_worktree", |this, window, cx| {
+                let start = this.branch_start(cx).parse().ok().or_else(|| {
+                    this.active_snapshot(cx)
+                        .and_then(|snapshot| snapshot.refs.head.oid())
+                });
+                if let Some(start) = start {
+                    this.prompt_worktree_at(start, window, cx);
+                }
+            }),
+            "pulls" if self.active_hosting().is_some() => {
+                action("left.add_pull", |this, window, cx| {
+                    if let Some(branch) = this.current_branch(cx) {
+                        this.open_create_pull(&branch, window, cx);
+                    }
+                })
+            }
+            "tags" => action("left.add_tag", |this, window, cx| {
+                let target = this.branch_start(cx);
+                this.prompt_new_tag(target, window, cx);
+            }),
+            "stashes" => action("left.add_stash", |this, _, cx| this.stash_changes(cx)),
+            "submodules" => action("left.add_submodule", |this, window, cx| {
+                this.prompt_add_submodule(window, cx);
+            }),
+            _ => None,
+        }
+    }
+
+    /// Al pasar el ratón por una rama: su upstream y su pull request, con
+    /// los revisores y los checks (LEFT-09).
+    fn branch_tip(&self, branch: &freekraken_git::Branch) -> String {
+        let mut lines = vec![match &branch.upstream {
+            Some(upstream) => format!("{} → {upstream}", branch.name),
+            None => branch.name.clone(),
+        }];
+        let Some(hosting) = self.active_hosting() else {
+            return lines.remove(0);
+        };
+        let pull = hosting
+            .prs
+            .ready()
+            .and_then(|prs| crate::pull_status::pull_of_branch(prs, &branch.name));
+        if let Some(pr) = pull {
+            lines.push(format!("#{} {}", pr.number, pr.title));
+            if !pr.reviewers.is_empty() {
+                let names = pr.reviewers.join(", ");
+                lines.push(t_with("left.reviewers", &[("names", &names)]));
+            }
+            if let Some(checks) = self
+                .pull_status(&hosting.repo, pr.number)
+                .and_then(|status| status.checks)
+            {
+                lines.push(t(crate::pull_status::checks_icon(checks).1));
+            }
+        }
+        lines.join("\n")
+    }
+
     pub(crate) fn section_header(
         &self,
         id: &'static str,
@@ -447,6 +521,18 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_tracker_issue_form(window, cx);
+                }))
+        });
+        // «+» de las demás secciones (LEFT-01).
+        let add = self.section_add(id).map(|(hint, add)| {
+            Button::new(SharedString::from(format!("{id}-add")))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus))
+                .hint(hint)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    add(this, window, cx);
                 }))
         });
         let add_remote = (id == "remote").then(|| {
@@ -510,6 +596,7 @@ impl Workspace {
             .children(add_tracker_issue)
             .children(edit_tracker)
             .children(add_remote)
+            .children(add)
             .children(self.restore_button(id, cx))
             .children(show_hidden)
             .child(count.to_string())
@@ -548,6 +635,7 @@ impl Workspace {
                     RefKey::Local(n) => !filter.local_visible(n),
                     RefKey::Remote(r, n) => !filter.remote_visible(r, n),
                     RefKey::Tag(n) => !filter.tag_visible(n),
+                    RefKey::Stash(oid) => !filter.stash_visible(*oid),
                     _ => false,
                 }
             })
@@ -597,6 +685,12 @@ impl Workspace {
             .hover(|s| s.bg(theme.list_hover))
             .when(hidden || leaf.dimmed, |this| this.opacity(0.5))
             .when(leaf.selected, |this| this.bg(theme.list_active))
+            .when_some(leaf.tip, |this, tip| {
+                let tip = SharedString::from(tip);
+                this.tooltip(move |window, cx| {
+                    gpui::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+            })
             .when_some(label, |this, label| {
                 this.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     this.highlight_ref(hovered.then(|| label.clone()), cx);
@@ -844,6 +938,7 @@ impl Workspace {
                     current: b.is_head,
                     selected: self.is_ref_selected(RefSection::Local, &b.name),
                     link: self.branch_issue(&b.name).cloned(),
+                    tip: Some(self.branch_tip(b)),
                     filter_key: Some(RefKey::Local(b.name.clone())),
                     label: Some(b.name.clone()),
                     menu: Some(RefMenu::Local {
@@ -997,6 +1092,19 @@ impl Workspace {
             rows.push(bar);
         }
         if expanded {
+            // Anotación de cada tag (TAG-04).
+            let notes: std::collections::HashMap<String, String> =
+                self.active_snapshot(cx).map_or_default(|snapshot| {
+                    snapshot
+                        .refs
+                        .tags
+                        .iter()
+                        .filter_map(|tag| {
+                            let note = tag.message.as_ref()?;
+                            Some((tag.name.clone(), format!("{}\n{note}", tag.name)))
+                        })
+                        .collect()
+                });
             self.push_tree(
                 id,
                 tree,
@@ -1006,6 +1114,7 @@ impl Workspace {
                     filter_key: (id == "tags").then(|| RefKey::Tag(items[index].0.to_owned())),
                     label: Some(items[index].0.to_owned()),
                     menu: (id == "tags").then(|| RefMenu::Tag(items[index].0.to_owned())),
+                    tip: notes.get(items[index].0).cloned(),
                     ..Leaf::plain(
                         icon,
                         name,

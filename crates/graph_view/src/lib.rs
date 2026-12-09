@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_git::{CommitQuery, GitError, RefKind, RefLabel, is_bot};
+use freekraken_git_cli::SignatureStatus;
 use freekraken_graph::Row;
 use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::{
@@ -61,7 +62,10 @@ actions!(
         SelectLast,
         ShowAll,
         FocusSearch,
-        ClearSearch
+        ClearSearch,
+        BranchNext,
+        BranchPrevious,
+        OpenDiff
     ]
 );
 
@@ -105,6 +109,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-down", ExtendNext, ctx),
         KeyBinding::new("home", SelectFirst, ctx),
         KeyBinding::new("end", SelectLast, ctx),
+        KeyBinding::new("ctrl-home", SelectFirst, ctx),
+        KeyBinding::new("ctrl-end", SelectLast, ctx),
+        // Mayús+J/K siguen la misma rama, saltando las demás filas.
+        KeyBinding::new("shift-j", BranchNext, ctx),
+        KeyBinding::new("shift-k", BranchPrevious, ctx),
+        KeyBinding::new("enter", OpenDiff, ctx),
         KeyBinding::new(find, FocusSearch, ctx),
         KeyBinding::new("escape", ClearSearch, Some(SEARCH_CONTEXT)),
         // Esc también limpia la búsqueda con el foco en la lista.
@@ -115,6 +125,10 @@ pub fn init(cx: &mut App) {
 /// Eventos del grafo para el workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphViewEvent {
+    /// Doble clic en la fila de otro worktree: abrirlo (GRAPH-07).
+    OpenWorktree(std::path::PathBuf),
+    /// Enter: abrir el diff del primer archivo de la fila seleccionada.
+    OpenDiff,
     /// El usuario cambió columnas u opciones desde la barra.
     SettingsChanged(GraphSettings),
     /// Cambió el uso de avatares: mostrarlos y descargarlos de internet.
@@ -374,6 +388,7 @@ pub struct GraphView {
     branch_edit: Option<BranchEdit>,
     /// Commits de ramas locales que no están en ningún remoto (GRAPH-18).
     unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
+    remote_tags: Option<Arc<std::collections::BTreeSet<String>>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -395,7 +410,7 @@ impl GraphView {
                     this.scroll_to_selection(cx);
                     cx.notify();
                 }
-                RepoEvent::SnapshotChanged => {
+                RepoEvent::SnapshotChanged | RepoEvent::WorktreesChanged => {
                     this.refresh_matches(cx);
                     cx.notify();
                 }
@@ -442,6 +457,7 @@ impl GraphView {
             stash_edit: None,
             branch_edit: None,
             unpublished: Arc::default(),
+            remote_tags: None,
             avatars,
             _subscriptions: subscriptions,
         }
@@ -846,6 +862,19 @@ impl GraphView {
         }
     }
 
+    /// Tags que tienen los remotos; los que faltan se marcan como sin
+    /// publicar (GRAPH-18). `None` si no se sabe.
+    pub fn set_remote_tags(
+        &mut self,
+        tags: Option<Arc<std::collections::BTreeSet<String>>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_tags != tags {
+            self.remote_tags = tags;
+            cx.notify();
+        }
+    }
+
     pub fn set_row_menu(&mut self, menu: RowMenu) {
         self.row_menu = Some(menu);
     }
@@ -942,6 +971,46 @@ impl GraphView {
             .snapshot()
             .map_or(0, |s| s.items.len().saturating_sub(1));
         self.select_index(last, cx);
+    }
+
+    fn on_branch_next(&mut self, _: &BranchNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_branch(true, cx);
+    }
+
+    fn on_branch_previous(&mut self, _: &BranchPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_branch(false, cx);
+    }
+
+    /// Va al primer padre del commit seleccionado (`older`) o al hijo que
+    /// lo sigue en la misma línea.
+    fn step_branch(&mut self, older: bool, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let Some(snapshot) = repo.snapshot() else {
+            return;
+        };
+        let next = match (repo.selected(), older) {
+            (Some(NodeId::Commit(oid)), true) => snapshot
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    GraphItem::Commit(c) if c.oid == oid => c.parents.first().copied(),
+                    _ => None,
+                })
+                .and_then(|parent| snapshot.row_of(parent)),
+            (Some(NodeId::Commit(oid)), false) => snapshot.items.iter().position(
+                |item| matches!(item, GraphItem::Commit(c) if c.parents.first() == Some(&oid)),
+            ),
+            (_, true) => snapshot
+                .refs
+                .head
+                .oid()
+                .and_then(|oid| snapshot.row_of(oid)),
+            (_, false) => None,
+        };
+        if let Some(ix) = next {
+            self.select_index(ix, cx);
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
     }
 
     fn on_show_all(&mut self, _: &ShowAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -1104,6 +1173,20 @@ impl GraphView {
                         })),
                 )
             })
+            .child({
+                let focused = self.repo.read(cx).filter().focused;
+                Button::new("graph-focused")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Crosshair))
+                    .selected(focused)
+                    .hint(t("graph.focused"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.repo.update(cx, |repo, cx| {
+                            repo.update_filter(|f| f.focused = !f.focused, cx);
+                        });
+                    }))
+            })
             .when_some(pinned, |this, name| {
                 this.child(
                     h_flex()
@@ -1243,6 +1326,9 @@ impl GraphView {
                             ))
                             .item(toggle("graph.hide_notes", settings.hide_notes, |s| {
                                 s.hide_notes = !s.hide_notes;
+                            }))
+                            .item(toggle("graph.signatures", settings.show_signatures, |s| {
+                                s.show_signatures = !s.show_signatures;
                             }))
                             .separator()
                             .item(avatar_toggle("graph.avatars", avatars, (!avatars, network)))
@@ -1554,6 +1640,13 @@ struct RowData {
     labels: Vec<RefLabel>,
     /// Rama dueña, para la etiqueta fantasma.
     ghost: Option<RefLabel>,
+    /// Lo que se lee al pasar el ratón por su tag: la anotación y si falta
+    /// en el remoto (TAG-04, GRAPH-18).
+    tag_note: Option<String>,
+    /// El tag de la etiqueta no está en ningún remoto.
+    tag_unpublished: bool,
+    /// Firma verificada del commit (GRAPH-19).
+    signature: Option<SignatureStatus>,
     selected: bool,
     /// Segundo commit de una comparación.
     compared: bool,
@@ -1572,7 +1665,9 @@ struct RowContext {
     /// Nombres de refs con ambigüedad (GRAPH-22).
     ambiguous: std::collections::HashSet<String>,
     /// Icono y nombre del proveedor de cada remoto (GRAPH-04).
-    remotes: std::collections::HashMap<String, (IconName, Option<&'static str>)>,
+    remotes: std::collections::HashMap<String, (RemoteIcon, Option<&'static str>)>,
+    /// Operación a medias: la fila WIP lo dice (GRAPH-08).
+    progress: Option<freekraken_git::InProgress>,
     /// Stash que se renombra en su fila y su campo.
     stash_edit: Option<(usize, Entity<InputState>)>,
     /// Commit en cuya fila se escribe el nombre de una rama nueva.
@@ -1631,6 +1726,16 @@ impl Render for GraphView {
             .on_action(cx.listener(Self::on_extend_next))
             .on_action(cx.listener(Self::on_first))
             .on_action(cx.listener(Self::on_last))
+            .on_action(cx.listener(Self::on_branch_next))
+            .on_action(cx.listener(Self::on_branch_previous))
+            .on_action(cx.listener(|this, _: &OpenDiff, window, cx| {
+                // En un campo (buscar, renombrar) Enter es suyo.
+                if this.focus_handle.is_focused(window) {
+                    cx.emit(GraphViewEvent::OpenDiff);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::on_show_all))
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_clear_search))
@@ -1674,10 +1779,11 @@ impl Render for GraphView {
                     let url = r.url.as_deref();
                     (
                         r.name.clone(),
-                        (remote_icon(url), url.and_then(provider_name)),
+                        (RemoteIcon::of(url), url.and_then(provider_name)),
                     )
                 })
                 .collect(),
+            progress: snapshot.in_progress.clone(),
             ambiguous: ambiguous.clone(),
             stash_edit: self.stash_edit.as_ref().map(|e| (e.index, e.input.clone())),
             branch_edit: self.branch_edit.as_ref().map(|e| (e.oid, e.input.clone())),
@@ -1693,6 +1799,7 @@ impl Render for GraphView {
             rows: snapshot.items.len(),
         });
 
+        let remote_tags = self.remote_tags.clone();
         let list = uniform_list(
             "commit-graph-rows",
             snapshot.items.len(),
@@ -1732,7 +1839,33 @@ impl Render for GraphView {
                             .flatten();
                         let is_marked =
                             !is_selected && item.oid().is_some_and(|oid| marked.contains(&oid));
+                        let tag = labels
+                            .first()
+                            .filter(|l| l.kind == RefKind::Tag)
+                            .map(|l| l.name.clone());
+                        let tag_unpublished = tag.as_ref().is_some_and(|tag| {
+                            remote_tags.as_ref().is_some_and(|set| !set.contains(tag))
+                        });
+                        let tag_note = tag.and_then(|tag| {
+                            list_snapshot
+                                .refs
+                                .tags
+                                .iter()
+                                .find(|t| t.name == tag)
+                                .and_then(|t| t.message.clone())
+                        });
+                        let signature = match &item {
+                            GraphItem::Commit(c) if ctx.settings.show_signatures => {
+                                ctx.repo
+                                    .update(cx, |repo, cx| repo.request_signature(c.oid, cx));
+                                ctx.repo.read(cx).graph_signature(c.oid).cloned()
+                            }
+                            _ => None,
+                        };
                         let data = RowData {
+                            tag_note,
+                            tag_unpublished,
+                            signature,
                             selected: is_selected,
                             compared: match partner {
                                 // El árbol de trabajo es la fila del WIP.
@@ -1776,7 +1909,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
     let node_color = lane_color(data.row.color as usize, ctx.dark);
     let (message, author, when, sha, muted) = match &data.item {
         GraphItem::Wip(status) => (
-            freekraken_i18n::t_count("graph.wip", status.total() as usize, &[]),
+            wip_text(status, ctx.progress.as_ref()),
             String::new(),
             String::new(),
             String::new(),
@@ -1799,6 +1932,17 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
             s.oid.short(7),
             true,
         ),
+        GraphItem::Worktree(w) => (
+            freekraken_i18n::t_count(
+                "graph.worktree_wip",
+                w.changed,
+                &[("name", &worktree_label(w))],
+            ),
+            String::new(),
+            String::new(),
+            String::new(),
+            true,
+        ),
     };
     let avatar = match &data.item {
         GraphItem::Commit(c) if !c.is_merge() => {
@@ -1811,6 +1955,16 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         _ => None,
     };
     let ix = data.ix;
+    let is_wip = matches!(data.item, GraphItem::Wip(_));
+    let double_click = match &data.item {
+        GraphItem::Worktree(w) => Some(w.path.clone()),
+        _ => None,
+    };
+    let mut signature = data
+        .signature
+        .as_ref()
+        .filter(|s| s.is_signed())
+        .map(|s| signature_mark(ix, s, cx));
     let view = ctx.view.clone();
     let hover_view = ctx.view.clone();
     let drop = drop_target(&data.item, &data.labels).map(|target| (target, ctx.view.clone()));
@@ -1898,6 +2052,15 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
             });
         })
         .on_click(move |event, window, cx| {
+            if event.click_count() >= 2 {
+                let event = match &double_click {
+                    Some(path) => GraphViewEvent::OpenWorktree(path.clone()),
+                    None if is_wip => GraphViewEvent::OpenDiff,
+                    None => return,
+                };
+                view.update(cx, |_, cx| cx.emit(event));
+                return;
+            }
             let modifiers = event.modifiers();
             let toggle = modifiers.secondary(cx);
             let range = modifiers.shift;
@@ -1947,6 +2110,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                         avatar.clone(),
                         ctx,
                         theme.background,
+                        theme.danger,
                     ))
                     // Commit de una rama local que no está en ningún remoto (GRAPH-18).
                     .when(unpublished, |this| {
@@ -1969,6 +2133,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                                 ),
                         )
                     })
+                    .children(signature.take())
                     .into_any_element(),
                 ColumnId::Message => match (&data.item, &ctx.stash_edit) {
                     (GraphItem::Stash(stash), Some((index, input))) if stash.index == *index => {
@@ -2096,28 +2261,114 @@ fn column_items(menu: PopupMenu, view: &Entity<GraphView>, columns: &[Column]) -
 }
 
 /// Icono de un remoto según el proveedor de su URL (GRAPH-04).
-fn remote_icon(url: Option<&str>) -> IconName {
-    let Some(url) = url.map(str::to_ascii_lowercase) else {
-        return IconName::Cloud;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RemoteIcon {
+    Icon(IconName),
+    /// Ruta del logotipo del proveedor entre los assets.
+    Logo(SharedString),
+}
+
+impl RemoteIcon {
+    fn of(url: Option<&str>) -> Self {
+        let Some(url) = url.map(str::to_ascii_lowercase) else {
+            return Self::Icon(IconName::Cloud);
+        };
+        // Rutas locales y `file://`: otro repo del disco.
+        if url.starts_with('/') || url.starts_with("file:") || url.starts_with('.') {
+            return Self::Icon(IconName::HardDrive);
+        }
+        let logo = ["github", "gitlab", "bitbucket", "gitea"]
+            .into_iter()
+            .find(|name| url.contains(name))
+            .and_then(freekraken_ui::logo_path);
+        if let Some(logo) = logo {
+            return Self::Logo(logo);
+        }
+        let known = provider_name(&url).is_some();
+        Self::Icon(if known {
+            IconName::Server
+        } else {
+            IconName::Cloud
+        })
+    }
+
+    fn render(&self, color: Hsla) -> gpui::AnyElement {
+        match self {
+            Self::Icon(icon) => Icon::new(*icon)
+                .xsmall()
+                .text_color(color)
+                .into_any_element(),
+            Self::Logo(path) => gpui::svg()
+                .path(path.clone())
+                .size(px(11.))
+                .flex_shrink_0()
+                .text_color(color)
+                .into_any_element(),
+        }
+    }
+}
+
+/// Nombre de un worktree y su rama.
+fn worktree_label(worktree: &freekraken_repo_state::WorktreeWip) -> String {
+    match &worktree.branch {
+        Some(branch) => format!("{} · {branch}", worktree.name()),
+        None => worktree.name(),
+    }
+}
+
+/// Texto de la fila WIP: los cambios o, con una operación a medias, cuál es
+/// y cuántos archivos quedan en conflicto.
+fn wip_text(
+    status: &freekraken_git::StatusSummary,
+    progress: Option<&freekraken_git::InProgress>,
+) -> String {
+    use freekraken_git::InProgressKind;
+    let Some(progress) = progress.filter(|p| p.kind != InProgressKind::Bisect) else {
+        return freekraken_i18n::t_count("graph.wip", status.total() as usize, &[]);
     };
-    // Rutas locales y `file://`: otro repo del disco.
-    if url.starts_with('/') || url.starts_with("file:") || url.starts_with('.') {
-        return IconName::HardDrive;
-    }
-    if url.contains("github") {
-        IconName::Github
-    } else if url.contains("gitlab")
-        || url.contains("bitbucket")
-        || url.contains("dev.azure.com")
-        || url.contains("visualstudio.com")
-        || url.contains("gitea")
-        || url.contains("codeberg")
-        || url.contains("forgejo")
-    {
-        IconName::Server
+    let name = t(match progress.kind {
+        InProgressKind::Merge | InProgressKind::Bisect => "graph.progress_merge",
+        InProgressKind::Rebase => "graph.progress_rebase",
+        InProgressKind::CherryPick => "graph.progress_cherry_pick",
+        InProgressKind::Revert => "graph.progress_revert",
+        InProgressKind::ApplyMailbox => "graph.progress_apply",
+    });
+    if status.conflicted == 0 {
+        t_with("graph.progress_ready", &[("name", &name)])
     } else {
-        IconName::Cloud
+        freekraken_i18n::t_count(
+            "graph.progress_conflicts",
+            status.conflicted as usize,
+            &[("name", &name)],
+        )
     }
+}
+
+/// Insignia de la firma de un commit, con su detalle al pasar el ratón.
+fn signature_mark(ix: usize, signature: &SignatureStatus, cx: &App) -> gpui::AnyElement {
+    let theme = cx.theme();
+    let (icon, color) = match signature.code {
+        'G' => (IconName::ShieldCheck, theme.success),
+        'U' => (IconName::ShieldCheck, theme.warning),
+        'X' | 'Y' => (IconName::ShieldAlert, theme.warning),
+        'E' => (IconName::ShieldAlert, theme.muted_foreground),
+        _ => (IconName::ShieldAlert, theme.danger),
+    };
+    let tip: SharedString = if signature.signer.is_empty() {
+        t(signature.text_key()).into()
+    } else {
+        format!("{} · {}", t(signature.text_key()), signature.signer).into()
+    };
+    div()
+        .id(("graph-signature", ix))
+        .flex_shrink_0()
+        .pl_1()
+        .debug_selector(move || format!("graph-signature-{ix}"))
+        .tooltip(move |window, cx| {
+            gpui::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .child(Icon::new(icon).xsmall().text_color(color))
+        .into_any_element()
 }
 
 /// Nombre del proveedor de una URL, para el tooltip del icono.
@@ -2171,14 +2422,16 @@ fn render_labels(
         let remote_of = |name: &str| {
             ctx.remotes
                 .get(name)
-                .map_or(IconName::Cloud, |(icon, _)| *icon)
+                .map_or(RemoteIcon::Icon(IconName::Cloud), |(icon, _)| icon.clone())
         };
         let icon = match label.kind {
             RefKind::RemoteBranch => label
                 .name
                 .split_once('/')
-                .map_or(IconName::Cloud, |(remote, _)| remote_of(remote)),
-            _ => label_icon(label),
+                .map_or(RemoteIcon::Icon(IconName::Cloud), |(remote, _)| {
+                    remote_of(remote)
+                }),
+            _ => RemoteIcon::Icon(label_icon(label)),
         };
         let merged_icon = label.merged_remote.as_deref().map(remote_of);
         let tip: Option<SharedString> = if ambiguous {
@@ -2187,6 +2440,13 @@ fn render_labels(
             Some(t_with("graph.prefetch_ref", &[("name", &label.name)]).into())
         } else if label.kind == RefKind::Notes {
             Some(t_with("graph.notes_ref", &[("name", &label.name)]).into())
+        } else if label.kind == RefKind::Tag {
+            let mut lines = vec![label.name.clone()];
+            lines.extend(data.tag_note.clone());
+            if data.tag_unpublished {
+                lines.push(t("graph.tag_unpublished"));
+            }
+            (lines.len() > 1).then(|| lines.join("\n").into())
         } else {
             let remote = match label.kind {
                 RefKind::RemoteBranch => label.name.split_once('/').map(|(r, _)| r),
@@ -2214,10 +2474,8 @@ fn render_labels(
                     repo.update(cx, |repo, cx| repo.set_highlight(name, cx));
                 })
             })
-            .child(Icon::new(icon).xsmall().text_color(color))
-            .when_some(merged_icon, |this, icon| {
-                this.child(Icon::new(icon).xsmall().text_color(color))
-            })
+            .child(icon.render(color))
+            .when_some(merged_icon, |this, icon| this.child(icon.render(color)))
             .when(ambiguous, |this| {
                 this.child(
                     Icon::new(IconName::TriangleAlert)
@@ -2234,6 +2492,13 @@ fn render_labels(
                 this.child(Icon::new(IconName::Check).xsmall().text_color(color))
             })
             .child(div().truncate().child(label.name.clone()))
+            .when(data.tag_unpublished && label.kind == RefKind::Tag, |this| {
+                this.child(
+                    Icon::new(IconName::ArrowUp)
+                        .xsmall()
+                        .text_color(cx.theme().warning),
+                )
+            })
             .on_click(move |event, _, cx| {
                 if event.click_count() >= 2 {
                     let label = activated.clone();
@@ -2323,11 +2588,13 @@ fn render_graph_cell(
     avatar: Option<NodeAvatar>,
     ctx: &RowContext,
     background: Hsla,
+    danger: Hsla,
 ) -> impl IntoElement {
     let (ix, item, row) = (data.ix, &data.item, data.row.clone());
     let (width, height, dark) = (ctx.graph_width, ctx.row_height, ctx.dark);
     let kind = match item {
-        GraphItem::Wip(_) => NodeKind::Wip,
+        GraphItem::Wip(status) if status.conflicted > 0 => NodeKind::Conflict,
+        GraphItem::Wip(_) | GraphItem::Worktree(_) => NodeKind::Wip,
         GraphItem::Stash(_) => NodeKind::Stash,
         GraphItem::Commit(c) if c.is_merge() => NodeKind::Merge,
         GraphItem::Commit(_) => NodeKind::Commit,
@@ -2346,7 +2613,7 @@ fn render_graph_cell(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
                     paint_edges(bounds, &row, dark, kind, window);
-                    paint_node(bounds, &row, kind, node_color, background, window);
+                    paint_node(bounds, &row, kind, node_color, background, danger, window);
                 },
             )
             .absolute()
@@ -2424,6 +2691,8 @@ enum NodeKind {
     Commit,
     Merge,
     Wip,
+    /// El WIP con archivos en conflicto.
+    Conflict,
     Stash,
 }
 
@@ -2438,7 +2707,7 @@ fn paint_edges(bounds: Bounds<Pixels>, row: &Row, dark: bool, kind: NodeKind, wi
         let color = lane_color(edge.color as usize, dark);
         let mut path = PathBuilder::stroke(px(2.));
         // La línea que sale del WIP hacia HEAD va punteada.
-        if kind == NodeKind::Wip && edge.top.is_none() {
+        if matches!(kind, NodeKind::Wip | NodeKind::Conflict) && edge.top.is_none() {
             path = path.dash_array(&[px(3.), px(3.)]);
         }
         match (edge.top, edge.bottom) {
@@ -2476,6 +2745,7 @@ fn paint_node(
     kind: NodeKind,
     color: Hsla,
     background: Hsla,
+    danger: Hsla,
     window: &mut Window,
 ) {
     let center = point(
@@ -2499,6 +2769,15 @@ fn paint_node(
             window.paint_quad(fill(b, background).corner_radii(px(AVATAR / 2.0)));
             window.paint_quad(
                 outline(b, color, BorderStyle::Dashed)
+                    .corner_radii(px(AVATAR / 2.0))
+                    .border_widths(px(2.)),
+            );
+        }
+        NodeKind::Conflict => {
+            let b = square(AVATAR - 4.0);
+            window.paint_quad(fill(b, danger.opacity(0.25)).corner_radii(px(AVATAR / 2.0)));
+            window.paint_quad(
+                outline(b, danger, BorderStyle::Solid)
                     .corner_radii(px(AVATAR / 2.0))
                     .border_widths(px(2.)),
             );

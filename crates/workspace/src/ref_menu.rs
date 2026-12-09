@@ -168,6 +168,59 @@ impl Workspace {
         );
     }
 
+    /// Pide nombre y mensaje de un tag nuevo en `target`.
+    pub(crate) fn prompt_new_tag(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Con tags de versión, se propone el siguiente parche y
+        // el título dice el último y las otras opciones.
+        let (title, suggested) = match self.next_tag_suggestion(cx) {
+            Some(next) => (
+                t_with(
+                    "ops.new_tag_title_next",
+                    &[
+                        ("latest", &next.latest),
+                        ("patch", &next.patch),
+                        ("minor", &next.minor),
+                        ("major", &next.major),
+                    ],
+                ),
+                next.patch,
+            ),
+            None => (t("ops.new_tag_title"), String::new()),
+        };
+        self.prompt_fields(
+            title,
+            vec![
+                (t("ops.new_tag_placeholder"), suggested),
+                (t("ops.new_tag_message"), String::new()),
+            ],
+            Rc::new(move |this, values, _, cx| {
+                let mut values = values.into_iter();
+                let name = values.next().unwrap_or_default().trim().to_owned();
+                let message = values
+                    .next()
+                    .map(|m| m.trim().to_owned())
+                    .filter(|m| !m.is_empty());
+                if !name.is_empty() {
+                    this.run_operation(
+                        Operation::CreateTag {
+                            name,
+                            target: target.clone(),
+                            message,
+                        },
+                        cx,
+                    );
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
     /// Si hay cambios sin commitear y la ventana puede mostrar diálogos,
     /// pregunta qué hacer con ellos antes de cambiar de rama.
     pub(crate) fn ask_local_changes(
@@ -360,51 +413,7 @@ impl Workspace {
         let new_tag = |target: String| -> MenuAction {
             Rc::new(
                 move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-                    let target = target.clone();
-                    // Con tags de versión, se propone el siguiente parche y
-                    // el título dice el último y las otras opciones.
-                    let (title, suggested) = match this.next_tag_suggestion(cx) {
-                        Some(next) => (
-                            t_with(
-                                "ops.new_tag_title_next",
-                                &[
-                                    ("latest", &next.latest),
-                                    ("patch", &next.patch),
-                                    ("minor", &next.minor),
-                                    ("major", &next.major),
-                                ],
-                            ),
-                            next.patch,
-                        ),
-                        None => (t("ops.new_tag_title"), String::new()),
-                    };
-                    this.prompt_fields(
-                        title,
-                        vec![
-                            (t("ops.new_tag_placeholder"), suggested),
-                            (t("ops.new_tag_message"), String::new()),
-                        ],
-                        Rc::new(move |this, values, _, cx| {
-                            let mut values = values.into_iter();
-                            let name = values.next().unwrap_or_default().trim().to_owned();
-                            let message = values
-                                .next()
-                                .map(|m| m.trim().to_owned())
-                                .filter(|m| !m.is_empty());
-                            if !name.is_empty() {
-                                this.run_operation(
-                                    Operation::CreateTag {
-                                        name,
-                                        target: target.clone(),
-                                        message,
-                                    },
-                                    cx,
-                                );
-                            }
-                        }),
-                        window,
-                        cx,
-                    );
+                    this.prompt_new_tag(target.clone(), window, cx);
                 },
             )
         };

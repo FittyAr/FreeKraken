@@ -563,6 +563,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ctrl+K: muestra los cambios sin commitear y lleva el foco al resumen
+    /// del mensaje.
+    fn focus_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.open = false;
+        let Some(tab) = self.active_tab() else { return };
+        let summary = tab.commit.summary.read(cx).focus_handle(cx);
+        tab.repo.update(cx, |repo, cx| {
+            if repo.selected() != Some(freekraken_repo_state::NodeId::Wip) {
+                repo.select(freekraken_repo_state::NodeId::Wip, cx);
+            }
+        });
+        self.right_open = true;
+        window.focus(&summary, cx);
+        cx.notify();
+    }
+
     fn on_focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
         self.left_open = true;
         let handle = self.filter.read(cx).focus_handle(cx);
@@ -717,8 +733,12 @@ impl Workspace {
                         h_flex()
                             .gap_1()
                             .min_w_0()
-                            .child(Icon::new(IconName::FolderGit2).text_color(cx.theme().primary))
-                            .child(div().text_sm().pr_2().child(t("app.name")))
+                            // El menú de la app (TAB-07).
+                            .child(
+                                div().occlude().flex_shrink_0().child(
+                                    crate::app_menu::menu_button(self.active_tab().is_some()),
+                                ),
+                            )
                             .child(
                                 div().occlude().child(
                                     Button::new("tab-launchpad")
@@ -1747,6 +1767,26 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::actions::MergeBranch, window, cx| {
                     this.open_branch_picker(crate::BranchPurpose::Merge, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::CompareBranch, window, cx| {
+                    this.open_branch_picker(crate::BranchPurpose::Compare, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::UpdateFromDefault, window, cx| {
+                    this.update_from_default(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::FocusCommitMessage, window, cx| {
+                    this.focus_commit_message(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ShowHome, window, cx| {
+                    this.show_home(window, cx);
                 }),
             )
             .on_action(

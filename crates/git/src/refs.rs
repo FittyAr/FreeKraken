@@ -65,6 +65,8 @@ pub struct Tag {
     pub name: String,
     pub target: Oid,
     pub annotated: bool,
+    /// Anotación (recortada si es muy larga), en los anotados.
+    pub message: Option<String>,
 }
 
 /// Entrada del stash.
@@ -83,6 +85,8 @@ pub struct Stash {
 pub struct Remote {
     pub name: String,
     pub url: Option<String>,
+    /// Rama principal según `refs/remotes/<remoto>/HEAD`, si está puesta.
+    pub default_branch: Option<String>,
 }
 
 /// Worktree (el principal y los enlazados).
@@ -196,6 +200,28 @@ impl RefsSnapshot {
         let mut seen = std::collections::HashSet::new();
         tips.retain(|oid| seen.insert(*oid));
         tips
+    }
+
+    /// Rama principal (`origin/main`) del primero de los remotos `preferred`
+    /// que exista, o del primer remoto: la que dice el propio remoto
+    /// (`origin/HEAD`) o, si no se sabe, la primera de los nombres
+    /// habituales.
+    pub fn default_branch(&self, preferred: &[&str]) -> Option<String> {
+        let remote = preferred
+            .iter()
+            .find_map(|name| self.remotes.iter().find(|r| r.name == *name))
+            .or_else(|| self.remotes.first())?;
+        remote
+            .default_branch
+            .as_deref()
+            .into_iter()
+            .chain(["main", "master", "trunk", "develop"])
+            .find_map(|name| {
+                self.remote_branches
+                    .iter()
+                    .find(|b| b.remote == remote.name && b.name == name)
+                    .map(RemoteBranch::short_name)
+            })
     }
 
     /// Nombres cortos que Git no resuelve de forma única (GRAPH-22): una
@@ -413,6 +439,7 @@ mod tests {
                 name: "v1".into(),
                 target: oid(1),
                 annotated: true,
+                message: None,
             }],
             stashes: vec![],
             remotes: vec![],
@@ -466,5 +493,71 @@ mod tests {
     #[test]
     fn tips_are_deduplicated() {
         assert_eq!(snapshot().tips(), vec![oid(1), oid(2), oid(3)]);
+    }
+}
+
+#[cfg(test)]
+mod default_branch_tests {
+    use crate::{Head, RefsSnapshot, Remote, RemoteBranch};
+
+    fn refs(remotes: &[&str], branches: &[(&str, &str)]) -> RefsSnapshot {
+        RefsSnapshot {
+            head: Head::Detached(crate::Oid::ZERO),
+            branches: Vec::new(),
+            remote_branches: branches
+                .iter()
+                .map(|(remote, name)| RemoteBranch {
+                    remote: (*remote).into(),
+                    name: (*name).into(),
+                    target: crate::Oid::ZERO,
+                })
+                .collect(),
+            tags: Vec::new(),
+            stashes: Vec::new(),
+            remotes: remotes
+                .iter()
+                .map(|name| Remote {
+                    default_branch: None,
+                    name: (*name).into(),
+                    url: None,
+                })
+                .collect(),
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+            extra: crate::ExtraRefs::default(),
+        }
+    }
+
+    #[test]
+    fn forks_update_from_upstream() {
+        let fork = refs(
+            &["origin", "upstream"],
+            &[("origin", "main"), ("upstream", "master")],
+        );
+        assert_eq!(
+            fork.default_branch(&["origin"]).as_deref(),
+            Some("origin/main")
+        );
+        assert_eq!(
+            fork.default_branch(&["upstream", "origin"]).as_deref(),
+            Some("upstream/master")
+        );
+        let mut named = fork.clone();
+        named.remote_branches.push(RemoteBranch {
+            remote: "origin".into(),
+            name: "produccion".into(),
+            target: crate::Oid::ZERO,
+        });
+        named.remotes[0].default_branch = Some("produccion".into());
+        assert_eq!(
+            named.default_branch(&["origin"]).as_deref(),
+            Some("origin/produccion")
+        );
+        let plain = refs(&["otro"], &[("otro", "develop")]);
+        assert_eq!(
+            plain.default_branch(&["upstream", "origin"]).as_deref(),
+            Some("otro/develop")
+        );
+        assert_eq!(refs(&[], &[]).default_branch(&["origin"]), None);
     }
 }

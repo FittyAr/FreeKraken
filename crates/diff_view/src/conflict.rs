@@ -38,7 +38,8 @@ use gpui::{
 
 use crate::search::{self, Match};
 use crate::{
-    CloseDiff, CloseSearch, NextFile, PreviousFile, SEARCH_CONTEXT, SearchDiff, message, neighbor,
+    CloseDiff, CloseSearch, NextConflict, NextFile, PreviousConflict, PreviousFile, SEARCH_CONTEXT,
+    SaveConflict, SearchDiff, message, neighbor,
 };
 
 /// Lado de un bloque en el que está una línea.
@@ -194,6 +195,9 @@ enum Content {
     Versions(ConflictInfo),
 }
 
+/// Contexto de teclado de la herramienta.
+pub(crate) const CONTEXT: &str = "ConflictView";
+
 /// Herramienta de resolución de conflictos de un archivo.
 pub struct ConflictView {
     path: Option<PathBuf>,
@@ -212,6 +216,8 @@ pub struct ConflictView {
     /// suya propia.
     search: Option<ConflictSearch>,
     blocks_scroll: ScrollHandle,
+    /// Bloque al que llevaron ↑ y ↓.
+    block: usize,
     /// Propuestas del archivo abierto, una por bloque, y su estado.
     suggestions: Vec<(BlockSuggestion, SuggestionState)>,
     /// Propuestas que llegaron para otro archivo: se muestran al abrirlo
@@ -253,6 +259,7 @@ impl ConflictView {
             error: None,
             search: None,
             blocks_scroll: ScrollHandle::new(),
+            block: 0,
             suggestions: Vec::new(),
             waiting: HashMap::new(),
             index_actions: true,
@@ -311,6 +318,7 @@ impl ConflictView {
                     .collect()
             });
         self.path = Some(path);
+        self.block = 0;
         self.files = files;
         self.set_generated(text.to_owned(), cx);
         self.refresh_search(cx);
@@ -742,6 +750,28 @@ impl ConflictView {
         }
     }
 
+    /// Va al conflicto anterior o siguiente del archivo.
+    fn step_block(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Content::Text { choices, .. } = &self.content else {
+            return;
+        };
+        if let Some(next) = self.block.checked_add_signed(delta)
+            && next < choices.len()
+        {
+            self.block = next;
+        }
+        self.blocks_scroll.scroll_to_item(self.block);
+        cx.notify();
+    }
+
+    /// Guarda el resultado y marca el archivo como resuelto, si ya no le
+    /// quedan marcas.
+    fn save(&self, cx: &mut Context<Self>) {
+        if let Some(content) = self.resolved_text(cx) {
+            self.emit_with_path(cx, |path| ConflictEvent::Save { path, content });
+        }
+    }
+
     fn emit_with_path(&self, cx: &mut Context<Self>, make: impl FnOnce(PathBuf) -> ConflictEvent) {
         if let Some(path) = self.path.clone() {
             cx.emit(make(path));
@@ -870,14 +900,7 @@ impl ConflictView {
                         .label(t("conflict.save"))
                         .when(markers, |b| b.tooltip(t("conflict.save_blocked")))
                         .disabled(!ready)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(content) = this.resolved_text(cx) {
-                                this.emit_with_path(cx, |path| ConflictEvent::Save {
-                                    path,
-                                    content,
-                                });
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
             })
             .child(
@@ -1571,8 +1594,23 @@ impl Render for ConflictView {
         };
         v_flex()
             .id("conflict-view")
-            .key_context(crate::CONTEXT)
+            .key_context(
+                if self.focus_handle.is_focused(window) {
+                    format!("{} {CONTEXT} {}", crate::CONTEXT, crate::CONFLICT_CONTEXT)
+                } else {
+                    format!("{} {CONTEXT}", crate::CONTEXT)
+                }
+                .as_str(),
+            )
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &PreviousConflict, _, cx| this.step_block(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextConflict, _, cx| this.step_block(1, cx)))
+            .on_action(cx.listener(|this, _: &SaveConflict, _, cx| this.save(cx)))
+            .on_action(cx.listener(|this, _: &crate::OpenExternalDiff, _, cx| {
+                if this.index_actions {
+                    this.emit_with_path(cx, ConflictEvent::External);
+                }
+            }))
             .size_full()
             .bg(cx.theme().background)
             .on_action(cx.listener(|this, _: &CloseDiff, _, cx| this.close(cx)))

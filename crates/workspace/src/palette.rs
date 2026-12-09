@@ -367,6 +367,16 @@ impl Workspace {
                     Box::new(crate::actions::MergeBranch),
                 ),
                 action(
+                    "palette.compare_branch",
+                    IconName::GitCompare,
+                    Box::new(crate::actions::CompareBranch),
+                ),
+                action(
+                    "palette.update_default",
+                    IconName::GitMerge,
+                    Box::new(crate::actions::UpdateFromDefault),
+                ),
+                action(
                     "palette.rebase_branch",
                     IconName::GitBranch,
                     Box::new(crate::actions::RebaseBranch),

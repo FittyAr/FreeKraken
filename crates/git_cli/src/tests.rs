@@ -603,15 +603,49 @@ fn checkout_remote_branch_tracks_it() {
 fn ignore_appends_once_and_untracks() {
     let repo = TestRepo::new();
     repo.commit("a.log", "a\n", "Base");
+    repo.commit("sub/c.log", "c\n", "Otro");
     repo.write("b.log", "b\n");
     let git = cli(&repo);
-    git.ignore("*.log", &[PathBuf::from("a.log")]).unwrap();
-    git.ignore("*.log", &[]).unwrap();
+    git.ignore("*.log", true).unwrap();
+    git.ignore("*.log", false).unwrap();
     let ignore = std::fs::read_to_string(repo.path().join(".gitignore")).unwrap();
     assert_eq!(ignore, "*.log\n");
     let (staged, unstaged) = status_of(&repo);
-    assert_eq!(staged, [("a.log".to_owned(), 'D')]);
+    assert_eq!(
+        staged,
+        [("a.log".to_owned(), 'D'), ("sub/c.log".to_owned(), 'D')]
+    );
     assert_eq!(unstaged, [(".gitignore".to_owned(), '?')]);
+    assert!(repo.path().join("sub/c.log").exists());
+}
+
+#[test]
+fn the_last_commits_move_onto_another_branch() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a\n", "Base");
+    repo.git(&["branch", "otra"]);
+    let left: freekraken_git::Oid = repo.commit("b.txt", "b\n", "Se queda").parse().unwrap();
+    repo.commit("c.txt", "c\n", "Se lleva 1");
+    repo.commit("d.txt", "d\n", "Se lleva 2");
+    cli(&repo).rebase_from("otra", left).unwrap();
+    assert_eq!(
+        repo.git(&["log", "--format=%s"]).trim(),
+        "Se lleva 2\nSe lleva 1\nBase"
+    );
+}
+
+#[test]
+fn several_files_are_restored_and_removed() {
+    let repo = TestRepo::new();
+    let old: freekraken_git::Oid = repo.commit("a.txt", "uno\n", "Base").parse().unwrap();
+    repo.commit("a.txt", "dos\n", "Cambio");
+    repo.commit("b.txt", "nuevo\n", "Añade b");
+    cli(&repo)
+        .restore_files(old, &[PathBuf::from("a.txt"), PathBuf::from("b.txt")])
+        .unwrap();
+    let text = std::fs::read_to_string(repo.path().join("a.txt")).unwrap();
+    assert_eq!(text, "uno\n");
+    assert!(!repo.path().join("b.txt").exists());
 }
 
 #[test]
@@ -826,7 +860,7 @@ fn restore_patches_and_signatures() {
     let base = base.trim().parse::<freekraken_git::Oid>().unwrap();
     let second = second.trim().parse::<freekraken_git::Oid>().unwrap();
 
-    git.restore_file(base, Path::new("a.txt")).unwrap();
+    git.restore_files(base, &[PathBuf::from("a.txt")]).unwrap();
     assert_eq!(
         std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
         "a\n"

@@ -51,6 +51,7 @@ unicode-normalization.workspace = true
 [dev-dependencies]
 pretty_assertions.workspace = true
 freekraken-test-support.workspace = true
+freekraken-git-gix.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 freekraken-db.workspace = true

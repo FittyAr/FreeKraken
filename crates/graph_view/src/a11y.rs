@@ -32,6 +32,11 @@ pub fn row_label(item: &GraphItem, labels: &[RefLabel], now: i64) -> String {
                 ("when", &format::relative_time(s.time, now)),
             ],
         ),
+        GraphItem::Worktree(w) => t_count(
+            "graph.worktree_wip",
+            w.changed,
+            &[("name", &crate::worktree_label(w))],
+        ),
     };
     let others: Vec<&str> = match item {
         GraphItem::Commit(c) => c.other_authors().map(|p| p.name.as_str()).collect(),

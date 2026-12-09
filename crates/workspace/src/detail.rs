@@ -76,11 +76,67 @@ impl Workspace {
             (Some(NodeId::Commit(_)), DetailState::Loading(_)) => {
                 panel.child(placeholder(t("right.loading"), cx))
             }
+            (Some(NodeId::Worktree(index)), _) => match snapshot.as_deref() {
+                Some(snapshot) => panel.child(Self::render_worktree(snapshot, index, cx)),
+                None => panel,
+            },
             (Some(NodeId::Commit(_)), DetailState::Failed(err)) => {
                 panel.child(placeholder(err.to_string(), cx))
             }
             _ => panel.child(placeholder(t("right.empty"), cx)),
         }
+    }
+
+    /// Fila de otro worktree con cambios: dónde está y cómo abrirlo.
+    fn render_worktree(
+        snapshot: &RepoSnapshot,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let wip = snapshot.items.iter().find_map(|item| match item {
+            freekraken_repo_state::GraphItem::Worktree(w) if w.index == index => Some(w.clone()),
+            _ => None,
+        });
+        let Some(wip) = wip else {
+            return placeholder(t("right.empty"), cx).into_any_element();
+        };
+        let path = wip.path.clone();
+        v_flex()
+            .p_3()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(wip.name()),
+            )
+            .children(
+                wip.branch
+                    .clone()
+                    .map(|branch| div().text_sm().child(branch)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(wip.path.display().to_string()),
+            )
+            .child(div().text_sm().child(freekraken_i18n::t_count(
+                "right.worktree_changes",
+                wip.changed,
+                &[],
+            )))
+            .child(
+                h_flex().child(
+                    Button::new("open-worktree")
+                        .small()
+                        .primary()
+                        .label(t("right.worktree_open"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_paths(vec![path.clone()], window, cx);
+                        })),
+                ),
+            )
+            .into_any_element()
     }
 
     fn render_commit(
@@ -479,6 +535,11 @@ impl Workspace {
             let target = tab.diff.read(cx).target()?;
             (target.commit == commit && target.base == base).then(|| target.path.clone())
         });
+        let picks = self
+            .active_tab()
+            .and_then(|tab| tab.file_picks.of(commit, base))
+            .cloned()
+            .unwrap_or_default();
         v_flex()
             .gap_1()
             .child(
@@ -526,10 +587,23 @@ impl Workspace {
                         .text_xs()
                         .cursor_pointer()
                         .when(is_open, |this| this.bg(theme.list_active))
+                        .when(picks.contains(&file.path), |this| this.bg(theme.selection))
                         .hover(|s| s.bg(theme.list_hover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_file_diff(file_path.clone(), window, cx);
-                        }))
+                        .on_click(
+                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                // Ctrl+clic (⌘+clic) elige varios.
+                                if event.modifiers().secondary(cx) {
+                                    if let Some(tab) =
+                                        this.active.and_then(|ix| this.tabs.get_mut(ix))
+                                    {
+                                        tab.file_picks.toggle(commit, base, file_path.clone());
+                                        cx.notify();
+                                    }
+                                    return;
+                                }
+                                this.open_file_diff(file_path.clone(), window, cx);
+                            }),
+                        )
                         .tooltip(move |window, cx| {
                             gpui::component::tooltip::Tooltip::new(tooltip.clone())
                                 .build(window, cx)
@@ -608,27 +682,45 @@ fn label(text: &str, cx: &App) -> impl IntoElement {
         .child(text.to_uppercase())
 }
 
+/// Archivos elegidos en la lista de un commit (o de una comparación).
+#[derive(Debug, Default)]
+pub(crate) struct FilePicks {
+    of: Option<(Oid, Option<Oid>)>,
+    paths: std::collections::BTreeSet<std::path::PathBuf>,
+}
+
+impl FilePicks {
+    /// Añade o quita `path`. Al cambiar de commit se empieza de cero.
+    fn toggle(&mut self, commit: Oid, base: Option<Oid>, path: std::path::PathBuf) {
+        if self.of != Some((commit, base)) {
+            self.of = Some((commit, base));
+            self.paths.clear();
+        }
+        if !self.paths.remove(&path) {
+            self.paths.insert(path);
+        }
+    }
+
+    /// Los elegidos en `commit` frente a `base`.
+    pub(crate) fn of(
+        &self,
+        commit: Oid,
+        base: Option<Oid>,
+    ) -> Option<&std::collections::BTreeSet<std::path::PathBuf>> {
+        (self.of == Some((commit, base))).then_some(&self.paths)
+    }
+}
+
 /// Estado de la firma GPG/SSH del commit.
 fn signature_badge(signature: &SignatureStatus, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let (icon, color, key) = match signature.code {
-        'G' => (IconName::ShieldCheck, theme.success, "right.signature_good"),
-        'U' => (
-            IconName::ShieldCheck,
-            theme.warning,
-            "right.signature_untrusted",
-        ),
-        'X' | 'Y' => (
-            IconName::ShieldAlert,
-            theme.warning,
-            "right.signature_expired",
-        ),
-        'E' => (
-            IconName::ShieldAlert,
-            theme.muted_foreground,
-            "right.signature_unknown",
-        ),
-        _ => (IconName::ShieldAlert, theme.danger, "right.signature_bad"),
+    let key = signature.text_key();
+    let (icon, color) = match signature.code {
+        'G' => (IconName::ShieldCheck, theme.success),
+        'U' => (IconName::ShieldCheck, theme.warning),
+        'X' | 'Y' => (IconName::ShieldAlert, theme.warning),
+        'E' => (IconName::ShieldAlert, theme.muted_foreground),
+        _ => (IconName::ShieldAlert, theme.danger),
     };
     h_flex()
         .gap_1()

@@ -13,7 +13,7 @@ pub fn matches(item: &GraphItem, query: &CommitQuery, me: Option<&str>) -> bool 
         return true;
     }
     match item {
-        GraphItem::Wip(_) => false,
+        GraphItem::Wip(_) | GraphItem::Worktree(_) => false,
         GraphItem::Commit(c) => query.matches_shallow(c, me),
         GraphItem::Stash(s) => query.matches_text(&s.message, &s.oid.to_string()),
     }

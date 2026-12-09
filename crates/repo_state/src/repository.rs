@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use freekraken_git::{CommitDetail, FileChange, GitError, Oid, RepoReader};
-use freekraken_git_cli::{GitCli, Progress};
+use freekraken_git_cli::{GitCli, Progress, SignatureStatus};
 use freekraken_git_gix::GixRepo;
 use freekraken_i18n::t_with;
 use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
@@ -24,6 +24,8 @@ use crate::watch::{Change, RepoWatcher};
 
 /// Líneas de salida en vivo que se guardan de la operación en curso.
 const MAX_OUTPUT_LINES: usize = 200;
+/// Firmas que se verifican en cada llamada a `git log`.
+const SIGNATURE_BATCH: usize = 20;
 
 /// Estado de la carga del snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,8 @@ impl CompareState {
 pub enum RepoEvent {
     /// Hay un snapshot nuevo (o falló la carga).
     SnapshotChanged,
+    /// Cambiaron solo las filas de los otros worktrees.
+    WorktreesChanged,
     SelectionChanged,
     /// Se cargó el detalle del commit seleccionado.
     DetailChanged,
@@ -118,7 +122,7 @@ pub struct Repository {
     selected: Option<NodeId>,
     detail: DetailState,
     /// Firma del último commit cuyo detalle se cargó.
-    signature: Option<(Oid, freekraken_git_cli::SignatureStatus)>,
+    signature: Option<(Oid, SignatureStatus)>,
     detail_task: Option<Task<()>>,
     compare: CompareState,
     compare_partner: Option<Oid>,
@@ -139,6 +143,10 @@ pub struct Repository {
     running: Option<RunningOp>,
     op_cancel: Arc<AtomicBool>,
     op_task: Option<Task<()>>,
+    /// Firmas ya verificadas de los commits a la vista (GRAPH-19).
+    signatures: std::collections::HashMap<Oid, SignatureStatus>,
+    signature_queue: Vec<Oid>,
+    signature_task: Option<Task<()>>,
     /// Entrada que se está deshaciendo (`true`) o rehaciendo.
     restoring: Option<(JournalEntry, bool)>,
     undo: Vec<JournalEntry>,
@@ -212,6 +220,9 @@ impl Repository {
             running: None,
             op_cancel: Arc::new(AtomicBool::new(false)),
             op_task: None,
+            signatures: std::collections::HashMap::new(),
+            signature_queue: Vec::new(),
+            signature_task: None,
             restoring: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -310,11 +321,70 @@ impl Repository {
     }
 
     /// Estado de la firma de `oid`, si ya se verificó.
-    pub fn signature(&self, oid: Oid) -> Option<&freekraken_git_cli::SignatureStatus> {
+    pub fn signature(&self, oid: Oid) -> Option<&SignatureStatus> {
         self.signature
             .as_ref()
             .filter(|(of, _)| *of == oid)
             .map(|(_, signature)| signature)
+    }
+
+    /// Firma de un commit del grafo, si ya se pidió y se verificó.
+    pub fn graph_signature(&self, oid: Oid) -> Option<&SignatureStatus> {
+        self.signatures.get(&oid)
+    }
+
+    /// Verifica en segundo plano la firma de `oid`, por tandas: cada una
+    /// puede llamar a gpg o a ssh.
+    pub fn request_signature(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        if self.signatures.contains_key(&oid) || self.signature_queue.contains(&oid) {
+            return;
+        }
+        self.signature_queue.push(oid);
+        if self.signature_task.is_none() {
+            self.verify_signatures(cx);
+        }
+    }
+
+    fn verify_signatures(&mut self, cx: &mut Context<Self>) {
+        let git = self.git.clone();
+        self.signature_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                // Lo último que se pidió es lo que está a la vista.
+                let Ok(batch) = this.update(cx, |this, _| {
+                    let from = this.signature_queue.len().saturating_sub(SIGNATURE_BATCH);
+                    this.signature_queue[from..].to_vec()
+                }) else {
+                    return;
+                };
+                let git = git.clone();
+                let wanted = batch.clone();
+                let found = cx
+                    .background_spawn(async move {
+                        if wanted.is_empty() {
+                            Vec::new()
+                        } else {
+                            git.signatures(&wanted).unwrap_or_default()
+                        }
+                    })
+                    .await;
+                let more = this.update(cx, |this, cx| {
+                    this.signature_queue.retain(|oid| !batch.contains(oid));
+                    // Los que git no contestó no se vuelven a pedir.
+                    this.signatures
+                        .extend(batch.iter().map(|oid| (*oid, SignatureStatus::unsigned())));
+                    this.signatures.extend(found);
+                    cx.notify();
+                    if this.signature_queue.is_empty() {
+                        this.signature_task = None;
+                        return false;
+                    }
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     pub fn detail(&self) -> &DetailState {
@@ -636,6 +706,22 @@ impl Repository {
         change(&mut self.options.filter);
         if self.options.filter != before {
             self.reload(cx);
+            cx.notify();
+        }
+    }
+
+    /// Archivos con cambios de cada worktree: los de los otros se ven como
+    /// filas del grafo (GRAPH-07).
+    pub fn set_worktree_changes(&mut self, changes: Vec<(PathBuf, usize)>, cx: &mut Context<Self>) {
+        if self.options.worktree_changes == changes {
+            return;
+        }
+        self.options.worktree_changes = changes;
+        if let Some(snapshot) = &self.snapshot {
+            self.snapshot = Some(Arc::new(
+                snapshot.with_worktrees(&self.options.worktree_changes),
+            ));
+            cx.emit(RepoEvent::WorktreesChanged);
             cx.notify();
         }
     }

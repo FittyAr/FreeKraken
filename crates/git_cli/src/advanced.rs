@@ -145,6 +145,24 @@ pub struct SignatureStatus {
 }
 
 impl SignatureStatus {
+    pub fn unsigned() -> Self {
+        Self {
+            code: 'N',
+            signer: String::new(),
+        }
+    }
+
+    /// Clave del texto que explica el estado.
+    pub fn text_key(&self) -> &'static str {
+        match self.code {
+            'G' => "right.signature_good",
+            'U' => "right.signature_untrusted",
+            'X' | 'Y' => "right.signature_expired",
+            'E' => "right.signature_unknown",
+            _ => "right.signature_bad",
+        }
+    }
+
     pub fn is_signed(&self) -> bool {
         self.code != 'N'
     }
@@ -219,6 +237,12 @@ impl GitCli {
             args.push(branch);
         }
         self.run(&args, None)
+    }
+
+    /// Pone sobre `onto` los commits de la rama actual que siguen a `base`.
+    pub fn rebase_from(&self, onto: &str, base: Oid) -> Result<CmdOutput> {
+        let base = base.to_string();
+        self.run(&["rebase", "--onto", onto, "--end-of-options", &base], None)
     }
 
     /// Rebase interactivo desde `base` siguiendo `steps` (del más antiguo al
@@ -640,11 +664,17 @@ impl GitCli {
 
     // ── Archivos, parches ──────────────────────────────────────────────────
 
-    /// Devuelve `path` a como estaba en `commit` (árbol e índice).
-    pub fn restore_file(&self, commit: Oid, path: &Path) -> Result<CmdOutput> {
-        let mut args: Vec<std::ffi::OsString> =
-            vec!["checkout".into(), commit.to_string().into(), "--".into()];
-        args.push(path.as_os_str().to_owned());
+    /// Devuelve `paths` a como estaban en `commit` (árbol e índice). Los que
+    /// el commit no tiene se quitan.
+    pub fn restore_files(&self, commit: Oid, paths: &[PathBuf]) -> Result<CmdOutput> {
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "restore".into(),
+            "--staged".into(),
+            "--worktree".into(),
+            format!("--source={commit}").into(),
+            "--".into(),
+        ];
+        args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
         self.run(&args, None)
     }
 
@@ -907,6 +937,31 @@ impl GitCli {
     }
 
     // ── Firma ──────────────────────────────────────────────────────────────
+
+    /// Firmas de varios commits de una vez.
+    pub fn signatures(&self, commits: &[Oid]) -> Result<Vec<(Oid, SignatureStatus)>> {
+        let mut args = vec![
+            "log".to_owned(),
+            "--no-walk=unsorted".to_owned(),
+            "--format=%H%x00%G?%x00%GS".to_owned(),
+        ];
+        args.extend(commits.iter().map(ToString::to_string));
+        let out = self.run(&args, None)?;
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\0');
+                Some((
+                    parts.next()?.parse().ok()?,
+                    SignatureStatus {
+                        code: parts.next()?.chars().next().unwrap_or('N'),
+                        signer: parts.next().unwrap_or_default().to_owned(),
+                    },
+                ))
+            })
+            .collect())
+    }
 
     /// Estado de la firma de `commit` según `git log --format=%G?`.
     pub fn signature(&self, commit: Oid) -> Result<SignatureStatus> {
