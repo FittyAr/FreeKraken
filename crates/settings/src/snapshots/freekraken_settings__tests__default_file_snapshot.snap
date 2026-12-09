@@ -14,6 +14,9 @@ theme = "dark"
 avatars = "avatar"
 density = "normal"
 absolute_dates = false
+date_format = "iso"
+toolbar_labels = true
+reduce_motion = false
 zoom = 1.0
 group_worktree_tabs = true
 notification_position = "top_right"
@@ -39,6 +42,7 @@ ignore_whitespace = false
 image_mode = "side_by_side"
 tab_size = 4
 show_minimap = true
+line_numbers = true
 
 [blame]
 color_by_author = false
@@ -52,6 +56,7 @@ local_changes = "ask"
 summary_limit = 72
 auto_fast_forward = true
 confirm_force_push = true
+check_secrets = true
 prune_gone_branches = false
 follow_tags = false
 spell_check = true
@@ -74,6 +79,7 @@ scrollback = 10000
 panel_height = 280.0
 announce_output = true
 cursor = "block"
+line_height = 1.35
 
 [updates]
 check = true

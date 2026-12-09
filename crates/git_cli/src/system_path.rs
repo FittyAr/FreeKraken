@@ -8,6 +8,7 @@
 //! inicio de sesión y no cambia.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::RwLock;
 
 static FRESH: RwLock<Option<OsString>> = RwLock::new(None);
@@ -16,6 +17,23 @@ static FRESH: RwLock<Option<OsString>> = RwLock::new(None);
 /// heredan el del proceso.
 pub(crate) fn child_path() -> Option<OsString> {
     FRESH.read().ok()?.clone()
+}
+
+static PROGRAM: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Ejecutable de git elegido en las preferencias, en lugar del del PATH.
+pub fn set_git_program(path: Option<&str>) {
+    let path = path
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
+    if let Ok(mut program) = PROGRAM.write() {
+        *program = path;
+    }
+}
+
+pub(crate) fn git_program() -> Option<PathBuf> {
+    PROGRAM.read().ok()?.clone()
 }
 
 /// Vuelve a leer el PATH del sistema y del usuario (solo Windows).

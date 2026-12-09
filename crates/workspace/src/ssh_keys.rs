@@ -3,16 +3,19 @@
 
 use std::path::PathBuf;
 
+use freekraken_git_cli::{SshDefaults, WINDOWS_SSH};
 use freekraken_hosting::{Account, SshKey, generate_ssh_key, list_ssh_keys};
 use freekraken_i18n::{t, t_with};
 use freekraken_telemetry::ACTIVITY_TARGET;
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -40,12 +43,24 @@ fn key_title(key: &SshKey) -> String {
     format!("{name} (FreeKraken)")
 }
 
+/// Ruta de la clave como la escribe git: con barras normales en Windows.
+fn key_path(key: &SshKey) -> String {
+    let path = key.path.display().to_string();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path
+    }
+}
+
 pub(crate) struct SshKeysForm {
     workspace: WeakEntity<Workspace>,
     dir: PathBuf,
     keys: Vec<SshKey>,
     name: Entity<InputState>,
     comment: Entity<InputState>,
+    /// Programa y clave por defecto; `Err`, un `core.sshCommand` propio.
+    defaults: Result<SshDefaults, String>,
     status: Option<String>,
     busy: bool,
 }
@@ -54,6 +69,7 @@ impl SshKeysForm {
     fn new(
         workspace: WeakEntity<Workspace>,
         email: Option<String>,
+        defaults: Result<SshDefaults, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -80,9 +96,48 @@ impl SshKeysForm {
             keys,
             name,
             comment,
+            defaults,
             status: None,
             busy: false,
         }
+    }
+
+    /// Guarda el programa y la clave por defecto en la configuración global.
+    fn set_defaults(&mut self, defaults: SshDefaults, message: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let result = workspace
+            .read(cx)
+            .base_git_cli()
+            .set_ssh_defaults(&defaults);
+        self.status = Some(match result {
+            Ok(()) => {
+                self.defaults = Ok(defaults);
+                message
+            }
+            Err(err) => err.to_string(),
+        });
+        cx.notify();
+    }
+
+    /// Usa siempre `key`, o deja de hacerlo si ya era la elegida.
+    fn toggle_default(&mut self, key: &SshKey, cx: &mut Context<Self>) {
+        let Ok(current) = self.defaults.clone() else {
+            return;
+        };
+        let path = key_path(key);
+        let chosen = current.key.as_ref() != Some(&path);
+        let message = if chosen {
+            t_with("ssh.default_set", &[("name", &key.file_name())])
+        } else {
+            t("ssh.default_cleared")
+        };
+        let defaults = SshDefaults {
+            key: chosen.then_some(path),
+            ..current
+        };
+        self.set_defaults(defaults, message, cx);
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,6 +274,25 @@ impl Render for SshKeysForm {
                                             .child(format!("{} {}", key.kind, key.comment)),
                                     ),
                             )
+                            .when_some(self.defaults.as_ref().ok(), |row, defaults| {
+                                let chosen = defaults.key.as_ref() == Some(&key_path(key));
+                                let key = key.clone();
+                                row.child(
+                                    Button::new(("ssh-default", ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(chosen)
+                                        .icon(Icon::new(IconName::Check))
+                                        .hint(t(if chosen {
+                                            "ssh.is_default"
+                                        } else {
+                                            "ssh.use_default"
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_default(&key, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(("ssh-copy", ix))
                                     .ghost()
@@ -259,6 +333,33 @@ impl Render for SshKeysForm {
                                     }),
                             )
                     })),
+            )
+            .when_some(self.defaults.as_ref().err(), |this, command| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_normal()
+                        .child(t_with("ssh.default_custom", &[("command", command)])),
+                )
+            })
+            .when_some(
+                self.defaults.clone().ok().filter(|_| cfg!(windows)),
+                |this, defaults| {
+                    let on = defaults.program.as_deref() == Some(WINDOWS_SSH);
+                    this.child(
+                        Checkbox::new("ssh-windows")
+                            .label(t("ssh.windows_ssh"))
+                            .checked(on)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                let defaults = SshDefaults {
+                                    program: checked.then(|| WINDOWS_SSH.to_owned()),
+                                    ..defaults.clone()
+                                };
+                                this.set_defaults(defaults, t("ssh.windows_ssh"), cx);
+                            })),
+                    )
+                },
             )
             .child(
                 div()
@@ -313,8 +414,9 @@ impl Workspace {
                 .config_get("user.email")
                 .filter(|e| !e.is_empty())
         });
+        let defaults = self.base_git_cli().ssh_defaults();
         let workspace = cx.entity().downgrade();
-        let form = cx.new(|cx| SshKeysForm::new(workspace, email, window, cx));
+        let form = cx.new(|cx| SshKeysForm::new(workspace, email, defaults, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title(t("ssh.title")).w(px(620.)).child(form.clone())
         });

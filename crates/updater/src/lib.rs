@@ -12,6 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use freekraken_net::Client;
 pub use minisign_verify::PublicKey;
 use minisign_verify::Signature;
 use semver::Version;
@@ -117,7 +118,7 @@ pub struct Release {
 
 /// Busca, verifica e instala actualizaciones.
 pub struct Updater {
-    agent: ureq::Agent,
+    client: Client,
     api_base: String,
     repo: String,
     public_key: PublicKey,
@@ -133,13 +134,14 @@ impl Updater {
         let current =
             Version::parse(current).map_err(|err| UpdateError::BadVersion(err.to_string()))?;
         let target = current_target().ok_or(UpdateError::UnsupportedTarget)?;
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .user_agent(concat!("FreeKraken-updater/", env!("CARGO_PKG_VERSION")))
-            .build();
         Ok(Self {
-            agent: ureq::Agent::new_with_config(config),
+            client: Client::new(|config| {
+                config
+                    .timeout_global(Some(TIMEOUT))
+                    .http_status_as_error(false)
+                    .user_agent(concat!("FreeKraken-updater/", env!("CARGO_PKG_VERSION")))
+                    .build()
+            }),
             api_base: GITHUB_API.to_owned(),
             repo: repo.trim().trim_matches('/').to_owned(),
             public_key: key,
@@ -164,7 +166,8 @@ impl Updater {
 
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
         let mut response = self
-            .agent
+            .client
+            .agent(url)
             .get(url)
             .header("Accept", "application/octet-stream, application/json")
             .call()

@@ -655,45 +655,66 @@ impl Workspace {
             no_verify: tab.commit.no_verify,
             allow_empty,
         };
-        // Antes, se mira si lo que va al commit tiene marcas de conflicto
-        // olvidadas (COMMIT-12): en ese caso se pide confirmación.
         let git = tab.repo.read(cx).git().clone();
-        let check = cx.background_spawn(async move {
-            let mut files = git.conflict_markers(true).unwrap_or_default();
-            if stage_all {
-                for file in git.conflict_markers(false).unwrap_or_default() {
-                    if !files.contains(&file) {
-                        files.push(file);
-                    }
-                }
-            }
-            files
-        });
         // Después, los hooks de los plugins antes del commit.
         let run: crate::ref_menu::MenuAction = std::rc::Rc::new(move |this, window, cx| {
             this.commit_through_plugins(options.clone(), stage_all, window, cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let files = check.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if files.is_empty() {
-                    run(this, window, cx);
-                    return;
+        self.check_then_commit(git, stage_all, run, window, cx);
+    }
+
+    /// Mira lo que va al commit antes de seguir con `run`: si lleva marcas de
+    /// conflicto olvidadas (COMMIT-12) o secretos, se pide confirmación.
+    #[allow(clippy::unused_self, reason = "parte de la vista")]
+    fn check_then_commit(
+        &self,
+        git: freekraken_git_cli::GitCli,
+        stage_all: bool,
+        run: crate::ref_menu::MenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let secrets = self.settings.git.check_secrets;
+        let check = cx.background_spawn(async move {
+            let mut marked = git.conflict_markers(true).unwrap_or_default();
+            if stage_all {
+                for file in git.conflict_markers(false).unwrap_or_default() {
+                    if !marked.contains(&file) {
+                        marked.push(file);
+                    }
                 }
-                let names = files
-                    .iter()
-                    .map(|f| f.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                this.confirm(
-                    t("wip.markers_title"),
-                    freekraken_i18n::t_count("wip.markers_body", files.len(), &[("files", &names)]),
-                    t("wip.markers_ok"),
-                    true,
-                    run,
-                    window,
-                    cx,
-                );
+            }
+            let marked = marked.iter().map(|f| f.display().to_string()).collect();
+            let secret = if secrets {
+                secret_files(&git, stage_all)
+            } else {
+                Vec::new()
+            };
+            (marked, secret)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (marked, secret): (Vec<String>, Vec<String>) = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let count = |key: &str, files: &[String]| {
+                    freekraken_i18n::t_count(key, files.len(), &[("files", &files.join(", "))])
+                };
+                let (title, body) = match (marked.is_empty(), secret.is_empty()) {
+                    (true, true) => {
+                        run(this, window, cx);
+                        return;
+                    }
+                    (false, true) => ("wip.markers_title", count("wip.markers_body", &marked)),
+                    (true, false) => ("wip.secrets_title", count("wip.secrets_body", &secret)),
+                    (false, false) => (
+                        "wip.secrets_title",
+                        format!(
+                            "{}\n\n{}",
+                            count("wip.secrets_body", &secret),
+                            count("wip.markers_body", &marked)
+                        ),
+                    ),
+                };
+                this.confirm(t(title), body, t("wip.markers_ok"), true, run, window, cx);
             });
         })
         .detach();
@@ -707,17 +728,6 @@ impl Workspace {
         let repo = tab.repo.clone();
         let message = tab.commit.full_message(cx);
         let git = repo.read(cx).git().clone();
-        let check = cx.background_spawn(async move {
-            let mut files = git.conflict_markers(true).unwrap_or_default();
-            if stage_all {
-                for file in git.conflict_markers(false).unwrap_or_default() {
-                    if !files.contains(&file) {
-                        files.push(file);
-                    }
-                }
-            }
-            files
-        });
         let run: crate::ref_menu::MenuAction = Rc::new(move |this, _, cx| {
             if stage_all {
                 this.run_on(&repo, Operation::StageAll, cx);
@@ -731,30 +741,7 @@ impl Workspace {
                 cx,
             );
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let files = check.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if files.is_empty() {
-                    run(this, window, cx);
-                    return;
-                }
-                let names = files
-                    .iter()
-                    .map(|f| f.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                this.confirm(
-                    t("wip.markers_title"),
-                    freekraken_i18n::t_count("wip.markers_body", files.len(), &[("files", &names)]),
-                    t("wip.markers_ok"),
-                    true,
-                    run,
-                    window,
-                    cx,
-                );
-            });
-        })
-        .detach();
+        self.check_then_commit(git, stage_all, run, window, cx);
     }
 
     /// Activa o no «enmendar». Al activarlo con la caja vacía, se copia el
@@ -834,7 +821,8 @@ impl Workspace {
             && outcome.result.is_ok()
             && self.settings.git.prune_gone_branches
         {
-            self.run_on(repo, Operation::PruneGoneBranches, cx);
+            let keep = self.settings.git.protected_branches.clone();
+            self.run_on(repo, Operation::PruneGoneBranches { keep }, cx);
         }
         // Tras sincronizar, los tags del remoto pueden haber cambiado (TAG-02).
         if outcome.result.is_ok() && matches!(outcome.kind, "fetch" | "pull" | "push" | "push_tag")
@@ -2193,6 +2181,47 @@ fn section_title(text: &str, cx: &App) -> impl IntoElement {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(text.to_uppercase())
+}
+
+/// Archivos de lo que va al commit que añaden un secreto o que suelen
+/// guardarlos (`.env`, claves privadas).
+fn secret_files(git: &freekraken_git_cli::GitCli, stage_all: bool) -> Vec<String> {
+    /// Un archivo nuevo más grande no se lee.
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let diff = |args: &[&str]| {
+        let mut all = vec![
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+        ];
+        all.extend(args);
+        git.run(&all, None)
+            .map_or_default(|out| freekraken_ai::files_with_secrets(&out.stdout))
+    };
+    let mut files = diff(&["--cached"]);
+    if stage_all {
+        files.extend(diff(&[]));
+        let list = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let untracked = git.run(&list, None).map_or_default(|out| out.stdout);
+        files.extend(
+            untracked
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .filter(|path| {
+                    let full = git.workdir().join(path);
+                    freekraken_ai::is_sensitive_file(path)
+                        || (std::fs::metadata(&full).is_ok_and(|m| m.len() <= MAX_BYTES)
+                            && std::fs::read_to_string(&full)
+                                .is_ok_and(|text| freekraken_ai::has_secret(&text)))
+                })
+                .map(str::to_owned),
+        );
+    }
+    files.sort();
+    files.dedup();
+    files
 }
 
 #[cfg(test)]

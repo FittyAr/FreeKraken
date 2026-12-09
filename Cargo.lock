@@ -2628,6 +2628,7 @@ dependencies = [
 name = "freekraken-ai"
 version = "0.4.0"
 dependencies = [
+ "freekraken-net",
  "keyring",
  "pretty_assertions",
  "regex",
@@ -2659,6 +2660,7 @@ dependencies = [
 name = "freekraken-avatars"
 version = "0.4.0"
 dependencies = [
+ "freekraken-net",
  "pretty_assertions",
  "sha2 0.10.9",
  "tempfile",
@@ -2830,6 +2832,7 @@ name = "freekraken-hosting"
 version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
+ "freekraken-net",
  "getrandom 0.3.4",
  "jiff",
  "keyring",
@@ -2905,12 +2908,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "freekraken-net"
+version = "0.4.0"
+dependencies = [
+ "pretty_assertions",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
 name = "freekraken-plugins"
 version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
  "freekraken-git",
  "freekraken-git-gix",
+ "freekraken-net",
  "freekraken-test-support",
  "freekraken-updater",
  "futures",
@@ -2973,6 +2986,7 @@ dependencies = [
 name = "freekraken-spell"
 version = "0.4.0"
 dependencies = [
+ "freekraken-net",
  "pretty_assertions",
  "sha2 0.10.9",
  "spellbook",
@@ -3043,6 +3057,7 @@ name = "freekraken-updater"
 version = "0.4.0"
 dependencies = [
  "flate2",
+ "freekraken-net",
  "minisign",
  "minisign-verify",
  "pretty_assertions",
@@ -3052,7 +3067,6 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
- "ureq",
  "zip",
 ]
 
@@ -3080,6 +3094,7 @@ dependencies = [
  "freekraken-jj-cli",
  "freekraken-jj-view",
  "freekraken-launcher",
+ "freekraken-net",
  "freekraken-plugins",
  "freekraken-repo-state",
  "freekraken-settings",

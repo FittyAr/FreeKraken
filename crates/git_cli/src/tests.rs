@@ -1041,7 +1041,7 @@ fn gone_branches_are_pruned_only_when_merged() {
     let git = env
         .into_iter()
         .fold(GitCli::new(&clone), |git, (k, v)| git.with_env(k, v));
-    let out = git.prune_gone_branches().unwrap();
+    let out = git.prune_gone_branches(&|_| false).unwrap();
     assert_eq!(out.stdout, "hecha");
     let left = std::process::Command::new("git")
         .args(["-C", clone_dir, "branch", "--format=%(refname:short)"])

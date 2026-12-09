@@ -79,7 +79,12 @@ impl ColumnId {
         match self {
             ColumnId::Refs => Some(180.0),
             ColumnId::Author => Some(140.0),
-            ColumnId::Date => Some(90.0),
+            // La fecha con hora no cabe en el ancho de «3 h».
+            ColumnId::Date => Some(if crate::format::absolute_dates() {
+                136.0
+            } else {
+                90.0
+            }),
             ColumnId::Sha => Some(72.0),
             ColumnId::Graph | ColumnId::Message | ColumnId::Extra(_) => None,
         }

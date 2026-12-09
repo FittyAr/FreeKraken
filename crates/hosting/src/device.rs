@@ -8,6 +8,7 @@
 //! aplicación pública en Entra; Azure DevOps Server (instalación propia) no
 //! usa Entra y sigue con token personal.
 
+use freekraken_net::Client;
 use serde_json::Value;
 
 use crate::http::Json as _;
@@ -73,7 +74,7 @@ pub struct DeviceFlow {
     token_url: String,
     client_id: String,
     scope: &'static str,
-    agent: ureq::Agent,
+    client: Client,
 }
 
 impl DeviceFlow {
@@ -107,16 +108,17 @@ impl DeviceFlow {
         client_id: &str,
         scope: &'static str,
     ) -> Self {
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
-            .build();
         Self {
             code_url,
             token_url,
             client_id: client_id.to_owned(),
             scope,
-            agent: ureq::Agent::new_with_config(config),
+            client: Client::new(|config| {
+                config
+                    .http_status_as_error(false)
+                    .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
+                    .build()
+            }),
         }
     }
 
@@ -198,7 +200,11 @@ impl DeviceFlow {
         form: &[(&str, &str)],
         basic: Option<(&str, &str)>,
     ) -> Result<Value> {
-        let mut request = self.agent.post(url).header("Accept", "application/json");
+        let mut request = self
+            .client
+            .agent(url)
+            .post(url)
+            .header("Accept", "application/json");
         if let Some((user, pass)) = basic {
             use base64::Engine as _;
             let raw = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));

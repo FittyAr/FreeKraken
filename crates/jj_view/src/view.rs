@@ -7,7 +7,7 @@ use std::sync::Arc;
 use freekraken_diff_view::{ConflictView, DiffTarget, DiffView, DiffViewEvent, status_color};
 use freekraken_git::RepoReader;
 use freekraken_graph::Row;
-use freekraken_graph_view::format::{full_date, relative_time};
+use freekraken_graph_view::format::{full_date, time_label};
 use freekraken_i18n::{t, t_count, t_with};
 use freekraken_jj_cli::{
     Change, ChangedFile, JjBackend, JjCommand, JjSnapshot, OpEntry, RebaseMode,
@@ -1168,7 +1168,7 @@ impl JjView {
                                     .flex_shrink_0()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(relative_time(change.author.time, now)),
+                                    .child(time_label(change.author.time, now)),
                             )
                         })
                 })
@@ -1293,7 +1293,7 @@ impl JjView {
                             div()
                                 .flex_shrink_0()
                                 .text_color(theme.muted_foreground)
-                                .child(relative_time(op.time, now)),
+                                .child(time_label(op.time, now)),
                         )
                 })
                 .collect()

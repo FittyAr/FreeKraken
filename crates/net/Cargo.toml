@@ -1,0 +1,18 @@
+[package]
+name = "freekraken-net"
+description = "Conexiones HTTP de FreeKraken con el proxy de las preferencias."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tracing.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

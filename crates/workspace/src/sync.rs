@@ -125,7 +125,10 @@ impl Workspace {
             ..options
         };
         let can_ask = window.root::<gpui::base::Root>().flatten().is_some();
-        if !self.settings.git.confirm_force_push || !can_ask {
+        let target = forced.remote_branch.as_deref().unwrap_or(&forced.branch);
+        let protected =
+            freekraken_git_cli::is_protected(&self.settings.git.protected_branches, target);
+        if !(self.settings.git.confirm_force_push || protected) || !can_ask {
             self.run_operation(Operation::Push(forced), cx);
             return;
         }

@@ -126,6 +126,8 @@ impl Prepared {
     /// Añade las instrucciones propias y tapa los secretos del contenido.
     fn finish(mut self, ai: &AiSettings) -> Self {
         self.request = self.request.with_instructions(ai.instructions.as_deref());
+        // El contenido de `.env`, claves y certificados no sale nunca.
+        self.request.user = freekraken_ai::omit_sensitive_files(&self.request.user);
         if ai.redact_secrets {
             let redacted = freekraken_ai::redact_secrets(&self.request.user);
             self.request.user.clone_from(&redacted.text);

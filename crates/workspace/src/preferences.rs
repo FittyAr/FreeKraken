@@ -354,6 +354,38 @@ impl Workspace {
         .detach();
     }
 
+    /// Pregunta la rama inicial de los repos nuevos (`init.defaultBranch`).
+    fn prompt_default_branch(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        const KEY: &str = "init.defaultBranch";
+        let git = self.base_git_cli();
+        let current = git
+            .global_config_get(KEY)
+            .unwrap_or_else(|| "main".to_owned());
+        self.prompt_fields(
+            t("prefs.git.default_branch"),
+            vec![(t("prefs.git.default_branch"), current)],
+            Rc::new(move |_, values, window, cx| {
+                let name = values.first().map_or("", |v| v.trim());
+                if name.is_empty() {
+                    return;
+                }
+                match git.global_config_set(KEY, name) {
+                    Ok(()) => crate::view::notify_info(
+                        window,
+                        freekraken_i18n::t_with(
+                            "prefs.git.default_branch_saved",
+                            &[("name", name)],
+                        ),
+                        cx,
+                    ),
+                    Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
     pub fn is_preferences_open(&self) -> bool {
         self.preferences.is_some()
     }
@@ -524,6 +556,59 @@ impl Workspace {
                         ),
                     ))
                     .item(item(
+                        "prefs.appearance.date_format",
+                        f.choice(
+                            options(&[
+                                ("iso", "prefs.appearance.date_iso"),
+                                ("day_first", "prefs.appearance.date_day_first"),
+                                ("month_first", "prefs.appearance.date_month_first"),
+                            ]),
+                            |s| variant_key(&s.appearance.date_format),
+                            |s, v| {
+                                if let Some(d) = variant_from(v) {
+                                    s.appearance.date_format = d;
+                                }
+                            },
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.zoom",
+                        f.number(
+                            (80.0, 300.0, 10.0),
+                            |s| f64::from(s.appearance.clamped_zoom() * 100.0).round(),
+                            |s, v| s.appearance.zoom = to_f32(v) / 100.0,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.appearance.code_font",
+                        f.text(
+                            |s| s.appearance.code_font_family.clone(),
+                            |s, v| s.appearance.code_font_family = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.code_font_size",
+                        f.number(
+                            (8.0, 32.0, 1.0),
+                            |s| f64::from(s.appearance.code_font_size.unwrap_or(13.0)),
+                            |s, v| s.appearance.code_font_size = Some(to_f32(v)),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.toolbar_labels",
+                        f.switch(
+                            |s| s.appearance.toolbar_labels,
+                            |s, v| s.appearance.toolbar_labels = v,
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.appearance.reduce_motion",
+                        f.switch(
+                            |s| s.appearance.reduce_motion,
+                            |s, v| s.appearance.reduce_motion = v,
+                        ),
+                    ))
+                    .item(item(
                         "prefs.appearance.group_worktree_tabs",
                         f.switch(
                             |s| s.appearance.group_worktree_tabs,
@@ -676,6 +761,10 @@ impl Workspace {
                         ),
                     ))
                     .item(item(
+                        "prefs.diff.line_numbers",
+                        f.switch(|s| s.diff.line_numbers, |s, v| s.diff.line_numbers = v),
+                    ))
+                    .item(item(
                         "prefs.diff.minimap",
                         f.switch(|s| s.diff.show_minimap, |s, v| s.diff.show_minimap = v),
                     )),
@@ -762,6 +851,35 @@ impl Workspace {
                         ),
                     ))
                     .item(described(
+                        "prefs.git.protected",
+                        f.text(
+                            |s| {
+                                (!s.git.protected_branches.is_empty())
+                                    .then(|| s.git.protected_branches.join(", "))
+                            },
+                            |s, v| {
+                                s.git.protected_branches =
+                                    crate::pulls::split_list(&v.unwrap_or_default());
+                            },
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.git.check_secrets",
+                        f.switch(|s| s.git.check_secrets, |s, v| s.git.check_secrets = v),
+                    ))
+                    .item(described(
+                        "prefs.git.default_branch",
+                        f.button(
+                            "prefs-default-branch",
+                            "prefs.git.default_branch_button",
+                            Workspace::prompt_default_branch,
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.git.path",
+                        f.text(|s| s.git.git_path.clone(), |s, v| s.git.git_path = v),
+                    ))
+                    .item(described(
                         "prefs.git.prune_gone",
                         f.switch(
                             |s| s.git.prune_gone_branches,
@@ -817,7 +935,20 @@ impl Workspace {
                     .item(described(
                         "prefs.git.login_shell_env",
                         f.switch(|s| s.git.login_shell_env, |s, v| s.git.login_shell_env = v),
-                    )),
+                    ))
+                    .items(
+                        // En Windows no hay shell de inicio de sesión que leer.
+                        cfg!(not(windows)).then(|| {
+                            described(
+                                "prefs.git.shell_env_reload",
+                                f.button(
+                                    "prefs-shell-env",
+                                    "prefs.git.shell_env_reload_button",
+                                    Workspace::reload_shell_env,
+                                ),
+                            )
+                        }),
+                    ),
             )
             .group(self.connection_settings(cx))
             .group(
@@ -1056,6 +1187,14 @@ impl Workspace {
                             (1000.0, 200_000.0, 1000.0),
                             |s| f64::from(s.terminal.scrollback),
                             |s, v| s.terminal.scrollback = to_u32(v),
+                        ),
+                    ))
+                    .item(item(
+                        "prefs.terminal.line_height",
+                        f.number(
+                            (1.0, 2.0, 0.05),
+                            |s| (f64::from(s.terminal.line_height) * 100.0).round() / 100.0,
+                            |s, v| s.terminal.line_height = to_f32(v),
                         ),
                     ))
                     .item(described(
@@ -1418,6 +1557,14 @@ impl Workspace {
                     ])),
             )
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "valores pequeños de los campos numéricos"
+)]
+fn to_f32(value: f64) -> f32 {
+    value as f32
 }
 
 /// Número de un campo a entero sin signo (los campos ya acotan el rango).

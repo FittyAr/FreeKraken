@@ -30,6 +30,7 @@ freekraken-git.workspace = true
 freekraken-graph-view.workspace = true
 freekraken-history-view.workspace = true
 freekraken-i18n.workspace = true
+freekraken-net.workspace = true
 freekraken-plugins.workspace = true
 freekraken-jj-cli.workspace = true
 freekraken-jj-view.workspace = true

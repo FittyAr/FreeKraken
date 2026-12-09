@@ -33,14 +33,10 @@ pub(crate) fn body(config: &Config, request: &Request) -> Value {
     })
 }
 
-pub(crate) fn send(
-    agent: &ureq::Agent,
-    config: &Config,
-    key: Option<&str>,
-    request: &Request,
-) -> Result<Reply> {
-    let mut req = agent
-        .post(endpoint(config)?)
+pub(crate) fn send(config: &Config, key: Option<&str>, request: &Request) -> Result<Reply> {
+    let url = endpoint(config)?;
+    let mut req = crate::agent(&url)
+        .post(&url)
         .header("content-type", "application/json");
     match (config.provider, key) {
         (Provider::AzureOpenAi, Some(key)) => req = req.header("api-key", key),

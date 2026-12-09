@@ -343,31 +343,22 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Descarga `dict` desde `base_url` a `dir` comprobando el tamaño y el
 /// SHA-256 de cada archivo. Los archivos solo aparecen con su nombre final
 /// cuando los dos son correctos; si algo falla no queda nada a medias.
-/// `proxy`: `None`, el de las variables de entorno; `Some("")`, conexión
-/// directa; si no, esa URL de proxy. `on_progress` recibe los bytes
+/// `on_progress` recibe los bytes
 /// recibidos y el total. Bloquea: llamarla en segundo plano.
 pub fn download(
     dict: &Offered,
     base_url: &str,
     dir: &Path,
-    proxy: Option<&str>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<DictionaryFile, DownloadError> {
     std::fs::create_dir_all(dir)?;
-    let mut config = ureq::Agent::config_builder()
+    let config = freekraken_net::config(base_url)
         .timeout_connect(Some(TIMEOUT))
         .timeout_recv_body(Some(TIMEOUT * 10))
-        .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")));
-    match proxy.map(str::trim) {
-        None => {}
-        Some("") => config = config.proxy(None),
-        Some(url) => match ureq::Proxy::new(url) {
-            Ok(proxy) => config = config.proxy(Some(proxy)),
-            Err(err) => return Err(DownloadError::Offline(err.to_string())),
-        },
-    }
-    let agent = ureq::Agent::new_with_config(config.build());
+        .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
     let total = dict.size();
     let mut done = 0;
     let mut parts: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -536,7 +527,6 @@ mod tests {
             &dict,
             &base,
             dir.path(),
-            Some(""),
             &AtomicBool::new(false),
             &mut |done, total| seen.push((done, total)),
         )
@@ -560,7 +550,6 @@ mod tests {
             &dict,
             &base,
             dir.path(),
-            Some(""),
             &AtomicBool::new(false),
             &mut |_, _| {},
         )
@@ -580,7 +569,6 @@ mod tests {
             &sample(sha(DIC)),
             &base,
             dir.path(),
-            Some(""),
             &AtomicBool::new(false),
             &mut |_, _| {},
         )
@@ -602,7 +590,6 @@ mod tests {
             &sample(sha(DIC)),
             &format!("http://127.0.0.1:{port}"),
             dir.path(),
-            Some(""),
             &AtomicBool::new(false),
             &mut |_, _| {},
         )
@@ -618,7 +605,6 @@ mod tests {
             &sample(sha(DIC)),
             &base,
             dir.path(),
-            Some(""),
             &AtomicBool::new(true),
             &mut |_, _| {},
         )
@@ -672,7 +658,6 @@ mod tests {
                 dict,
                 &default_base_url(),
                 dir.path(),
-                None,
                 &AtomicBool::new(false),
                 &mut |_, _| {},
             )

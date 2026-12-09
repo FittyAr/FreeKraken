@@ -164,6 +164,102 @@ pub fn redact_secrets(text: &str) -> Redacted {
     }
 }
 
+/// Comienzo de una clave privada: en un diff, el bloque va por líneas.
+static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----").expect("patrón válido")
+});
+
+/// Archivo que suele guardar secretos por su nombre: variables de entorno,
+/// claves y almacenes de certificados. Las plantillas (`.env.example`) no
+/// cuentan.
+pub fn is_sensitive_file(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.to_lowercase();
+    let template = ["example", "sample", "template", "dist", "defaults"]
+        .iter()
+        .any(|word| name.contains(word));
+    let known = [
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        ".netrc",
+        ".pypirc",
+        ".git-credentials",
+    ]
+    .contains(&name.as_str());
+    let store = name.rsplit_once('.').is_some_and(|(_, ext)| {
+        [
+            "env", "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk",
+        ]
+        .contains(&ext)
+    });
+    !template && (name.starts_with(".env.") || known || store)
+}
+
+/// Si una línea de texto lleva un token o una clave privada reconocible.
+/// No mira las asignaciones del estilo `password = …`, que dan muchas
+/// falsas alarmas.
+pub fn has_secret(line: &str) -> bool {
+    PRIVATE_KEY.is_match(line) || WHOLE.iter().any(|p| p.is_match(line))
+}
+
+/// Trozos de un diff de git, uno por archivo, con la ruta nueva de cada uno.
+fn diff_files(diff: &str) -> Vec<(&str, &str)> {
+    let starts: Vec<usize> = diff
+        .match_indices("diff --git ")
+        .map(|(ix, _)| ix)
+        .filter(|ix| *ix == 0 || diff.as_bytes()[ix - 1] == b'\n')
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(n, &start)| {
+            let part = &diff[start..starts.get(n + 1).copied().unwrap_or(diff.len())];
+            let header = part.lines().next().unwrap_or_default();
+            let path = header
+                .rsplit_once(" b/")
+                .map_or("", |(_, path)| path.trim_end_matches('"'));
+            (path, part)
+        })
+        .collect()
+}
+
+/// Archivos de un diff que añaden un secreto o que suelen guardarlos.
+pub fn files_with_secrets(diff: &str) -> Vec<String> {
+    diff_files(diff)
+        .into_iter()
+        .filter(|(path, part)| {
+            let added = |line: &&str| line.starts_with('+') && !line.starts_with("+++");
+            let mut added = part.lines().filter(added).peekable();
+            added.peek().is_some() && (is_sensitive_file(path) || added.any(has_secret))
+        })
+        .map(|(path, _)| path.to_owned())
+        .collect()
+}
+
+/// El diff sin el contenido de los archivos que suelen guardar secretos:
+/// queda que cambiaron, no qué dicen.
+#[must_use]
+pub fn omit_sensitive_files(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (path, part) in diff_files(text) {
+        if is_sensitive_file(path)
+            && let Some(hunks) = part.find("\n@@")
+        {
+            // Lo que va detrás del diff (otra sección del mensaje) se queda.
+            let body_end = part[hunks + 1..]
+                .split_inclusive('\n')
+                .take_while(|line| line.starts_with(['@', '+', '-', ' ', '\\']))
+                .map(str::len)
+                .sum::<usize>();
+            let body = &part[hunks + 1..hunks + 1 + body_end];
+            out = out.replacen(body, "[contents omitted: sensitive file]\n", 1);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +290,48 @@ mod tests {
         );
         // La respuesta recupera los secretos sin que hayan salido.
         assert_eq!(redacted.restore(&redacted.text), text);
+    }
+
+    #[test]
+    fn sensitive_files_are_found_and_left_out() {
+        for path in [".env", "app/.env.local", "certs/server.PEM", "id_ed25519"] {
+            assert!(is_sensitive_file(path), "{path}");
+        }
+        for path in [
+            ".env.example",
+            "src/environment.rs",
+            "keymap.toml",
+            "id_rsa.pub",
+        ] {
+            assert!(!is_sensitive_file(path), "{path}");
+        }
+        let diff = "\
+diff --git a/.env b/.env
+--- a/.env
++++ b/.env
+@@ -1 +1 @@
+-CLAVE=uno
++CLAVE=dos
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1 +1,2 @@
+ fn a() {}
++const T: &str = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\";
+diff --git a/b.rs b/b.rs
+--- a/b.rs
++++ b/b.rs
+@@ -1 +1 @@
+-let t = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\";
++let password = leer_clave();
+";
+        // Quitar un secreto no es añadirlo.
+        assert_eq!(files_with_secrets(diff), [".env", "src/a.rs"]);
+        let sent = omit_sensitive_files(&format!("{diff}\nUntracked files:\nx"));
+        assert!(!sent.contains("CLAVE="), "{sent}");
+        assert!(sent.contains("diff --git a/.env b/.env"));
+        assert!(sent.contains("leer_clave()") && sent.ends_with("Untracked files:\nx"));
+        assert_eq!(omit_sensitive_files("nada"), "nada");
     }
 
     #[test]

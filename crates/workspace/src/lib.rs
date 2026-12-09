@@ -37,6 +37,7 @@ mod flow;
 mod fork_mode;
 mod git_actions;
 mod git_env;
+mod global_prefs;
 mod home;
 mod hosting;
 mod inbox;

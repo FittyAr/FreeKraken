@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use base64::Engine as _;
+use freekraken_net::Client;
 use serde_json::Value;
 
 use crate::{HostError, Result};
@@ -45,7 +46,7 @@ pub(crate) enum Paging {
 }
 
 pub(crate) struct Http {
-    agent: ureq::Agent,
+    client: Client,
     base: String,
     auth: Auth,
 }
@@ -119,13 +120,14 @@ fn next_link(header: &str) -> Option<String> {
 
 impl Http {
     pub(crate) fn new(base: impl Into<String>, auth: Auth) -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
-            .build();
         Self {
-            agent: ureq::Agent::new_with_config(config),
+            client: Client::new(|config| {
+                config
+                    .timeout_global(Some(TIMEOUT))
+                    .http_status_as_error(false)
+                    .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
+                    .build()
+            }),
             base: base.into().trim_end_matches('/').to_owned(),
             auth,
         }
@@ -218,7 +220,8 @@ impl Http {
     }
 
     pub(crate) fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        let mut req = self.authorize(self.agent.get(self.url(path)));
+        let url = self.url(path);
+        let mut req = self.authorize(self.client.agent(&url).get(url));
         for (key, value) in query {
             req = req.query(*key, *value);
         }
@@ -232,7 +235,8 @@ impl Http {
         query: &[(&str, &str)],
         name: &str,
     ) -> Result<(Value, Option<String>)> {
-        let mut req = self.authorize(self.agent.get(self.url(path)));
+        let url = self.url(path);
+        let mut req = self.authorize(self.client.agent(&url).get(url));
         for (key, value) in query {
             req = req.query(*key, *value);
         }
@@ -253,7 +257,7 @@ impl Http {
         let mut start: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let Some(url) = next.take() else { break };
-            let mut req = self.authorize(self.agent.get(url));
+            let mut req = self.authorize(self.client.agent(&url).get(url));
             if first || matches!(paging, Paging::Start) {
                 for (key, value) in query {
                     req = req.query(*key, *value);
@@ -325,12 +329,13 @@ impl Http {
         content_type: &str,
     ) -> Result<Value> {
         let url = self.url(path);
+        let agent = self.client.agent(&url);
         let req = match method {
-            "PUT" => self.agent.put(url),
-            "PATCH" => self.agent.patch(url),
+            "PUT" => agent.put(url),
+            "PATCH" => agent.patch(url),
             // Algunas API piden el detalle de lo que se quita en el cuerpo.
-            "DELETE" => self.agent.delete(url).force_send_body(),
-            _ => self.agent.post(url),
+            "DELETE" => agent.delete(url).force_send_body(),
+            _ => agent.post(url),
         };
         let req = self.authorize(req);
         let result = if body.is_null() {

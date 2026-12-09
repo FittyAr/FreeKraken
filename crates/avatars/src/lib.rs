@@ -17,6 +17,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use freekraken_net::Client;
 use sha2::{Digest as _, Sha256};
 
 /// Lado del avatar que se pide, en píxeles (se pinta al doble en pantallas de alta densidad).
@@ -144,18 +145,19 @@ pub fn detect_format(bytes: &[u8]) -> Option<AvatarFormat> {
 #[derive(Debug, Clone)]
 pub struct AvatarCache {
     dir: PathBuf,
-    agent: ureq::Agent,
+    client: Client,
 }
 
 impl AvatarCache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
-            .build();
         Self {
             dir: dir.into(),
-            agent: ureq::Agent::new_with_config(config),
+            client: Client::new(|config| {
+                config
+                    .timeout_global(Some(TIMEOUT))
+                    .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
+                    .build()
+            }),
         }
     }
 
@@ -241,7 +243,7 @@ impl AvatarCache {
         url: &str,
         authorization: Option<&str>,
     ) -> Result<Option<Avatar>, AvatarError> {
-        let mut request = self.agent.get(url);
+        let mut request = self.client.agent(url).get(url);
         if let Some(value) = authorization {
             request = request.header("Authorization", value);
         }

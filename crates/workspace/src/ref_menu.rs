@@ -806,6 +806,17 @@ impl Workspace {
                             },
                         ),
                     )));
+                    let here = path.clone();
+                    entries.push(Some((
+                        t("menu.open_worktree_here"),
+                        Rc::new(
+                            move |this: &mut Workspace,
+                                  window: &mut Window,
+                                  cx: &mut Context<Workspace>| {
+                                this.open_worktree_here(&here, window, cx);
+                            },
+                        ),
+                    )));
                 }
                 entries.extend(self.worktree_entries(path, *main, cx));
                 if !main && !current {

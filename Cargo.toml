@@ -32,6 +32,7 @@ freekraken-jj-cli = { path = "crates/jj_cli" }
 freekraken-jj-view = { path = "crates/jj_view" }
 freekraken-ai = { path = "crates/ai" }
 freekraken-updater = { path = "crates/updater" }
+freekraken-net = { path = "crates/net" }
 freekraken-launcher = { path = "crates/launcher" }
 freekraken-plugins = { path = "crates/plugins" }
 freekraken-repo-state = { path = "crates/repo_state" }

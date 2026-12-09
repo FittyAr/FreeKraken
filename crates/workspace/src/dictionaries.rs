@@ -92,11 +92,7 @@ impl DictionaryDownload {
         if self.job.is_some() {
             return;
         }
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
         let base = download::default_base_url();
-        let plan = workspace.read(cx).proxy_plan(&base);
         let dict = self.selected;
         let dir = self.dir.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -109,23 +105,15 @@ impl DictionaryDownload {
         let task = cx.background_spawn({
             let cancel = cancel.clone();
             async move {
-                let proxy = plan.resolve();
                 let mut last_percent = u64::MAX;
-                download::download(
-                    dict,
-                    &base,
-                    &dir,
-                    proxy.as_deref(),
-                    &cancel,
-                    &mut |done, total| {
-                        // Un aviso por punto porcentual, no por bloque leído.
-                        let percent = done * 100 / total.max(1);
-                        if percent != last_percent {
-                            last_percent = percent;
-                            let _ = tx.unbounded_send((done, total));
-                        }
-                    },
-                )
+                download::download(dict, &base, &dir, &cancel, &mut |done, total| {
+                    // Un aviso por punto porcentual, no por bloque leído.
+                    let percent = done * 100 / total.max(1);
+                    if percent != last_percent {
+                        last_percent = percent;
+                        let _ = tx.unbounded_send((done, total));
+                    }
+                })
             }
         });
         let job_task = cx.spawn_in(window, async move |this, cx| {

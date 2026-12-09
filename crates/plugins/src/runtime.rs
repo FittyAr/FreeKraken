@@ -964,7 +964,7 @@ fn fetch(
     body: Option<String>,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
-    let config = ureq::Agent::config_builder()
+    let config = freekraken_net::config(url)
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)

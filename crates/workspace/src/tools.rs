@@ -430,6 +430,7 @@ impl Workspace {
             cwd: tab.repo.read(cx).path().to_path_buf(),
             shell: self.settings.terminal.shell.clone(),
             font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
+            line_height: self.settings.terminal.line_height.clamp(1.0, 2.0),
             scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
             announce_output: self.settings.terminal.announce_output,
             // Al terminar el agente, la terminal sigue con el shell.

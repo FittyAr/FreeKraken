@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use freekraken_git::{Blame, CommitInfo, Oid, RepoReader};
-use freekraken_graph_view::format::relative_time;
+use freekraken_graph_view::format::time_label;
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::BlameSettings;
 use freekraken_ui::ButtonHint as _;
@@ -434,7 +434,7 @@ impl BlameView {
                                             .truncate()
                                             .child(commit.author.name.clone()),
                                     )
-                                    .child(relative_time(commit.author.time, now))
+                                    .child(time_label(commit.author.time, now))
                                 }),
                         )
                         .child(

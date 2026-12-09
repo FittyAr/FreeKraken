@@ -11,6 +11,7 @@ use freekraken_i18n::{t, t_with};
 use freekraken_repo_state::Repository;
 use freekraken_ui::IconName;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EntityId, IntoElement, ParentElement as _,
     Styled as _, div,
@@ -39,6 +40,8 @@ pub(crate) struct CommitCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommitWarning {
     Protected(String),
+    /// Está entre las protegidas de las preferencias.
+    ProtectedHere(String),
     Message(String),
     Email(String, String),
     UnknownEmail(String),
@@ -48,6 +51,9 @@ impl CommitWarning {
     fn text(&self) -> String {
         match self {
             CommitWarning::Protected(branch) => t_with("wip.warn_protected", &[("branch", branch)]),
+            CommitWarning::ProtectedHere(branch) => {
+                t_with("wip.warn_protected_here", &[("branch", branch)])
+            }
             CommitWarning::Message(rule) => t_with("wip.warn_message", &[("rule", rule)]),
             CommitWarning::Email(email, rule) => {
                 t_with("wip.warn_email_rule", &[("email", email), ("rule", rule)])
@@ -191,11 +197,30 @@ impl Workspace {
     /// Avisos encima del botón de commit.
     pub(crate) fn render_commit_warnings(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?;
-        let check = self.commit_checks.repos.get(&tab.repo.entity_id())?;
-        let warnings = commit_warnings(check, &tab.commit.full_message(cx));
+        let mut warnings = self
+            .commit_checks
+            .repos
+            .get(&tab.repo.entity_id())
+            .map_or_default(|check| commit_warnings(check, &tab.commit.full_message(cx)));
+        // Las protegidas en las preferencias, aunque no haya proveedor.
+        let local = tab
+            .repo
+            .read(cx)
+            .snapshot()
+            .and_then(|s| s.refs.branches.iter().find(|b| b.is_head))
+            .map(|b| b.name.clone())
+            .filter(|b| freekraken_git_cli::is_protected(&self.settings.git.protected_branches, b));
+        if let Some(branch) = local
+            && !matches!(warnings.first(), Some(CommitWarning::Protected(_)))
+        {
+            warnings.insert(0, CommitWarning::ProtectedHere(branch));
+        }
         if warnings.is_empty() {
             return None;
         }
+        let from_provider = warnings
+            .iter()
+            .any(|w| !matches!(w, CommitWarning::ProtectedHere(_)));
         let theme = cx.theme();
         Some(
             v_flex()
@@ -207,14 +232,16 @@ impl Workspace {
                         .text_xs()
                         .text_color(theme.warning)
                         .child(Icon::new(IconName::ShieldAlert).xsmall())
-                        .child(div().flex_1().whitespace_normal().child(w.text()))
+                        .child(div().flex_1().min_w_0().whitespace_normal().child(w.text()))
                 }))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t("wip.warn_hint")),
-                )
+                .when(from_provider, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t("wip.warn_hint")),
+                    )
+                })
                 .into_any_element(),
         )
     }

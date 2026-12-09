@@ -20,12 +20,14 @@ mod multi;
 mod new_repo;
 mod ops;
 mod progress;
+mod protected;
 mod pulls;
 mod rejection;
 mod remote_tags;
 mod rescue;
 mod runner;
 mod signing;
+mod ssh;
 mod system_path;
 mod tasks;
 mod tools;
@@ -60,6 +62,7 @@ pub use ops::{
     git_not_found, trash_failed,
 };
 pub use progress::{OverallProgress, Progress, ProgressKind, ProgressParser};
+pub use protected::is_protected;
 pub use rejection::{
     BlockedSecret, PushProtection, push_denied, push_missing_scope, push_protection,
 };
@@ -70,7 +73,8 @@ pub use signing::{
     SigningConfig, SigningFormat, SigningKey, SigningScope, default_allowed_signers,
     generate_gpg_key, secret_keys, trust_ssh_signer,
 };
-pub use system_path::refresh_system_path;
+pub use ssh::{SshDefaults, WINDOWS_SSH};
+pub use system_path::{refresh_system_path, set_git_program};
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ignored_ref, parked_ref};
 pub use tools::ExternalTool;
 pub use trace::CommandTrace;

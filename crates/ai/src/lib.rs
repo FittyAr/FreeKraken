@@ -12,7 +12,10 @@ pub mod prompts;
 mod redact;
 
 pub use keys::{KeyStore, KeyringKeys, MemoryKeys};
-pub use redact::{Redacted, redact_secrets};
+pub use redact::{
+    Redacted, files_with_secrets, has_secret, is_sensitive_file, omit_sensitive_files,
+    redact_secrets,
+};
 
 use std::time::Duration;
 
@@ -206,8 +209,8 @@ impl AiError {
 
 pub type Result<T> = std::result::Result<T, AiError>;
 
-fn agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
+fn agent(url: &str) -> ureq::Agent {
+    let config = freekraken_net::config(url)
         .timeout_global(Some(TIMEOUT))
         .http_status_as_error(false)
         .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
@@ -286,14 +289,11 @@ pub fn complete(config: &Config, key: Option<&str>, request: &Request) -> Result
     if config.provider.requires_key() && key.is_none() {
         return Err(AiError::MissingKey);
     }
-    let agent = agent();
     let mut attempt = 0;
     loop {
         let sent = match config.provider {
-            Provider::Anthropic => {
-                anthropic::send(&agent, config, key.unwrap_or_default(), request)
-            }
-            _ => openai::send(&agent, config, key, request),
+            Provider::Anthropic => anthropic::send(config, key.unwrap_or_default(), request),
+            _ => openai::send(config, key, request),
         };
         let (result, wait) = match sent {
             Ok(reply) => {

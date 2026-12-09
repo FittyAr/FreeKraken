@@ -1,11 +1,14 @@
 //! Entorno de git que depende de las preferencias: proxy (AUTH-06), Git
 //! Credential Manager (AUTH-07), el credential helper propio (AUTH-01) y
-//! variables del shell de inicio de sesión para los hooks (HOOK-01). Se aplica a los servicios (clonar, acciones en
-//! lote…) y a cada repo abierto, y se recalcula al cambiar las preferencias.
+//! variables del shell de inicio de sesión para los hooks (HOOK-01). Se
+//! aplica a los servicios (clonar, acciones en lote…) y a cada repo abierto,
+//! y se recalcula al cambiar las preferencias.
 
 use freekraken_git_cli::environment;
+use freekraken_i18n::{t, t_with};
+use freekraken_net::ProxyRule;
 use freekraken_settings::{GitSettings, ProxyMode};
-use gpui::{AppContext as _, Context};
+use gpui::{AppContext as _, Context, Window};
 
 use crate::Workspace;
 
@@ -29,33 +32,6 @@ pub(crate) struct GitEnvState {
     pub(crate) pac_engine_missing: bool,
     /// El aviso de que falta el motor del PAC ya se mostró.
     pac_warning_shown: bool,
-}
-
-/// Proxy para una conexión que no hace git (descargar diccionarios).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProxyPlan {
-    /// El de las variables de entorno.
-    Default,
-    /// Ese proxy (vacío: conexión directa).
-    Fixed(String),
-    /// Hay que resolverlo con el PAC del sistema para ese servidor.
-    Pac(String),
-}
-
-impl ProxyPlan {
-    /// Resuelve el PAC si hace falta. Bloquea: llamarla en segundo plano.
-    pub(crate) fn resolve(self) -> Option<String> {
-        match self {
-            Self::Default => None,
-            Self::Fixed(proxy) => Some(proxy),
-            Self::Pac(origin) => {
-                environment::pac_proxies(&[origin], std::time::Duration::from_secs(10))
-                    .into_iter()
-                    .next()
-                    .map(|(_, proxy)| proxy)
-            }
-        }
-    }
 }
 
 /// `git` con el proxy del PAC para el servidor de `url` (`origin`, si hay
@@ -209,6 +185,32 @@ impl Workspace {
         .detach();
     }
 
+    /// Relee el entorno del shell de inicio de sesión sin reiniciar.
+    #[allow(clippy::unused_self, reason = "acción de un botón de la vista")]
+    pub(crate) fn reload_shell_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async move {
+            environment::login_shell_env(std::time::Duration::from_secs(5))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let shell = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(vars) = shell else {
+                    crate::view::notify_error(window, t("prefs.git.shell_env_failed"), cx);
+                    return;
+                };
+                let n = vars.len().to_string();
+                this.git_env.shell = Some(vars);
+                this.apply_git_env(cx);
+                crate::view::notify_info(
+                    window,
+                    t_with("prefs.git.shell_env_reloaded", &[("n", &n)]),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     /// Con un proxy automático (PAC o WPAD), resuelve en segundo plano el
     /// de cada servidor HTTP(S) de los remotos abiertos que aún no se
     /// conozca y lo pasa a git (AUTH-06).
@@ -306,12 +308,12 @@ impl Workspace {
         self.apply_git_env(cx);
     }
 
-    /// Proxy para una conexión de la app que no hace git (descargas), según
-    /// las preferencias de red.
-    pub(crate) fn proxy_plan(&self, url: &str) -> ProxyPlan {
+    /// Proxy de las conexiones que hace la app y no git, según las
+    /// preferencias de red.
+    fn proxy_rule(&self) -> ProxyRule {
         match self.settings.git.proxy {
-            ProxyMode::Git => ProxyPlan::Default,
-            ProxyMode::None => ProxyPlan::Fixed(String::new()),
+            ProxyMode::Git => ProxyRule::Environment,
+            ProxyMode::None => ProxyRule::Fixed(String::new()),
             ProxyMode::Manual => self
                 .settings
                 .git
@@ -319,27 +321,29 @@ impl Workspace {
                 .as_deref()
                 .map(str::trim)
                 .filter(|u| !u.is_empty())
-                .map_or(ProxyPlan::Default, |u| ProxyPlan::Fixed(u.to_owned())),
-            ProxyMode::System => {
-                if let Some(proxy) = &self.git_env.system_proxy {
-                    return ProxyPlan::Fixed(proxy.clone());
+                .map_or(ProxyRule::Environment, |u| ProxyRule::Fixed(u.to_owned())),
+            ProxyMode::System => match &self.git_env.system_proxy {
+                Some(proxy) => ProxyRule::Fixed(proxy.clone()),
+                None if self.git_env.pac && !self.git_env.pac_engine_missing => {
+                    ProxyRule::PerServer(std::sync::Arc::new(|origin| {
+                        let origins = [environment::http_origin(origin)?];
+                        environment::pac_proxies(&origins, std::time::Duration::from_secs(10))
+                            .into_iter()
+                            .next()
+                            .map(|(_, proxy)| proxy)
+                    }))
                 }
-                let Some(origin) = environment::http_origin(url) else {
-                    return ProxyPlan::Default;
-                };
-                match self.git_env.pac_proxies.get(&origin) {
-                    Some(proxy) => ProxyPlan::Fixed(proxy.clone()),
-                    None if self.git_env.pac && !self.git_env.pac_engine_missing => {
-                        ProxyPlan::Pac(origin)
-                    }
-                    None => ProxyPlan::Default,
-                }
-            }
+                None => ProxyRule::Environment,
+            },
         }
     }
 
     /// Aplica el entorno de git de las preferencias actuales.
     pub(crate) fn apply_git_env(&mut self, cx: &mut Context<Self>) {
+        // En los tests, el proceso entero comparte la regla.
+        if self.services.watch_files {
+            freekraken_net::set_proxy(self.proxy_rule());
+        }
         let helper = own_helper(&self.services.git_env);
         let env = env_for(&self.git_env, &self.settings.git, helper);
         self.refresh_pac(cx);

@@ -233,7 +233,13 @@ impl Workspace {
         } else {
             (op.label(), t("wip.confirm"))
         };
-        let body = self.with_pull_notice(plain.clone(), &[&name], remote);
+        let mut body = self.with_pull_notice(plain.clone(), &[&name], remote);
+        if freekraken_git_cli::is_protected(&self.settings.git.protected_branches, &name) {
+            body = format!(
+                "{}\n\n{body}",
+                t_with("menu.delete_protected", &[("name", &name)])
+            );
+        }
         if !force && body == plain && !self.settings.git.confirm_discard {
             self.run_operation(op, cx);
             return;

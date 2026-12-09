@@ -22,14 +22,14 @@ pub fn row_label(item: &GraphItem, labels: &[RefLabel], now: i64) -> String {
                 ("sha", &c.oid.short(7)),
                 ("message", &c.summary),
                 ("author", &c.author.name),
-                ("when", &format::relative_time(c.author.time, now)),
+                ("when", &format::time_label(c.author.time, now)),
             ],
         ),
         GraphItem::Stash(s) => t_with(
             "graph.a11y.stash",
             &[
                 ("message", &s.message),
-                ("when", &format::relative_time(s.time, now)),
+                ("when", &format::time_label(s.time, now)),
             ],
         ),
         GraphItem::Worktree(w) => t_count(

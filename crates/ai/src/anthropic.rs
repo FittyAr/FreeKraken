@@ -58,19 +58,15 @@ pub(crate) fn body(config: &Config, request: &Request) -> Value {
     body
 }
 
-pub(crate) fn send(
-    agent: &ureq::Agent,
-    config: &Config,
-    key: &str,
-    request: &Request,
-) -> Result<Reply> {
+pub(crate) fn send(config: &Config, key: &str, request: &Request) -> Result<Reply> {
     let base = config
         .base_url
         .as_deref()
         .unwrap_or(DEFAULT_BASE)
         .trim_end_matches('/');
-    let mut req = agent
-        .post(format!("{base}/v1/messages"))
+    let url = format!("{base}/v1/messages");
+    let mut req = crate::agent(&url)
+        .post(&url)
         .header("x-api-key", key)
         .header("anthropic-version", API_VERSION)
         .header("content-type", "application/json");

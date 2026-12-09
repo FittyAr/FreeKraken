@@ -1037,8 +1037,12 @@ impl Workspace {
         .detach();
     }
 
-    /// Reabre las pestañas de la sesión anterior.
+    /// Reabre las pestañas de la sesión anterior, si las preferencias lo
+    /// piden.
     pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.general.restore_tabs {
+            return;
+        }
         let db = self.services.db.clone();
         cx.spawn_in(window, async move |this, cx| {
             let restored = cx

@@ -1798,6 +1798,7 @@ impl DiffView {
             )
     }
 
+    #[allow(clippy::too_many_lines, reason = "una rama por tipo de contenido")]
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.content {
             Content::Loading => message(t("diff.loading"), cx),
@@ -1836,6 +1837,7 @@ impl DiffView {
                 let (separator, indicator) = decorations(self.settings.layout);
                 let diff = Diff::new(&self.state)
                     .header_visible(false)
+                    .line_number(self.settings.line_numbers)
                     .hunk_separator(separator)
                     .change_indicator(indicator)
                     .soft_wrap(self.settings.wrap)

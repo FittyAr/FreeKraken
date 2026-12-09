@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use freekraken_diff_view::{DiffTarget, DiffView, DiffViewEvent, status_color};
 use freekraken_git::{FileRevision, Oid, RepoReader};
-use freekraken_graph_view::format::relative_time;
+use freekraken_graph_view::format::time_label;
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::DiffSettings;
 use freekraken_ui::ButtonHint as _;
@@ -306,7 +306,7 @@ impl FileHistoryView {
                                         .truncate()
                                         .child(revision.commit.author.name.clone()),
                                 )
-                                .child(relative_time(revision.commit.author.time, now))
+                                .child(time_label(revision.commit.author.time, now))
                                 .child(
                                     div()
                                         .font_family(mono.clone())

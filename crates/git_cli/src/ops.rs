@@ -534,7 +534,8 @@ impl GitCli {
     /// (`[gone]` tras un fetch con poda) y que están fusionadas en HEAD. Nunca
     /// la rama actual ni las que tienen commits sin fusionar: se borran con
     /// `git branch -d`. La salida lista las ramas borradas, una por línea.
-    pub fn prune_gone_branches(&self) -> Result<CmdOutput> {
+    /// Las de `keep` no se tocan.
+    pub fn prune_gone_branches(&self, keep: &dyn Fn(&str) -> bool) -> Result<CmdOutput> {
         let refs = self.run(
             &[
                 "for-each-ref",
@@ -545,7 +546,7 @@ impl GitCli {
         )?;
         let deleted: Vec<String> = gone_branches(&refs.stdout)
             .into_iter()
-            .filter(|name| self.delete_branch(name, false).is_ok())
+            .filter(|name| !keep(name) && self.delete_branch(name, false).is_ok())
             .collect();
         Ok(CmdOutput {
             stdout: deleted.join("\n"),

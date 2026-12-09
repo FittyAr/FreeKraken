@@ -12,6 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use freekraken_net::Client;
 use freekraken_updater::PublicKey;
 use serde::{Deserialize, Serialize};
 
@@ -209,19 +210,20 @@ pub trait Fetcher: Send + Sync {
 /// Registro publicado en la web (la rama en GitHub o un espejo).
 pub struct HttpFetcher {
     base: String,
-    agent: ureq::Agent,
+    client: Client,
 }
 
 impl HttpFetcher {
     pub fn new(base: &str) -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .http_status_as_error(false)
-            .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
-            .build();
         Self {
             base: base.trim_end_matches('/').to_owned(),
-            agent: ureq::Agent::new_with_config(config),
+            client: Client::new(|config| {
+                config
+                    .timeout_global(Some(Duration::from_secs(60)))
+                    .http_status_as_error(false)
+                    .user_agent(concat!("FreeKraken/", env!("CARGO_PKG_VERSION")))
+                    .build()
+            }),
         }
     }
 }
@@ -230,7 +232,8 @@ impl Fetcher for HttpFetcher {
     fn get(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
         let url = format!("{}/{path}", self.base);
         let mut response = self
-            .agent
+            .client
+            .agent(&url)
             .get(&url)
             .call()
             .map_err(|e| PluginError::Network(e.to_string()))?;

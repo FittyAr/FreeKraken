@@ -90,6 +90,10 @@ impl Default for General {
 }
 
 /// Aspecto visual.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cada campo es una casilla independiente de las preferencias"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
@@ -98,6 +102,19 @@ pub struct Appearance {
     pub density: Density,
     /// Mostrar fechas absolutas en lugar de relativas ("hace 2 h").
     pub absolute_dates: bool,
+    /// Orden del día, el mes y el año en las fechas.
+    pub date_format: DateFormat,
+    /// Fuente del código (diffs, editor, SHA…). Sin valor, la del sistema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_font_family: Option<String>,
+    /// Tamaño del código en puntos (8 a 32). Sin valor, el normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_font_size: Option<f32>,
+    /// Nombres de los botones de la barra de herramientas; sin ellos, solo
+    /// el icono. En una ventana estrecha nunca se muestran.
+    pub toolbar_labels: bool,
+    /// Quitar las animaciones de adorno.
+    pub reduce_motion: bool,
     /// Zoom de la interfaz, de 0.8 a 3.0.
     pub zoom: f32,
     /// Tema por nombre (los incluidos de alto contraste o uno propio de la
@@ -109,6 +126,19 @@ pub struct Appearance {
     pub group_worktree_tabs: bool,
     /// Esquina de la ventana donde aparecen las notificaciones.
     pub notification_position: NotificationPosition,
+}
+
+/// Orden de las fechas escritas con números.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DateFormat {
+    /// `2026-12-31`
+    #[default]
+    Iso,
+    /// `31/12/2026`
+    DayFirst,
+    /// `12/31/2026`
+    MonthFirst,
 }
 
 /// Dónde aparecen las notificaciones dentro de la ventana (NOTIF-02).
@@ -131,6 +161,11 @@ impl Default for Appearance {
             avatars: AvatarStyle::Avatar,
             density: Density::Normal,
             absolute_dates: false,
+            date_format: DateFormat::Iso,
+            code_font_family: None,
+            code_font_size: None,
+            toolbar_labels: true,
+            reduce_motion: false,
             zoom: 1.0,
             custom_theme: None,
             group_worktree_tabs: true,
@@ -262,6 +297,8 @@ pub struct DiffSettings {
     pub tab_size: u8,
     /// Minimapa del archivo a la derecha, con las líneas añadidas y quitadas.
     pub show_minimap: bool,
+    /// Números de línea en el margen.
+    pub line_numbers: bool,
 }
 
 impl DiffSettings {
@@ -282,6 +319,7 @@ impl Default for DiffSettings {
             image_mode: ImageDiffMode::SideBySide,
             tab_size: 4,
             show_minimap: true,
+            line_numbers: true,
         }
     }
 }
@@ -357,6 +395,18 @@ pub struct GitSettings {
     pub auto_fast_forward: bool,
     /// Pedir confirmación antes de un force push.
     pub confirm_force_push: bool,
+    /// Antes de commitear, buscar tokens y claves privadas en lo que se
+    /// añade, y avisar también de los archivos `.env` y de claves. No sale
+    /// nada del equipo.
+    pub check_secrets: bool,
+    /// Ramas protegidas en este equipo (`main`, `release/*`): se avisa antes
+    /// de commitear en ellas, siempre se pregunta antes de un force push o
+    /// de borrarlas, y la limpieza tras un fetch no las toca.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protected_branches: Vec<String>,
+    /// Ejecutable de git. Sin valor, el `git` del PATH.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_path: Option<String>,
     /// Tras cada fetch, borrar las ramas locales ya fusionadas cuyo
     /// upstream desapareció del remoto (por ejemplo, al fusionar su PR).
     pub prune_gone_branches: bool,
@@ -411,6 +461,9 @@ impl Default for GitSettings {
             summary_limit: 72,
             auto_fast_forward: true,
             confirm_force_push: true,
+            check_secrets: true,
+            protected_branches: Vec::new(),
+            git_path: None,
             prune_gone_branches: false,
             follow_tags: false,
             spell_check: true,
@@ -551,6 +604,8 @@ pub struct TerminalSettings {
     pub font_family: Option<String>,
     /// Forma del cursor.
     pub cursor: TerminalCursor,
+    /// Alto de cada línea respecto al tamaño de letra (1 a 2).
+    pub line_height: f32,
 }
 
 /// Forma del cursor de la terminal.
@@ -576,6 +631,7 @@ impl Default for TerminalSettings {
             announce_output: true,
             font_family: None,
             cursor: TerminalCursor::Block,
+            line_height: 1.35,
         }
     }
 }

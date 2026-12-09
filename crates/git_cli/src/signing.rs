@@ -139,7 +139,12 @@ impl GitCli {
         Ok(())
     }
 
-    fn set_scoped(&self, scope: SigningScope, key: &str, value: Option<&str>) -> Result<()> {
+    pub(crate) fn set_scoped(
+        &self,
+        scope: SigningScope,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<()> {
         if let Some(value) = value {
             self.run(
                 &["config", scope.flag(), "--replace-all", "--", key, value],

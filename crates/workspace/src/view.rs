@@ -239,6 +239,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         Self::intercept_window_close(window, cx);
+        crate::global_prefs::apply(&this.settings, cx);
         this.init_launchpad(window, cx);
         this.apply_profile_identity(cx);
         this.init_keymap(window, cx);
@@ -375,6 +376,7 @@ impl Workspace {
             );
         }
         freekraken_ui::set_notification_position(settings.appearance.notification_position, cx);
+        crate::global_prefs::apply(&settings, cx);
         if settings.general.locale != self.settings.general.locale {
             freekraken_i18n::init(settings.general.locale.as_deref());
             #[cfg(target_os = "macos")]
@@ -893,11 +895,12 @@ impl Workspace {
         // Con nombres largos o la ventana estrecha, los botones del centro
         // muestran solo su icono (con el nombre en el tooltip) para dejar
         // sitio a la ruta.
-        let compact = toolbar_needs_compact(
-            f32::from(window.viewport_size().width),
-            breadcrumb.as_ref().map_or(0.0, |(_, width)| *width),
-            TOOL_LABELS.iter().map(|key| t(key)),
-        );
+        let compact = !self.settings.appearance.toolbar_labels
+            || toolbar_needs_compact(
+                f32::from(window.viewport_size().width),
+                breadcrumb.as_ref().map_or(0.0, |(_, width)| *width),
+                TOOL_LABELS.iter().map(|key| t(key)),
+            );
         let focus = self.focus_handle.clone();
         let tool = |id: &'static str,
                     icon: IconName,

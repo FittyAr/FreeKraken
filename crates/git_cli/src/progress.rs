@@ -218,6 +218,14 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
+    fn git_lfs_progress_is_read() {
+        let mut parser = ProgressParser::default();
+        let seen = parser.feed(b"Uploading LFS objects:  50% (1/2), 1.0 MB | 500 KB/s\r");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].percent, Some(50));
+    }
+
+    #[test]
     fn splits_progress_from_messages() {
         let mut parser = ProgressParser::default();
         let mut all = parser.feed(b"remote: Enumerating objects: 5, done.\r\n");

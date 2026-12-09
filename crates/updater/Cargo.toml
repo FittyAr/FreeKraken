@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+freekraken-net.workspace = true
 flate2.workspace = true
 minisign-verify.workspace = true
 self-replace.workspace = true
@@ -15,7 +16,6 @@ semver.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-ureq.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

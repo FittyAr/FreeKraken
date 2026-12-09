@@ -718,6 +718,38 @@ impl Workspace {
         .detach();
     }
 
+    /// Abre el worktree en el sitio de la pestaña activa, que se cierra. Si
+    /// ya tenía una pestaña propia, solo se va a ella.
+    pub(crate) fn open_worktree_here(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let already_open = self.tab_of(&normalize(path), cx).is_some();
+        let old = self.active_tab().map(|tab| tab.repo.entity_id());
+        self.with_tab(
+            path,
+            Box::new(move |this, ix, window, cx| {
+                let place = this
+                    .tabs
+                    .iter()
+                    .position(|tab| Some(tab.repo.entity_id()) == old);
+                let Some(place) = place.filter(|place| !already_open && *place != ix) else {
+                    return;
+                };
+                let tab = this.tabs.remove(ix);
+                // Queda justo donde estaba la otra, que pasa a su derecha.
+                let place = if ix < place { place - 1 } else { place };
+                this.tabs.insert(place, tab);
+                this.active = Some(place);
+                this.close_tab(place + 1, window, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
     fn tab_of(&self, root: &Path, cx: &App) -> Option<usize> {
         self.tabs
             .iter()
@@ -1135,7 +1167,7 @@ impl Workspace {
             format!(
                 "{} · {}",
                 c.summary,
-                freekraken_graph_view::format::relative_time(c.author.time, now)
+                freekraken_graph_view::format::time_label(c.author.time, now)
             )
         });
         let ahead = card.ahead_behind.map(|(ahead, behind)| {

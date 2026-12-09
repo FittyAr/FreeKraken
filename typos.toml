@@ -89,6 +89,14 @@ extensiones = "extensiones"
 confirme = "confirme"
 pase = "pase"
 ser = "ser"
+directos = "directos"
+produccion = "produccion"
+dobles = "dobles"
+secretas = "secretas"
+contextos = "contextos"
+Contextos = "Contextos"
+# Campo de la salida de `gpg --with-colons`.
+fpr = "fpr"
 
 [files]
 # La prosa en español (Markdown) no se revisa; solo código y configuración.

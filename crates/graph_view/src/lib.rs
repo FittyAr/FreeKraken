@@ -1514,6 +1514,10 @@ impl GraphView {
         h_flex()
             .id("graph-header")
             .h(px(24.))
+            // La franja de marcas ocupa ese ancho en las filas.
+            .when(self.settings.show_minimap, |this| {
+                this.pr(px(freekraken_ui::MINIMAP_WIDTH))
+            })
             .flex_shrink_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
@@ -1921,14 +1925,14 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                 0 => c.author.name.clone(),
                 others => format!("{} +{others}", c.author.name),
             },
-            format::relative_time(c.author.time, ctx.now),
+            format::time_label(c.author.time, ctx.now),
             c.oid.short(7),
             false,
         ),
         GraphItem::Stash(s) => (
             s.message.clone(),
             String::new(),
-            format::relative_time(s.time, ctx.now),
+            format::time_label(s.time, ctx.now),
             s.oid.short(7),
             true,
         ),

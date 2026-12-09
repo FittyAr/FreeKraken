@@ -70,6 +70,8 @@ pub struct TerminalOptions {
     /// Programa del shell; sin valor, el del sistema.
     pub shell: Option<String>,
     pub font_size: f32,
+    /// Alto de cada línea respecto al tamaño de letra.
+    pub line_height: f32,
     pub scrollback: usize,
     /// Anunciar al lector de pantalla la salida nueva.
     pub announce_output: bool,
@@ -149,6 +151,8 @@ pub struct TerminalView {
     error: Option<String>,
     size: GridSize,
     font_size: f32,
+    /// Alto de cada línea respecto al tamaño de letra.
+    line_ratio: f32,
     title: String,
     /// Opciones con las que se lanzó (para abrir el shell tras `command`).
     options: TerminalOptions,
@@ -302,6 +306,7 @@ impl TerminalView {
             error,
             size,
             font_size: options.font_size,
+            line_ratio: options.line_height,
             title: String::new(),
             options: options.clone(),
             retired: Vec::new(),
@@ -330,6 +335,7 @@ impl TerminalView {
                 lines: 24,
             },
             font_size: options.font_size,
+            line_ratio: options.line_height,
             title: String::new(),
             exit: ExitState::default(),
             options: options.clone(),
@@ -399,7 +405,11 @@ impl TerminalView {
             #[cfg(windows)]
             escape_args: true,
         };
-        let pty = tty::new(&pty_options, window_size(size, options.font_size), 0)?;
+        let pty = tty::new(
+            &pty_options,
+            window_size(size, options.font_size, options.line_height),
+            0,
+        )?;
         #[cfg(unix)]
         let pid = Some(pty.child().id());
         #[cfg(windows)]
@@ -619,7 +629,7 @@ impl TerminalView {
             }
             TermEvent::ColorRequest(..) | TermEvent::Bell => {}
             TermEvent::TextAreaSizeRequest(format) => {
-                let size = window_size(self.size, self.font_size);
+                let size = window_size(self.size, self.font_size, self.line_ratio);
                 self.write(format(size).into_bytes());
             }
             TermEvent::Exit if std::mem::take(&mut self.exit.swallow_exit) => {}
@@ -723,9 +733,11 @@ impl TerminalView {
         self.size = size;
         if let Some(session) = &self.session {
             session.term.lock().resize(size);
-            let _ = session
-                .sender
-                .send(Msg::Resize(window_size(size, self.font_size)));
+            let _ = session.sender.send(Msg::Resize(window_size(
+                size,
+                self.font_size,
+                self.line_ratio,
+            )));
         }
         cx.notify();
     }
@@ -807,7 +819,10 @@ impl TerminalView {
         let offset = self.with_term(|t| t.grid().display_offset()).unwrap_or(0);
         grid_point(
             position - self.origin,
-            (self.cell_width, line_height(self.font_size)),
+            (
+                self.cell_width,
+                line_height(self.font_size, self.line_ratio),
+            ),
             self.size,
             offset,
         )
@@ -845,7 +860,7 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let line_height = line_height(self.font_size);
+        let line_height = line_height(self.font_size, self.line_ratio);
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y.round(),
             ScrollDelta::Pixels(delta) => (f32::from(delta.y) / line_height).round(),
@@ -1052,8 +1067,8 @@ fn announcement_text(said: &a11y::Announcement) -> String {
     }
 }
 
-fn line_height(font_size: f32) -> f32 {
-    (font_size * 1.35).round()
+fn line_height(font_size: f32, ratio: f32) -> f32 {
+    (font_size * ratio).round()
 }
 
 /// Un clic selecciona letras; dos, palabras; tres, líneas.
@@ -1099,12 +1114,12 @@ fn grid_point(
     clippy::cast_sign_loss,
     reason = "medidas de celda pequeñas y positivas"
 )]
-fn window_size(size: GridSize, font_size: f32) -> WindowSize {
+fn window_size(size: GridSize, font_size: f32, ratio: f32) -> WindowSize {
     WindowSize {
         num_lines: u16::try_from(size.lines).unwrap_or(u16::MAX),
         num_cols: u16::try_from(size.columns).unwrap_or(u16::MAX),
         cell_width: (font_size * 0.6).round() as u16,
-        cell_height: line_height(font_size) as u16,
+        cell_height: line_height(font_size, ratio) as u16,
     }
 }
 
@@ -1125,7 +1140,7 @@ impl Render for TerminalView {
             .text_system()
             .advance(font_id, font_size, 'm')
             .map_or(self.font_size * 0.6, |s| f32::from(s.width));
-        let line_height = line_height(self.font_size);
+        let line_height = line_height(self.font_size, self.line_ratio);
         let focused = self.focus.is_focused(window);
         let base = colors::Base {
             foreground: theme.foreground,
@@ -1287,6 +1302,7 @@ mod tests {
             cwd: PathBuf::from(cwd),
             shell: None,
             font_size: 13.0,
+            line_height: 1.35,
             scrollback: 1000,
             announce_output: false,
             command: None,
@@ -1371,6 +1387,7 @@ mod tests {
                 lines: 24,
             },
             13.0,
+            1.35,
         );
         assert_eq!((size.num_cols, size.num_lines), (80, 24));
         assert_eq!(size.cell_height, 18);

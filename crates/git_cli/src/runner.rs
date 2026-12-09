@@ -132,7 +132,9 @@ impl GitCli {
             cmd.args(["-d", &path.distro, "--cd", &path.linux, "--exec", "git"]);
             cmd
         } else {
-            let mut cmd = Command::new(&self.program);
+            let chosen =
+                crate::system_path::git_program().filter(|_| self.program == Path::new("git"));
+            let mut cmd = Command::new(chosen.as_ref().unwrap_or(&self.program));
             freekraken_git::hide_console(&mut cmd);
             cmd.current_dir(&self.workdir);
             // Con el PATH releído, `git` se busca también en él.
@@ -173,6 +175,8 @@ impl GitCli {
             .env("GIT_EDITOR", ":")
             .env("GIT_SEQUENCE_EDITOR", ":")
             .env("GIT_MERGE_AUTOEDIT", "no")
+            // Sin terminal, Git LFS no informa del progreso por su cuenta.
+            .env("GIT_LFS_FORCE_PROGRESS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

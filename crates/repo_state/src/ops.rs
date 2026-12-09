@@ -261,7 +261,10 @@ pub enum Operation {
         url: String,
     },
     /// Borra las ramas fusionadas cuyo upstream desapareció del remoto.
-    PruneGoneBranches,
+    PruneGoneBranches {
+        /// Ramas que no se tocan, con `*` para cualquier texto.
+        keep: Vec<String>,
+    },
     /// Trae una ref concreta (la rama de un pull request).
     FetchRefspec {
         remote: String,
@@ -552,7 +555,7 @@ impl Operation {
             Operation::Gc => t("ops.gc"),
             Operation::AddRemote { name, .. } => one("ops.add_remote", name),
             Operation::UseFork { .. } => t("ops.use_fork"),
-            Operation::PruneGoneBranches => t("ops.prune_gone"),
+            Operation::PruneGoneBranches { .. } => t("ops.prune_gone"),
             Operation::FetchRefspec { remote, .. } => one("ops.fetch_ref", remote),
             Operation::SparseCheckout(Some(_)) => t("ops.sparse"),
             Operation::SparseCheckout(None) => t("ops.sparse_off"),
@@ -684,7 +687,7 @@ impl Operation {
             Operation::Gc => "gc",
             Operation::AddRemote { .. } => "add_remote",
             Operation::UseFork { .. } => "use_fork",
-            Operation::PruneGoneBranches => "prune_gone",
+            Operation::PruneGoneBranches { .. } => "prune_gone",
             Operation::FetchRefspec { .. } => "fetch_ref",
             Operation::SparseCheckout(_) | Operation::SparseReapply => "sparse_checkout",
             Operation::Unshallow => "unshallow",
@@ -1062,7 +1065,9 @@ impl Operation {
             Operation::Gc => git.gc(cancel, on_progress),
             Operation::AddRemote { name, url } => git.remote_add(name, url),
             Operation::UseFork { url } => git.use_fork(url),
-            Operation::PruneGoneBranches => git.prune_gone_branches(),
+            Operation::PruneGoneBranches { keep } => {
+                git.prune_gone_branches(&|name| freekraken_git_cli::is_protected(keep, name))
+            }
             Operation::FetchRefspec { remote, refspec } => {
                 git.fetch_refspec(remote, refspec, cancel, on_progress)
             }
