@@ -35,12 +35,16 @@ freekraken-telemetry.workspace = true
 freekraken-ui.workspace = true
 freekraken-workspace.workspace = true
 futures.workspace = true
-notify-rust.workspace = true
 gpui-kit.workspace = true
 tracing.workspace = true
 
+[target.'cfg(not(windows))'.dependencies]
+notify-rust.workspace = true
+
 [target.'cfg(windows)'.dependencies]
+tauri-winrt-notification.workspace = true
 windows-sys.workspace = true
+winreg.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

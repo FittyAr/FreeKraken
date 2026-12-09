@@ -636,7 +636,7 @@ fn bootstrap(
 
     let (askpass_env, askpass) = start_askpass();
     let cache_dir = paths.cache_dir.clone();
-    let (notifier, notice_clicks) = notices::SystemNotifier::new();
+    let (notifier, notice_clicks) = notices::SystemNotifier::new(&paths.data_dir);
     let (tokens, ai_keys, git_credentials) = keyring_stores(&paths, profile.as_deref());
     let services = Services {
         usage,

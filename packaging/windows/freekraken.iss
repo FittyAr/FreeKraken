@@ -80,6 +80,8 @@ Root: HKA; Subkey: "Software\Classes\freekraken"; ValueType: string; ValueName: 
 Root: HKA; Subkey: "Software\Classes\freekraken"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\freekraken\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\freekraken.ico"
 Root: HKA; Subkey: "Software\Classes\freekraken\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\freekraken.exe"" ""%1"""
+; Nombre e icono de los avisos: los registra la app con el primero.
+Root: HKA; Subkey: "Software\Classes\AppUserModelId\dev.freekraken.FreeKraken"; Flags: dontcreatekey uninsdeletekey
 ; PATH del usuario (o del sistema si se instala para todos). Solo se añade
 ; si no estaba; al desinstalar se quita (ver [Code]).
 Root: HKA; Subkey: "{code:EnvironmentKey}"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))

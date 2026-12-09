@@ -2617,9 +2617,11 @@ dependencies = [
  "futures",
  "gpui-kit",
  "notify-rust",
+ "tauri-winrt-notification",
  "tempfile",
  "tracing",
  "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

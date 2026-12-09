@@ -117,6 +117,8 @@ spellbook = "0.4"
 opener = { version = "0.9", features = ["reveal"] }
 # Avisos del sistema operativo (checks, revisiones y comentarios de los PRs).
 notify-rust = "4.19"
+# En Windows, la librería de avisos que `notify-rust` usa por debajo.
+tauri-winrt-notification = "0.8"
 interprocess = "2"
 shell-words = "1"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
@@ -130,8 +132,9 @@ chardetng = "1"
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
 # Emulador de terminal (PTY y rejilla VT) de la terminal integrada.
 alacritty_terminal = "0.26"
-# Consola de la terminal padre en Windows (salida de `--help` y `plugin`).
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+# En Windows: la consola de la terminal padre (salida de `--help` y `plugin`)
+# y la identidad del paquete de la tienda.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_Console"] }
 # PATH del registro de Windows («Volver a comprobar» tras instalar git).
 winreg = "0.56"
 
