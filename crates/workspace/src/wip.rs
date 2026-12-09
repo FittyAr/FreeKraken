@@ -10,7 +10,7 @@ use std::sync::Arc;
 use freekraken_diff_view::{DiffTarget, DiffView, WipAction, status_color};
 use freekraken_git::{FileStatus, Oid, WipFile, WipSide, WorkingStatus};
 use freekraken_i18n::{t, t_with};
-use freekraken_repo_state::{CommitOptions, Operation, Repository};
+use freekraken_repo_state::{CommitOptions, OpOutcome, Operation, Repository};
 use freekraken_telemetry::audit::{NewAudit, Origin};
 use freekraken_telemetry::{ACTIVITY_TARGET, OperationResult, UsageEvent};
 use freekraken_ui::ButtonHint as _;
@@ -32,6 +32,7 @@ use gpui::{
 
 use crate::Workspace;
 use crate::actions::CommitChanges;
+use crate::activity::log_operation;
 
 /// Contexto de teclado de la caja de commit.
 pub const COMMIT_CONTEXT: &str = "CommitBox";
@@ -857,7 +858,14 @@ impl Workspace {
         if background {
             // El fetch automático no molesta: sin conexión, solo queda en el log.
             match &outcome.result {
-                Err(err) => tracing::debug!(%err, "{} fallido en segundo plano", outcome.kind),
+                // Con el logging extendido queda en el Activity Log.
+                Err(err) => tracing::debug!(
+                    target: ACTIVITY_TARGET,
+                    repo_id,
+                    details = %err,
+                    "{}",
+                    t_with("ops.failed", &[("name", &outcome.label)])
+                ),
                 Ok(moved) if outcome.kind == "fast_forward_tracking" => {
                     for line in moved.lines() {
                         tracing::info!(
@@ -870,28 +878,19 @@ impl Workspace {
                 }
                 Ok(_) => {}
             }
-            self.services.auditor.record(NewAudit {
-                origin: Some(Origin::Background),
-                repository_path: Some(path),
-                operation: outcome.kind.to_owned(),
-                exit_code: Some(i32::from(outcome.result.is_err())),
-                ..NewAudit::default()
-            });
+            self.audit_operation(Origin::Background, path, &outcome);
+            self.refresh_activity(cx);
             return;
         }
         match &outcome.result {
             Ok(output) => {
-                tracing::info!(
-                    target: ACTIVITY_TARGET,
+                log_operation(
+                    tracing::Level::INFO,
                     repo_id,
-                    "{}",
-                    t_with("ops.done", &[("name", &outcome.label)])
+                    &t_with("ops.done", &[("name", &outcome.label)]),
+                    &outcome.record,
+                    output,
                 );
-                let output = output.trim();
-                if !output.is_empty() {
-                    tracing::info!(target: ACTIVITY_TARGET,
-                    repo_id, "{output}");
-                }
                 // «Commit y merge» desde la caja cuenta como un commit.
                 let merge_commit = outcome.kind == "continue_merge"
                     && self.daily.merge_commit.take() == Some(repo.entity_id());
@@ -928,18 +927,23 @@ impl Workspace {
                     self.offer_merge_message(repo, window, cx);
                 }
                 // Conflictos: no es un fallo; el aviso de arriba guía al usuario.
-                tracing::warn!(
-                    target: ACTIVITY_TARGET,
+                log_operation(
+                    tracing::Level::WARN,
                     repo_id,
-                    "{}",
-                    t_with("ops.stopped", &[("name", &outcome.label)])
+                    &t_with("ops.stopped", &[("name", &outcome.label)]),
+                    &outcome.record,
+                    err,
                 );
-                tracing::debug!(%err, "operación detenida por conflictos");
             }
             Err(err) => {
                 let title = t_with("ops.failed", &[("name", &outcome.label)]);
-                tracing::error!(target: ACTIVITY_TARGET,
-                    repo_id, "{title}: {err}");
+                log_operation(
+                    tracing::Level::ERROR,
+                    repo_id,
+                    &format!("{title}: {}", err.lines().next().unwrap_or_default()),
+                    &outcome.record,
+                    err,
+                );
                 let certificate = freekraken_git_cli::certificate_failure(err);
                 let remedy = outcome
                     .op
@@ -995,14 +999,26 @@ impl Workspace {
                 }
             }
         }
+        self.audit_operation(Origin::User, path, &outcome);
+        self.refresh_activity(cx);
+        cx.notify();
+    }
+
+    /// Apunta la operación en la auditoría: comandos, código de salida y
+    /// refs que cambiaron.
+    fn audit_operation(&self, origin: Origin, path: String, outcome: &OpOutcome) {
+        let record = &outcome.record;
+        let (refs_before, refs_after) = record.refs.clone().unzip();
         self.services.auditor.record(NewAudit {
-            origin: Some(Origin::User),
+            origin: Some(origin),
             repository_path: Some(path),
             operation: outcome.kind.to_owned(),
-            exit_code: Some(i32::from(outcome.result.is_err())),
+            command: (!record.commands.is_empty()).then(|| record.commands.join("\n")),
+            exit_code: record.exit_code,
+            refs_before,
+            refs_after,
             ..NewAudit::default()
         });
-        cx.notify();
     }
 
     /// Tras un fetch, avanza las ramas que siguen a su upstream (BR-08). La

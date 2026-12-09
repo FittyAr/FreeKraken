@@ -2260,3 +2260,86 @@ fn rebasing_a_forked_stack_moves_every_top_and_fetches_missing_branches() {
         .is_err()
     );
 }
+
+#[test]
+fn signing_is_configured_per_scope() {
+    use crate::{SigningConfig, SigningFormat, SigningScope};
+    let repo = TestRepo::new();
+    let (git, _dir) = cli_with_global(&repo);
+    let config = SigningConfig {
+        format: Some(SigningFormat::Ssh),
+        key: Some("/claves/id.pub".into()),
+        sign_commits: Some(true),
+        sign_tags: Some(false),
+        program: Some("/opt/firma".into()),
+        allowed_signers: Some("/claves/firmantes".into()),
+    };
+    git.set_signing_config(SigningScope::Global, &config)
+        .unwrap();
+    assert_eq!(git.signing_config(SigningScope::Global), config);
+    assert_eq!(
+        git.config_get("gpg.ssh.program").as_deref(),
+        Some("/opt/firma")
+    );
+    assert_eq!(
+        git.signing_config(SigningScope::Local),
+        SigningConfig::default()
+    );
+    // Sin valor se quita, aunque no estuviera.
+    git.set_signing_config(SigningScope::Global, &SigningConfig::default())
+        .unwrap();
+    git.set_signing_config(SigningScope::Global, &SigningConfig::default())
+        .unwrap();
+    assert_eq!(git.config_get("commit.gpgsign"), None);
+}
+
+#[test]
+fn an_account_identity_applies_to_its_remotes_only() {
+    use crate::{AccountIdentity, remote_patterns};
+    let repo = TestRepo::new();
+    let (git, dir) = cli_with_global(&repo);
+    git.global_config_set("user.name", "General").unwrap();
+    git.global_config_set("user.email", "general@example.com")
+        .unwrap();
+    for key in ["user.name", "user.email"] {
+        let _ = git.run(&["config", "--local", "--unset-all", key], None);
+    }
+    let file = dir.path().join("identidades").join("trabajo.gitconfig");
+    let identity = AccountIdentity {
+        name: "Trabajo".into(),
+        email: "ana@empresa.example".into(),
+    };
+    let patterns = remote_patterns("git.empresa.example", None);
+    git.set_account_identity(&file, &patterns, Some(&identity))
+        .unwrap();
+    assert_eq!(git.account_identity(&file), Some(identity.clone()));
+    assert_eq!(git.config_get("user.name").as_deref(), Some("General"));
+    for url in [
+        "https://git.empresa.example/equipo/app.git",
+        "git@git.empresa.example:equipo/app.git",
+    ] {
+        let _ = git.run(&["remote", "remove", "origin"], None);
+        git.run(&["remote", "add", "origin", url], None).unwrap();
+        assert_eq!(
+            git.config_get("user.name").as_deref(),
+            Some("Trabajo"),
+            "{url}"
+        );
+    }
+    // Guardar otra vez no repite los `includeIf`, y quitarla los borra.
+    git.set_account_identity(&file, &patterns, Some(&identity))
+        .unwrap();
+    let includes = || {
+        git.run_code(&["config", "--global", "--get-regexp", "^includeif"])
+            .unwrap()
+            .1
+            .stdout
+            .lines()
+            .count()
+    };
+    assert_eq!(includes(), patterns.len());
+    git.set_account_identity(&file, &patterns, None).unwrap();
+    assert_eq!(includes(), 0);
+    assert!(!file.exists());
+    assert_eq!(git.config_get("user.name").as_deref(), Some("General"));
+}

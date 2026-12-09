@@ -22,6 +22,8 @@ pub struct Services {
     /// panic.
     pub crash_reports: ConsentFlag,
     pub auditor: Auditor,
+    /// Cambia el nivel de los logs en caliente (`None`: en los tests).
+    pub log_filter: Option<freekraken_telemetry::FilterSetter>,
     /// Vigilar cambios en disco (preferencias y repos). Los tests lo
     /// desactivan: los hilos del watcher no son deterministas.
     pub watch_files: bool,
@@ -191,6 +193,7 @@ impl Services {
             crash_reports: ConsentFlag::new(false),
             auditor: Auditor::new(db.clone()),
             db,
+            log_filter: None,
             watch_files: false,
             spawn_shells: false,
             load_plugins: false,

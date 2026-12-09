@@ -19,8 +19,8 @@ use gpui::component::setting::{
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, Axis, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
-    div,
+    Anchor, App, AppContext as _, Axis, Context, Entity, IntoElement, ParentElement as _,
+    SharedString, Styled as _, div,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -34,6 +34,9 @@ use crate::onboarding::ThemeOption;
 pub(crate) struct DetectedApps {
     editors: Vec<(String, String)>,
     terminals: Vec<(String, String)>,
+    /// Las que encuentra git; se buscan en segundo plano.
+    diff_tools: Vec<(String, String)>,
+    merge_tools: Vec<(String, String)>,
 }
 
 impl DetectedApps {
@@ -47,6 +50,7 @@ impl DetectedApps {
         Self {
             editors: list(AppKind::Editor),
             terminals: list(AppKind::Terminal),
+            ..Self::default()
         }
     }
 }
@@ -309,6 +313,13 @@ fn app_options(found: &[(String, String)]) -> Vec<(SharedString, SharedString)> 
     list
 }
 
+/// Lista de herramientas de git: la configurada y las detectadas.
+fn tool_options(found: &[(String, String)]) -> Vec<(SharedString, SharedString)> {
+    let mut list = app_options(found);
+    list[0].1 = t("prefs.git.tool_default").into();
+    list
+}
+
 impl Workspace {
     /// Abre o cierra la pantalla de preferencias.
     pub fn toggle_preferences(&mut self, cx: &mut Context<Self>) {
@@ -316,10 +327,31 @@ impl Workspace {
             self.preferences = None;
         } else {
             self.preferences = Some(DetectedApps::detect());
+            self.detect_git_tools(cx);
             self.refresh_connection_info(cx);
             self.hosting.launchpad.open = false;
         }
         cx.notify();
+    }
+
+    /// Busca las herramientas de diff y merge que hay en el equipo (EXT-03).
+    fn detect_git_tools(&self, cx: &mut Context<Self>) {
+        let git = self.git_for_config(cx);
+        let list = |tools: Vec<freekraken_git_cli::ExternalTool>| {
+            tools.into_iter().map(|t| (t.id, t.name)).collect()
+        };
+        let task = cx.background_spawn(async move { (git.diff_tools(), git.merge_tools()) });
+        cx.spawn(async move |this, cx| {
+            let (diff, merge) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(apps) = &mut this.preferences {
+                    apps.diff_tools = list(diff);
+                    apps.merge_tools = list(merge);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn is_preferences_open(&self) -> bool {
@@ -678,6 +710,20 @@ impl Workspace {
                         f.switch(|s| s.git.sign_off, |s, v| s.git.sign_off = v),
                     ))
                     .item(described(
+                        "prefs.git.signing",
+                        f.button(
+                            "prefs-signing",
+                            "prefs.git.signing_button",
+                            |ws, window, cx| {
+                                ws.open_signing(
+                                    freekraken_git_cli::SigningScope::Global,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ),
+                    ))
+                    .item(described(
                         "prefs.git.local_changes",
                         f.choice(
                             options(&[
@@ -724,11 +770,19 @@ impl Workspace {
                     ))
                     .item(described(
                         "prefs.git.merge_tool",
-                        f.text(|s| s.git.merge_tool.clone(), |s, v| s.git.merge_tool = v),
+                        f.choice(
+                            tool_options(&apps.merge_tools),
+                            |s| s.git.merge_tool.clone().unwrap_or_default().into(),
+                            |s, v| s.git.merge_tool = (!v.is_empty()).then(|| v.to_owned()),
+                        ),
                     ))
                     .item(described(
                         "prefs.git.diff_tool",
-                        f.text(|s| s.git.diff_tool.clone(), |s, v| s.git.diff_tool = v),
+                        f.choice(
+                            tool_options(&apps.diff_tools),
+                            |s| s.git.diff_tool.clone().unwrap_or_default().into(),
+                            |s, v| s.git.diff_tool = (!v.is_empty()).then(|| v.to_owned()),
+                        ),
                     ))
                     .item(described(
                         "prefs.git.follow_tags",
@@ -1235,6 +1289,14 @@ impl Workspace {
                         ),
                     ))
                     .item(described(
+                        "prefs.privacy.queue",
+                        f.button(
+                            "telemetry-queue-show",
+                            "prefs.privacy.queue_show",
+                            Workspace::open_telemetry_queue,
+                        ),
+                    ))
+                    .item(described(
                         "prefs.privacy.crash_reports",
                         f.switch(
                             |s| s.privacy.crash_reports.enabled,
@@ -1254,6 +1316,14 @@ impl Workspace {
                             (1.0, 3650.0, 1.0),
                             |s| f64::from(s.privacy.activity_log_retention_days),
                             |s, v| s.privacy.activity_log_retention_days = to_u32(v),
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.privacy.audit_export",
+                        f.button(
+                            "audit-export",
+                            "prefs.privacy.audit_export_button",
+                            Workspace::export_audit,
                         ),
                     ))
                     .item(item(
@@ -1292,6 +1362,14 @@ impl Workspace {
                             ]),
                             |s| s.logging.level.clone().into(),
                             |s, v| v.clone_into(&mut s.logging.level),
+                        ),
+                    ))
+                    .item(described(
+                        "prefs.logging.support",
+                        f.button(
+                            "support-package",
+                            "prefs.logging.support_button",
+                            Workspace::save_support_package,
                         ),
                     ))
                     .item(item(

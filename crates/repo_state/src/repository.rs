@@ -14,7 +14,7 @@ use gpui::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
 use freekraken_git_cli::Rescue;
 
-use crate::ops::{Job, JournalEntry, OpOutcome, Operation, Recorded, RunningOp, run_job};
+use crate::ops::{Job, JournalEntry, OpOutcome, OpRecord, Operation, Recorded, RunningOp, run_job};
 
 use crate::filter::{RefFilter, RefKey};
 use crate::snapshot::{
@@ -1018,9 +1018,9 @@ impl Repository {
         })
         .detach();
         self.op_task = Some(cx.spawn(async move |this, cx| {
-            let (job, (result, recorded), conflicts) = task.await;
+            let (job, (result, recorded, record), conflicts) = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_job(&job, result, recorded, conflicts, cx);
+                this.finish_job(&job, (result, recorded, record), conflicts, cx);
             });
         }));
         cx.emit(RepoEvent::OperationProgress);
@@ -1030,8 +1030,11 @@ impl Repository {
     fn finish_job(
         &mut self,
         job: &Job,
-        result: freekraken_git::Result<freekraken_git_cli::CmdOutput>,
-        recorded: Option<Recorded>,
+        (result, recorded, record): (
+            freekraken_git::Result<freekraken_git_cli::CmdOutput>,
+            Option<Recorded>,
+            OpRecord,
+        ),
         conflicts: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1091,6 +1094,7 @@ impl Repository {
         self.last_outcome = Some(OpOutcome {
             stopped,
             restored_message,
+            record,
             label,
             op: match job {
                 Job::Run(op) => Some(op.clone()),

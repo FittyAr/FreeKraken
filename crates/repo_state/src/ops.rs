@@ -9,9 +9,9 @@ use std::sync::atomic::AtomicBool;
 
 use freekraken_git::{GitError, Oid, Result};
 use freekraken_git_cli::{
-    CmdOutput, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind, GitCli,
-    GitflowConfig, LfsFilters, LocalChanges, MergeMode, Progress, ProgressKind, PullMode,
-    PushOptions, RebaseStep, RefState, Rescue, ResetMode, Sequence, TaskMerge,
+    CmdOutput, CommandTrace, CommitGroup, CommitOptions, ConflictSide, FinishOptions, FlowKind,
+    GitCli, GitflowConfig, HeadRef, LfsFilters, LocalChanges, MergeMode, Progress, ProgressKind,
+    PullMode, PushOptions, RebaseStep, RefState, Rescue, ResetMode, Sequence, TaskMerge,
 };
 use freekraken_i18n::{t, t_with};
 
@@ -1216,6 +1216,18 @@ pub(crate) struct Recorded {
     pub rescue: Option<Rescue>,
 }
 
+/// Lo que se apunta de una operación en el Activity Log y la auditoría.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpRecord {
+    /// Comandos de git que cambiaron algo, en orden.
+    pub commands: Vec<String>,
+    /// Código de salida de git (`None`: no llegó a ejecutarse o se canceló).
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    /// Refs que cambiaron, una por línea (`<commit> <ref>`), antes y después.
+    pub refs: Option<(String, String)>,
+}
+
 /// Resultado de la última operación terminada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpOutcome {
@@ -1231,6 +1243,7 @@ pub struct OpOutcome {
     pub stopped: bool,
     /// Se deshizo un commit: su mensaje.
     pub restored_message: Option<String>,
+    pub record: OpRecord,
 }
 
 /// Operación en curso.
@@ -1302,10 +1315,65 @@ pub(crate) fn run_job(
     git: &GitCli,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(Progress),
+) -> (Result<CmdOutput>, Option<Recorded>, OpRecord) {
+    let trace = CommandTrace::default();
+    let git = git.clone().with_trace(trace.clone());
+    let tracks_refs = match job {
+        Job::Run(op) => op.undoable() || op.is_network(),
+        Job::Restore { .. } => true,
+    };
+    let before = tracks_refs.then(|| git.ref_state().ok()).flatten();
+    let started = std::time::Instant::now();
+    let (result, recorded) = execute_job(job, &git, before.as_ref(), cancel, on_progress);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let refs = before
+        .zip(git.ref_state().ok().filter(|_| tracks_refs))
+        .and_then(|(before, after)| describe_changes(&before, &after));
+    let record = OpRecord {
+        commands: trace.commands(),
+        exit_code: match &result {
+            Ok(_) => Some(0),
+            Err(freekraken_git::GitError::Command { code, .. }) => *code,
+            Err(_) => None,
+        },
+        duration_ms,
+        refs,
+    };
+    (result, recorded, record)
+}
+
+/// Las refs (y HEAD) que cambiaron, en dos listas de igual orden.
+fn describe_changes(before: &RefState, after: &RefState) -> Option<(String, String)> {
+    let line = |oid: Option<Oid>, name: &str| match oid {
+        Some(oid) => format!("{oid} {name}"),
+        None => format!("- {name}"),
+    };
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    if before.head != after.head {
+        let head = |head: &HeadRef| match head {
+            HeadRef::Branch(name) => format!("{name} HEAD"),
+            HeadRef::Detached(oid) => format!("{oid} HEAD"),
+        };
+        old.push(head(&before.head));
+        new.push(head(&after.head));
+    }
+    for (name, was, is) in before.changes(after) {
+        old.push(line(was, &name));
+        new.push(line(is, &name));
+    }
+    (!old.is_empty()).then(|| (old.join("\n"), new.join("\n")))
+}
+
+fn execute_job(
+    job: &Job,
+    git: &GitCli,
+    before: Option<&RefState>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
 ) -> (Result<CmdOutput>, Option<Recorded>) {
     match job {
         Job::Run(op) => {
-            let before = op.undoable().then(|| git.ref_state().ok()).flatten();
+            let before = before.filter(|_| op.undoable()).cloned();
             let rescue = op.rescue(git);
             let result = op.execute(git, cancel, on_progress);
             let recorded = match (&result, before, rescue) {

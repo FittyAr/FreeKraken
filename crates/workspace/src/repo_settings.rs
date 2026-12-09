@@ -211,6 +211,7 @@ impl Workspace {
             }
             let save = save.clone();
             let this = this.clone();
+            let signing = this.clone();
             dialog
                 .title(t("repo_settings.title"))
                 .w(px(520.))
@@ -227,6 +228,21 @@ impl Workspace {
                                     window.close_dialog(cx);
                                     let _ = this.update(cx, |this, cx| {
                                         this.edit_file(Path::new(".gitignore"), window, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("repo-settings-signing")
+                                .ghost()
+                                .label(t("repo_settings.signing"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = signing.update(cx, |this, cx| {
+                                        this.open_signing(
+                                            freekraken_git_cli::SigningScope::Local,
+                                            window,
+                                            cx,
+                                        );
                                     });
                                 }),
                         )

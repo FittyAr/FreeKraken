@@ -119,6 +119,8 @@ impl Visit for ActivityVisitor {
         match field.name() {
             "message" => value.clone_into(&mut self.message),
             "scope" => self.scope = Some(value.to_owned()),
+            // Texto ya listo para leer: sin el nombre del campo.
+            "details" => self.details.insert_str(0, value),
             _ => self.push_detail(field, &value),
         }
     }

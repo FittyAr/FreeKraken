@@ -96,6 +96,11 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
     write_atomic(path, rendered.as_bytes())
 }
 
+/// Las preferencias como texto TOML.
+pub fn to_toml(settings: &Settings) -> Result<String> {
+    merge_into_document("", settings, Path::new("settings.toml"))
+}
+
 /// Esquema JSON de `settings.toml`, útil para autocompletado en editores.
 pub fn json_schema() -> String {
     let schema = schemars::schema_for!(Settings);

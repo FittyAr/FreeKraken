@@ -3001,6 +3001,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "url",
+ "zip",
 ]
 
 [[package]]

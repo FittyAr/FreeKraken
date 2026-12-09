@@ -107,12 +107,38 @@ pub fn latest(db: &Database, scope: Scope, limit: i64) -> Result<Vec<ActivityEnt
     })
 }
 
-/// Últimas entradas de la app y de todos los repos, de la más nueva a la
-/// más vieja.
-pub fn latest_all(db: &Database, limit: i64) -> Result<Vec<ActivityEntry>> {
+/// Últimas entradas del repo `id`, de la más nueva a la más vieja.
+pub fn latest_of_repo(db: &Database, id: i32, limit: i64) -> Result<Vec<ActivityEntry>> {
     db.with(|conn| {
         activity_log::table
+            .filter(activity_log::repository_id.eq(id))
             .order((activity_log::at_ms.desc(), activity_log::id.desc()))
+            .limit(limit)
+            .select(ActivityEntry::as_select())
+            .load(conn)
+            .map_err(Into::into)
+    })
+}
+
+/// Últimos avisos y errores, de la app y de todos los repos.
+pub fn latest_problems(db: &Database, limit: i64) -> Result<Vec<ActivityEntry>> {
+    db.with(|conn| {
+        activity_log::table
+            .filter(activity_log::level.eq_any([Level::Warn.as_str(), Level::Error.as_str()]))
+            .order((activity_log::at_ms.desc(), activity_log::id.desc()))
+            .limit(limit)
+            .select(ActivityEntry::as_select())
+            .load(conn)
+            .map_err(Into::into)
+    })
+}
+
+/// Lo que más tardó de todo lo registrado, de más a menos.
+pub fn slowest(db: &Database, limit: i64) -> Result<Vec<ActivityEntry>> {
+    db.with(|conn| {
+        activity_log::table
+            .filter(activity_log::duration_ms.is_not_null())
+            .order((activity_log::duration_ms.desc(), activity_log::id.desc()))
             .limit(limit)
             .select(ActivityEntry::as_select())
             .load(conn)
@@ -159,7 +185,7 @@ mod tests {
         assert_eq!(purge_older_than(&db, 1_500).unwrap(), 1);
         assert_eq!(latest(&db, Scope::App, 10).unwrap().len(), 1);
 
-        // Las de un repo salen junto a las de la app, en orden.
+        // Las de un repo van aparte.
         let repo = crate::repositories::touch(&db, std::path::Path::new("/tmp/r")).unwrap();
         insert(
             &db,
@@ -170,8 +196,10 @@ mod tests {
             },
         )
         .unwrap();
-        let mixed = latest_all(&db, 10).unwrap();
-        assert_eq!(mixed.len(), 2);
-        assert_eq!(mixed[0].repository_id, Some(repo.id));
+        let of_repo = latest_of_repo(&db, repo.id, 10).unwrap();
+        assert_eq!(of_repo.len(), 1);
+        assert_eq!(of_repo[0].message, "fetch");
+        assert_eq!(slowest(&db, 10).unwrap().len(), 2);
+        assert!(latest_problems(&db, 10).unwrap().is_empty());
     }
 }

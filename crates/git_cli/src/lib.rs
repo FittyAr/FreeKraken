@@ -12,6 +12,7 @@ mod daily;
 pub mod environment;
 mod extras;
 mod flow;
+mod identity;
 mod journal;
 mod modules;
 mod moves;
@@ -24,8 +25,11 @@ mod rejection;
 mod remote_tags;
 mod rescue;
 mod runner;
+mod signing;
 mod system_path;
 mod tasks;
+mod tools;
+mod trace;
 mod worktrees;
 pub use freekraken_git::wsl;
 
@@ -43,6 +47,7 @@ pub use extras::{
     HookFailure, RepoSummary, WhitespaceReport, dubious_ownership, local_changes_overwritten,
 };
 pub use flow::{FinishOptions, FlowKind, GitflowConfig, PendingFinish};
+pub use identity::{AccountIdentity, remote_patterns};
 pub use journal::{HeadRef, RefState};
 pub use modules::{
     LfsFilters, LfsLock, SubmoduleConfig, SubmoduleState, SubmoduleStatus, lfs_filters_state,
@@ -61,8 +66,14 @@ pub use rejection::{
 pub use remote_tags::parse_ls_remote_tags;
 pub use rescue::{Rescue, SavedFile};
 pub use runner::{CmdOutput, GitCli};
+pub use signing::{
+    SigningConfig, SigningFormat, SigningKey, SigningScope, default_allowed_signers,
+    generate_gpg_key, secret_keys, trust_ssh_signer,
+};
 pub use system_path::refresh_system_path;
 pub use tasks::{BASE_KEY, TASK_KEY, TaskMerge, parked_ignored_ref, parked_ref};
+pub use tools::ExternalTool;
+pub use trace::CommandTrace;
 pub use worktrees::{parse_worktree_locks, renamed_worktree_path};
 
 #[cfg(test)]

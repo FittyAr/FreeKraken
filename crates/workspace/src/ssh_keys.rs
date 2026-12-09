@@ -23,7 +23,7 @@ use gpui::{
 use crate::Workspace;
 
 /// Carpeta de las claves del usuario.
-fn ssh_dir() -> PathBuf {
+pub(crate) fn ssh_dir() -> PathBuf {
     directories::UserDirs::new()
         .map_or_else(|| PathBuf::from("."), |d| d.home_dir().to_path_buf())
         .join(".ssh")

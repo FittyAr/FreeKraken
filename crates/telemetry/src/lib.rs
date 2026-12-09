@@ -17,6 +17,7 @@ mod collector;
 pub mod crash;
 pub mod events;
 pub mod panic_log;
+pub mod support;
 #[cfg(feature = "otlp")]
 mod upload;
 
@@ -114,13 +115,27 @@ impl std::fmt::Debug for TelemetryGuard {
 }
 
 impl TelemetryGuard {
-    /// Cambia el filtro de logs en caliente.
-    pub fn set_filter(&self, filter: &str) -> Result<(), TelemetryError> {
-        let filter = parse_filter(filter)?;
-        self.reload
-            .reload(filter)
-            .map_err(|e| TelemetryError::Install(e.to_string()))
+    /// Función que cambia el filtro de logs en caliente. Con `RUST_LOG`, que
+    /// tiene prioridad, no hace nada.
+    pub fn filter_setter(&self) -> FilterSetter {
+        let reload = self.reload.clone();
+        let fixed = env_filter().is_some();
+        Arc::new(move |filter| {
+            if fixed {
+                return Ok(());
+            }
+            reload
+                .reload(parse_filter(filter)?)
+                .map_err(|e| TelemetryError::Install(e.to_string()))
+        })
     }
+}
+
+/// Cambia el filtro de logs en caliente.
+pub type FilterSetter = Arc<dyn Fn(&str) -> Result<(), TelemetryError> + Send + Sync>;
+
+fn env_filter() -> Option<String> {
+    std::env::var("RUST_LOG").ok().filter(|f| !f.is_empty())
 }
 
 fn parse_filter(filter: &str) -> Result<EnvFilter, TelemetryError> {
@@ -130,10 +145,7 @@ fn parse_filter(filter: &str) -> Result<EnvFilter, TelemetryError> {
 /// Instala el sistema de observabilidad global. Llamar una sola vez al
 /// arrancar. `RUST_LOG` tiene prioridad sobre `config.filter`.
 pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(env) if !env.is_empty() => parse_filter(&env)?,
-        _ => parse_filter(&config.filter)?,
-    };
+    let filter = parse_filter(env_filter().as_deref().unwrap_or(&config.filter))?;
     let (filter_layer, reload) = reload::Layer::new(filter);
 
     // Reportes de errores: se inicializa antes que nada para capturar panics.

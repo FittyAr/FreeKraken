@@ -43,6 +43,7 @@ pub struct GitCli {
     /// Configuración por comando (`-c clave=valor`).
     pub(crate) config: Vec<(String, String)>,
     pub(crate) use_trash: bool,
+    trace: Option<crate::trace::CommandTrace>,
 }
 
 impl GitCli {
@@ -53,6 +54,7 @@ impl GitCli {
             env: Vec::new(),
             config: Vec::new(),
             use_trash: true,
+            trace: None,
         }
     }
 
@@ -75,6 +77,13 @@ impl GitCli {
     #[must_use]
     pub(crate) fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.program = program.into();
+        self
+    }
+
+    /// Apunta en `trace` los comandos que cambian algo.
+    #[must_use]
+    pub fn with_trace(mut self, trace: crate::trace::CommandTrace) -> Self {
+        self.trace = Some(trace);
         self
     }
 
@@ -180,6 +189,9 @@ impl GitCli {
     }
 
     fn spawn<S: AsRef<OsStr>>(&self, args: &[S], stdin: bool) -> Result<Child> {
+        if let Some(trace) = &self.trace {
+            trace.record(args);
+        }
         let mut cmd = self.command(args);
         if stdin {
             cmd.stdin(Stdio::piped());

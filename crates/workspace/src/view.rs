@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use freekraken_db::activity::ActivityEntry;
 use freekraken_graph_view::AvatarStore;
 use freekraken_i18n::{t, t_with};
 use freekraken_settings::{Appearance, AvatarStyle, FileWatcher, Settings};
@@ -39,7 +38,6 @@ use crate::tabs::RepoTab;
 
 const BASE_REM: f32 = 16.0;
 const ZOOM_STEP: f32 = 0.1;
-const ACTIVITY_LIMIT: i64 = 200;
 
 /// Vista raíz de la ventana principal.
 #[allow(
@@ -51,10 +49,9 @@ pub struct Workspace {
     pub(crate) settings: Settings,
     left_open: bool,
     pub(crate) right_open: bool,
-    activity_open: bool,
     pub(crate) home: crate::home::HomeState,
     pub(crate) palette: Option<crate::palette::Palette>,
-    activity: Vec<ActivityEntry>,
+    pub(crate) activity: crate::activity::ActivityPanel,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tabs: Vec<RepoTab>,
     pub(crate) active: Option<usize>,
@@ -221,10 +218,9 @@ impl Workspace {
             last_bulk: None,
             left_open: true,
             right_open: true,
-            activity_open: false,
             home,
             palette: None,
-            activity: Vec::new(),
+            activity: crate::activity::ActivityPanel::default(),
             focus_handle,
             tabs: Vec::new(),
             active: None,
@@ -317,7 +313,7 @@ impl Workspace {
     }
 
     pub fn is_activity_open(&self) -> bool {
-        self.activity_open
+        self.activity.open
     }
 
     /// Recarga en caliente: el watcher corre en otro hilo y envía las
@@ -381,6 +377,8 @@ impl Workspace {
         freekraken_ui::set_notification_position(settings.appearance.notification_position, cx);
         if settings.general.locale != self.settings.general.locale {
             freekraken_i18n::init(settings.general.locale.as_deref());
+            #[cfg(target_os = "macos")]
+            crate::app_menu::install_native(cx);
         }
         self.services
             .usage
@@ -388,6 +386,12 @@ impl Workspace {
         self.services
             .crash_reports
             .set(settings.privacy.crash_reports.enabled);
+        if settings.logging.level != self.settings.logging.level
+            && let Some(set_filter) = &self.services.log_filter
+            && let Err(err) = set_filter(&settings.logging.level)
+        {
+            tracing::warn!(%err, "nivel de log no válido; se mantiene el anterior");
+        }
         if settings.general.initial_graph_commits != self.settings.general.initial_graph_commits {
             let limit = settings.general.initial_graph_commits as usize;
             for tab in &self.tabs {
@@ -473,21 +477,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reload_activity(&mut self, cx: &mut Context<Self>) {
-        let db = self.services.db.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { freekraken_db::activity::latest_all(&db, ACTIVITY_LIMIT) });
-        cx.spawn(async move |this, cx| {
-            let entries = task.await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.activity = entries;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let zoom = Appearance {
             zoom,
@@ -526,8 +515,8 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activity_open = !self.activity_open;
-        if self.activity_open {
+        self.activity.open = !self.activity.open;
+        if self.activity.open {
             self.reload_activity(cx);
         }
         cx.notify();
@@ -1205,83 +1194,6 @@ impl Workspace {
             )
     }
 
-    fn render_activity_log(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let format_time = |at_ms: i64| -> SharedString {
-            jiff::Timestamp::from_millisecond(at_ms)
-                .map_or_default(|ts| {
-                    ts.to_zoned_datetime(jiff::tz::TimeZone::system())
-                        .strftime("%H:%M:%S")
-                        .to_string()
-                })
-                .into()
-        };
-        v_flex()
-            .id("activity-log")
-            .h(px(180.))
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .px_3()
-                    .h(px(28.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t("activity.title").to_uppercase()),
-            )
-            .child(
-                v_flex()
-                    .id("activity-entries")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_3()
-                    .when(self.activity.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t("activity.empty")),
-                        )
-                    })
-                    .children(self.activity.iter().map(|entry| {
-                        let color = match entry.level.as_str() {
-                            "error" => cx.theme().danger,
-                            "warn" => cx.theme().warning,
-                            _ => cx.theme().foreground,
-                        };
-                        h_flex()
-                            .gap_3()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format_time(entry.at_ms)),
-                            )
-                            .when_some(
-                                entry
-                                    .repository_id
-                                    .and_then(|id| self.home.repos.iter().find(|r| r.id == id)),
-                                |this, repo| {
-                                    this.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(repo.display_name().to_owned()),
-                                    )
-                                },
-                            )
-                            .child(div().text_color(color).child(entry.message.clone()))
-                            .when_some(entry.duration_ms, |this, ms| {
-                                this.child(
-                                    div()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!("{ms} ms")),
-                                )
-                            })
-                    })),
-            )
-    }
-
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let percent = format!("{:.0}", self.settings.appearance.clamped_zoom() * 100.0);
         StatusBar::new()
@@ -1703,7 +1615,8 @@ impl Render for Workspace {
             );
 
         let activity: Option<AnyElement> = self
-            .activity_open
+            .activity
+            .open
             .then(|| self.render_activity_log(cx).into_any_element());
 
         let content = Self::register_tab_numbers(v_flex().id("workspace"), cx)

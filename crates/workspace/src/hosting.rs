@@ -1949,6 +1949,7 @@ impl Render for AccountsForm {
                         let workspace = workspace.clone();
                         let out = signed_out.contains(&id);
                         let sign_out = workspace.clone();
+                        let (identity, of) = (workspace.clone(), account.clone());
                         h_flex()
                             .gap_2()
                             .text_sm()
@@ -1974,6 +1975,18 @@ impl Render for AccountsForm {
                                         .child(t("accounts.signed_out")),
                                 )
                             })
+                            .child(
+                                Button::new(("account-identity", id.unsigned_abs() as usize))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::User))
+                                    .hint(t("accounts.identity"))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = identity.update(cx, |ws, cx| {
+                                            ws.prompt_account_identity(&of, window, cx);
+                                        });
+                                    }),
+                            )
                             .when(!out, |row| {
                                 row.child(
                                     Button::new(("account-sign-out", id.unsigned_abs() as usize))

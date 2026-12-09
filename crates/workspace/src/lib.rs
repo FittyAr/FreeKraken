@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 
 mod about;
 pub mod actions;
+mod activity;
 mod add_remote;
 mod agents;
 mod ai;
@@ -73,6 +74,7 @@ mod restart;
 mod sequence;
 mod services;
 mod sidebar;
+mod signing;
 mod spelling;
 mod ssh_keys;
 mod sync;

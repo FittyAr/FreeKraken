@@ -644,6 +644,7 @@ fn bootstrap(
         auditor,
         paths,
         db,
+        log_filter: Some(telemetry.filter_setter()),
         watch_files: true,
         spawn_shells: true,
         load_plugins: true,

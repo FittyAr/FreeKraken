@@ -122,7 +122,7 @@ fn os_name() -> &'static str {
 
 /// Versión, sistema y git en texto plano, para pegarlo en un reporte. No
 /// incluye rutas.
-fn environment_report(git: Option<&str>) -> String {
+pub(crate) fn environment_report(git: Option<&str>) -> String {
     let mut version = env!("CARGO_PKG_VERSION").to_owned();
     if cfg!(debug_assertions) {
         version = format!("{version} ({})", t("about.dev_build"));
