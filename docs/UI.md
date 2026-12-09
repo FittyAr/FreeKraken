@@ -8,7 +8,7 @@ Tema oscuro por defecto, interfaz densa pero cómoda y centrada en el grafo. Los
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────────────────────┐
-│ ☰  📁  [⚡ Launchpad] [repo-a ×] [repo-b ×] [+] ▾                     ⌘ paleta  ⚙  (avatar) │  barra de pestañas
+│ ☰  📁  [⚡ Launchpad] [repo-a ×] [repo-b ×] [+] ▾                                    (perfil) │  barra de pestañas
 ├───────────────────────────────────────────────────────────────────────────────────────────┤
 │ repo-a ▾ / main ▾ │ ↶ ↷ │ ⇣Pull▾ ⇡Push │ ⑂Rama │ ⊟Stash ⊞Pop │ LFS▾ │ >_ │  ⚠ objetivo  🔍 │  barra de herramientas
 ├──────────────┬──────────────────────────────────────────────────────────┬────────────────┤
@@ -48,13 +48,13 @@ De izquierda a derecha:
 5. **+** abre la página de nueva pestaña.
 6. **▾** lista todas las pestañas.
 
-Lado derecho: paleta de comandos, preferencias (⚙) y menú de perfil y cuentas.
+Lado derecho: indicador del perfil y cambio de tema. Las preferencias (⚙) y las cuentas están en la barra de herramientas.
 
 Las pestañas de worktrees del mismo repo se agrupan con un borde común.
 
 ## 3. Barra de herramientas
 
-Botones en orden; las etiquetas de texto son opcionales:
+Botones en orden. Los nombres se quitan en Preferencias › Apariencia, y entonces cada botón lleva su texto al pasar el cursor:
 
 | # | Elemento | Comportamiento |
 |---|---|---|
@@ -125,8 +125,10 @@ Diez colores propios, elegidos para el contraste sobre fondo oscuro y claro. El 
 - **Clic** selecciona y abre el detalle en el panel derecho; **doble clic** en una etiqueta hace checkout.
 - **Shift o Ctrl + clic** hace multiselección (GRAPH-17).
 - **Hover** en una rama resalta su camino y atenúa el resto; en un commit muestra un ghost label con la rama más cercana.
+- **Nodos de otros worktrees:** los que tienen cambios muestran su propia fila; doble clic abre el worktree. Durante un merge o rebase con conflictos, la fila de arriba lo indica.
 - **Encabezado de columnas:** arrastrar para reordenar; arrastrar el borde para redimensionar; arrastrar sobre las líneas del grafo para ensanchar esa columna.
   - El menú ⚙ del encabezado contiene: columnas visibles, visibilidad inteligente, saltar a la rama fijada.
+- **Fechas:** relativas («3 h») o absolutas, en el formato elegido en Preferencias.
 
 ### Render
 
@@ -220,10 +222,10 @@ Diez colores propios, elegidos para el contraste sobre fondo oscuro y claro. El 
 
 ## 11. Paleta de comandos (CMD-01)
 
-- Modal centrado con un campo de texto y una lista fuzzy agrupada por categoría: Repo, Rama, Archivo, Stash, Historial, Vista, Ajustes, Logs.
-- Cada fila muestra su atajo de teclado a la derecha.
-- Los comandos parametrizados encadenan un segundo paso: «Checkout» → lista de ramas.
-- Prefijos: `>` comandos (por defecto), `@` ramas, `#` PRs e issues, `/` archivos, `:` ir a un commit (SHA).
+- Diálogo centrado con un campo de texto y una lista con búsqueda difusa. Cada fila lleva un icono, el texto y, si hace falta, un detalle (ruta, tipo de rama).
+- Solo aparecen los comandos que tienen sentido con el estado del repo.
+- Según el atajo, se abre con todo (Ctrl+Shift+P), solo con destinos (Ctrl+P), repos (Ctrl+Shift+O), ramas (Ctrl+E) o archivos (Ctrl+Shift+H).
+- Los comandos con parámetro se ofrecen ya completos («Checkout de <rama>») o abren la lista de archivos (blame).
 
 ## 12. Launchpad (LP-01)
 
@@ -240,8 +242,8 @@ Diez colores propios, elegidos para el contraste sobre fondo oscuro y claro. El 
 
 ## 13. Activity Log (LOG-01)
 
-- Panel desde la barra de estado con pestañas «Aplicación» y «Repositorio».
-- Cada entrada: hora · icono de resultado · descripción · duración · ▸ salida expandible (comando git, stdout y stderr, salida de hooks).
+- Panel que se abre desde la barra de estado, con pestañas «Aplicación» y «Repositorio».
+- Cada entrada: hora · icono de resultado · descripción · duración. Al pulsarla se despliega con el comando y su salida, también la de los hooks.
 
 ---
 
@@ -251,45 +253,49 @@ En macOS, Ctrl se sustituye por ⌘ y Alt por ⌥. Todos los atajos se pueden re
 
 | Ámbito | Atajo | Acción |
 |---|---|---|
-| Global | Ctrl+P · F1 | Paleta de comandos |
-| | Ctrl+, | Preferencias |
-| | Ctrl+/ | Lista de atajos |
-| | Ctrl+T / Ctrl+W | Nueva pestaña / cerrar pestaña |
-| | Ctrl+1…9 · Ctrl+Tab · Ctrl+Shift+Tab | Ir a una pestaña / siguiente / anterior |
-| | Ctrl+O · Ctrl+Shift+O · Ctrl+N | Abrir repo local · clonar · nuevo repo |
+| Global | Ctrl+Shift+P · F1 | Paleta de comandos |
+| | Ctrl+P | Ir a una pestaña, un repo o una rama |
+| | Ctrl+, · Ctrl+/ | Preferencias · lista de atajos |
+| | Ctrl+T · Ctrl+W | Nueva pestaña · cerrar pestaña |
+| | Ctrl+1…8 · Ctrl+9 | Ir a una pestaña · a la última |
+| | Ctrl+Tab · Ctrl+Shift+Tab | Pestaña siguiente · anterior |
+| | Ctrl+O · Ctrl+N · Ctrl+Shift+O | Abrir un repo · repo nuevo · cambiar de repo |
 | | Ctrl+Alt+O | Gestor de repos |
-| | Ctrl+J · Ctrl+Shift+J | Mostrar u ocultar panel izquierdo · panel derecho |
+| | Ctrl+J · Ctrl+Shift+J | Panel izquierdo · panel derecho |
 | | Ctrl+= · Ctrl+- · Ctrl+0 · F11 | Zoom +, zoom −, restablecer, pantalla completa |
 | | Ctrl+Z · Ctrl+Y / Ctrl+Shift+Z | Deshacer · rehacer |
-| | Esc | Cerrar el panel o la vista actual |
-| Repo | Ctrl+L · Ctrl+Shift+L · Ctrl+Shift+K | Fetch all · pull · push |
-| | Ctrl+B · Ctrl+Shift+B | Nueva rama · comparar con una rama |
-| | Ctrl+E | Selector de ramas (checkout) |
-| | Ctrl+Shift+M · Ctrl+Shift+E · Ctrl+Shift+U | Merge en la actual · rebase de la actual · actualizar desde la rama por defecto |
+| | Ctrl+Q | Salir |
+| Repo | F5 · Ctrl+R | Recargar |
+| | Ctrl+L · Ctrl+Shift+L · Ctrl+Shift+K | Fetch · pull · push |
+| | Ctrl+B · Ctrl+E · Ctrl+Shift+B | Nueva rama · cambiar de rama · comparar con una rama |
+| | Ctrl+Shift+M · Ctrl+Shift+E · Ctrl+Alt+U | Merge en la actual · rebase de la actual · actualizar desde la rama por defecto |
 | | Ctrl+Alt+S · Ctrl+Alt+Shift+S | Stash · pop |
-| | Ctrl+R · Ctrl+Alt+P | Crear o ver PR · previsualizar PR |
-| | Ctrl+F · Ctrl+Alt+F | Buscar en el grafo o archivo · filtro del panel izquierdo |
-| | Ctrl+Shift+H | Historial o blame de un archivo |
-| | Ctrl+Shift+A · Alt+O · Alt+T · Ctrl+` | Abrir en el editor · en el gestor de archivos · en una terminal externa · mostrar u ocultar la terminal integrada |
-| | Ctrl+D | Herramienta de diff o merge externa |
+| | Ctrl+Alt+P | Crear un PR |
+| | Ctrl+Alt+F · Ctrl+Shift+H | Filtro del panel izquierdo · buscar un archivo para su historial o blame |
+| | Ctrl+Shift+A · Alt+O · Alt+T | Abrir en el editor · en el gestor de archivos · en una terminal externa |
 | | Ctrl+Alt+A · Ctrl+Alt+N | Worktrees y agentes de código · nueva tarea en un worktree |
 | Grafo | J/↓ · K/↑ | Commit siguiente o anterior |
 | | Shift+J · Shift+K | Siguiente o anterior en la misma rama |
-| | H/← · L/→ | Panel anterior o siguiente |
-| | Ctrl+Home · Ctrl+End | Primero (WIP o conflictos) · último |
+| | Shift+↓ · Shift+↑ | Ampliar o encoger la selección |
+| | Inicio · Fin (también con Ctrl) | Primero · último |
 | | Enter | Abrir el diff del commit |
-| Staging | S · U | Stagear o quitar el archivo enfocado |
+| | Ctrl+F · Esc | Buscar · limpiar la búsqueda |
+| Cambios | S · U · Supr · Ctrl+A | Stagear · quitar · descartar · seleccionar todo |
 | | Ctrl+Shift+S · Ctrl+Shift+U | Stagear todo · quitar todo |
-| | Ctrl+K | Enfocar el mensaje de commit |
+| | Ctrl+K | Ir al mensaje de commit |
 | | Ctrl+Enter · Ctrl+Shift+Enter | Commit · stagear todo y commitear |
 | Diff | F7 · Shift+F7 | Cambio siguiente o anterior |
 | | Alt+↑ · Alt+↓ | Archivo anterior o siguiente |
-| | Ctrl+F · Enter · Shift+Enter · Esc | Buscar en el diff · coincidencia siguiente · anterior · cerrar la búsqueda |
-| | Space | Stagear o quitar el hunk o las líneas seleccionadas |
-| Rebase interactivo | P R S F E D · Alt+↑/↓ | Acción de la fila · mover la fila |
+| | Espacio | Stagear o quitar las líneas seleccionadas |
+| | Ctrl+F · Enter · Shift+Enter · Esc | Buscar en el diff · coincidencia siguiente · anterior · cerrar |
+| | Ctrl+D | Herramienta de diff o merge externa |
+| | Esc | Cerrar el diff |
 | Conflictos | ↑ · ↓ · Ctrl+S | Conflicto anterior o siguiente · guardar y marcar resuelto |
-| Editor | Ctrl+S | Guardar |
-| Terminal | Ctrl+Shift+` · Ctrl+Shift+C · Ctrl+Shift+V · Shift+PgUp/PgDn | Nueva terminal · copiar la selección · pegar · desplazar el historial |
+| Rebase interactivo | P R S F E D · Alt+↑/↓ | Acción de la fila · mover la fila |
+| Editor | Ctrl+S · Ctrl+Shift+S | Guardar · guardar y stagear |
+| Terminal | Ctrl+` · Ctrl+Shift+` | Mostrar u ocultar · nueva terminal |
+| | Ctrl+Espacio | Autocompletar comandos de git |
+| | Ctrl+Shift+C · Ctrl+Shift+V · Shift+RePág/AvPág | Copiar · pegar · desplazar el historial |
 | | Arrastrar · doble clic · triple clic | Seleccionar texto · una palabra · una línea |
 
 ---
@@ -346,7 +352,7 @@ Durante el arrastre, los destinos válidos se resaltan con el token `drop-target
 
 **Remoto:** Fetch · Editar URL · Renombrar · Quitar · Ocultar o Solo · Ver en el proveedor.
 
-**Worktree:** Abrir · Abrir en una pestaña nueva · Bloquear o desbloquear · Mover · Quitar · Quitar y borrar la rama (local, o local y remota).
+**Worktree:** Abrir en una pestaña · Abrir en esta pestaña · Renombrar · Bloquear o desbloquear · Mover · Quitar · Quitar y borrar la rama (local, o local y remota).
 
 **Submódulo:** Abrir · Inicializar · Actualizar · Editar · Commitear cambios · Descartar cambios · Borrar.
 

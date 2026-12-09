@@ -1,6 +1,6 @@
 # FreeKraken — Catálogo funcional
 
-Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoja de ruta](PLAN.md#12-hoja-de-ruta) (0–6; todas forman parte de la 1.0). Todas las funciones son gratuitas.
+Lo que hace la aplicación. Todas las funciones son gratuitas. La columna **F** es la fase en la que se planteó cada una (0 a 6); se conserva como referencia. Lo que falta para la 1.0 está en la [hoja de ruta](PLAN.md#12-hoja-de-ruta).
 
 ---
 
@@ -20,7 +20,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | REPO-10 | Opciones de clonado: shallow (rama, profundidad, desde fecha), blobless, sparse checkout, flags personalizados | 3 |
 | REPO-11 | Clonar desde la lista de repos de una cuenta conectada (agrupados por propietario, archivados marcados) | 4 |
 | REPO-12 | Publicar un repo local en un proveedor (cuenta, organización, nombre, descripción, privado) | 4 |
-| REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, comportamiento de fork (paleta «Ajustes del repo»: identidad local, `core.hooksPath`, URL de remotos, abrir el .gitignore, cuenta del proveedor o la automática y uso del fork) | 2 |
+| REPO-13 | Ajustes del repo: URL de remotos y cuenta asignada, editor de .gitignore, identidad git local/global, uso del fork, firma y `core.hooksPath` (paleta «Ajustes del repo») | 2 |
 | REPO-14 | Workspaces locales: conjuntos de repos con clonar, fetch, pull, abrir, localizar y quitar en masa; renombrar y eliminar el grupo; un repo puede estar en varios a la vez | 5 |
 | REPO-15 | Mantenimiento del repo (`git maintenance run`, gc) y mantenimiento programado (`git maintenance start`/`unregister`) desde el menú de la pestaña | 5 |
 | REPO-16 | Abrir el repo en el gestor de archivos, una terminal externa, un editor externo o la herramienta de diff externa | 2 |
@@ -31,7 +31,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| TAB-01 | Una pestaña por repo: nueva (Ctrl+T), cerrar (Ctrl+W, clic central), ir a la 1–9, ciclar con Ctrl+Tab | 1 |
+| TAB-01 | Una pestaña por repo: nueva (Ctrl+T), cerrar (Ctrl+W, clic central), ir a la 1–8 o a la última (Ctrl+9), ciclar con Ctrl+Tab | 1 |
 | TAB-02 | Reordenar arrastrando; tooltip con la ruta; menú: alias, cerrar, cerrar otras, abrir en gestor de archivos | 1 |
 | TAB-03 | Página de nueva pestaña: recientes, favoritos, buscar, abrir, clonar e inicializar | 1 |
 | TAB-04 | Restaurar pestañas al arrancar, por perfil | 1 |
@@ -105,10 +105,10 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | COMMIT-06 | Commit (Ctrl+Enter); stagear todo y commitear (Ctrl+Shift+Enter); botón dinámico («Commit de N archivos», «… y push», «Commit y merge» con un merge a medias sin conflictos) | 2 |
 | COMMIT-07 | Editar el mensaje de HEAD en el panel de detalle (amend de solo mensaje) | 2 |
 | COMMIT-08 | Deshacer el último commit (soft reset; el mensaje vuelve al cuadro) | 2 |
-| COMMIT-09 | Avisos: rama protegida, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta; en Bitbucket (Cloud y Data Center) por sus restricciones de push y en Azure DevOps por sus directivas de rama y la validación de emails | 4 |
+| COMMIT-09 | Avisos: rama protegida en el proveedor o en las preferencias, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta; en Bitbucket (Cloud y Data Center) por sus restricciones de push y en Azure DevOps por sus directivas de rama y la validación de emails | 4 |
 | COMMIT-10 | Identidad: config global o local, o una identidad por cuenta gestionada por la app (exportable con `includeIf`) | 2/4 |
 | COMMIT-11 | Borradores de mensaje persistidos por repo y rama | 2 |
-| COMMIT-12 | Advertir al commitear archivos que aún tienen marcadores de conflicto | 3 |
+| COMMIT-12 | Advertir al commitear archivos que aún tienen marcadores de conflicto, o que añaden un token, una clave privada o un `.env` (se mira en el equipo; desactivable) | 3 |
 | COMMIT-13 | Restaurar uno o varios archivos desde cualquier commit al árbol de trabajo | 3 |
 
 ## 6. Detalle de commit, diff, historial y blame
@@ -117,7 +117,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | DIFF-01 | Panel de detalle: SHA copiable, padres, autor y committer con avatar, fechas, co-autores, mensaje completo expandible, +/− por archivo, insignia de firma, PR mergeado | 1 |
 | DIFF-02 | Modos **Hunk / Inline / Split**; vista de diff o de archivo completo | 1 |
-| DIFF-03 | Resaltado de sintaxis (syntect) y resaltado intra-línea a nivel de palabra | 1 |
+| DIFF-03 | Resaltado de sintaxis y resaltado intra-línea a nivel de palabra | 1 |
 | DIFF-04 | Ocultar cambios de espacios (desactiva el staging parcial mientras está activo) | 1 |
 | DIFF-05 | Expandir contexto por hunk (arriba y abajo) o el archivo completo | 1 |
 | DIFF-06 | Ajuste de línea, números de línea, tamaño de tabulación, minimapa del archivo, cambio anterior/siguiente | 1 |
@@ -146,7 +146,8 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | BR-06 | Establecer o cambiar el upstream | 2 |
 | BR-07 | Fast-forward de otra rama sin hacer checkout | 2 |
 | BR-08 | Fast-forward automático tras el fetch de las ramas locales que siguen a su upstream | 2 |
-| BR-09 | Poda automática (opt-in) de ramas mergeadas con upstream eliminado | 4 |
+| BR-09 | Poda automática (opt-in) de ramas mergeadas con upstream eliminado; no toca las protegidas | 4 |
+| BR-13 | Ramas protegidas en el equipo (Preferencias › Git, con `*`): aviso al commitear en ellas y confirmación obligatoria antes de un force push o de borrarlas | 2 |
 | BR-10 | Checkout de un commit (HEAD separado) con confirmación y aviso permanente para volver a la rama o crear una | 2 |
 | BR-11 | Selector rápido de ramas (fuzzy) en el breadcrumb de la barra de herramientas | 1 |
 | BR-12 | Progreso de checkout en repos grandes | 2 |
@@ -214,8 +215,8 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | SYNC-02 | Push con `--set-upstream` cuando hace falta; publicar rama | 2 |
 | SYNC-03 | Force push con `--force-with-lease` y confirmación (con «no volver a preguntar») | 2 |
 | SYNC-04 | Push rechazado por commits nuevos en el remoto: diálogo «hacer pull y reintentar» | 2 |
-| SYNC-05 | Barra de progreso ponderada por etapas en fetch, pull, push y clone, con progreso en la barra de tareas o el dock; pendiente: progreso en la barra de tareas o el dock (GPUI no lo expone) | 2 |
-| SYNC-06 | Auto-fetch configurable (0–60 min) con `--prune`; «último fetch hace X» | 2 |
+| SYNC-05 | Barra de progreso ponderada por etapas en fetch, pull, push y clone, también para LFS | 2 |
+| SYNC-06 | Auto-fetch configurable (0–240 min) con `--prune`; «último fetch hace X» | 2 |
 | SYNC-07 | Añadir, editar, renombrar y quitar remotos | 2 |
 | SYNC-08 | Fetch con `--recurse-submodules=on-demand` | 3 |
 | SYNC-09 | Rechazo por push protection del proveedor: mostrar las ubicaciones de los secretos, los enlaces de remediación y las opciones de bypass que ofrezca el proveedor | 4 |
@@ -228,11 +229,11 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | AUTH-01 | Shim askpass y credential helper propios (el ejecutable se registra como último `credential.helper`: responde solo con lo que la app ya sabe y olvida lo rechazado); respuestas desde el llavero o con un diálogo; nunca prompts en operaciones en segundo plano | 2 |
 | AUTH-02 | Credenciales HTTPS genéricas por host (usuario + contraseña o token) guardadas en el llavero cuando git no tiene credential helper, solo si la operación sale bien; «olvidar todas» | 2 |
 | AUTH-03 | SSH: passphrases de claves (opcionalmente guardadas), hosts desconocidos con huella, uso del ssh-agent del sistema | 2 |
-| AUTH-04 | Gestión de claves SSH: generar ed25519, copiar la clave pública, subirla al proveedor conectado | 4 |
+| AUTH-04 | Gestión de claves SSH: generar ed25519, copiar la clave pública, subirla al proveedor conectado, usar una siempre (`core.sshCommand`) y, en Windows, elegir el OpenSSH del sistema | 4 |
 | AUTH-05 | Certificados autofirmados: confiar por sesión o de forma persistente (por servidor, con aviso), CA propia global o por repo (`http.sslCAInfo`); lo que se acepta es el certificado concreto (clave pública fijada) y el aviso sale también al clonar | 2 |
-| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git: variables de entorno, GNOME, KDE, Windows y macOS, o proxy manual o ninguno (preferencias › Red); con PAC o WPAD, el proxy de cada servidor de los remotos abiertos y de la URL de un clonado nuevo (`http.<servidor>.proxy`, con `proxyres`; en Linux necesita JavaScriptCoreGTK y, si falta, se avisa en vez de ir sin proxy en silencio); la descarga de diccionarios usa el mismo proxy | 2 |
+| AUTH-06 | Proxy del sistema (incluido PAC) exportado a git: variables de entorno, GNOME, KDE, Windows y macOS, o proxy manual o ninguno (preferencias › Red); con PAC o WPAD, el proxy de cada servidor de los remotos abiertos y de la URL de un clonado nuevo (`http.<servidor>.proxy`, con `proxyres`; en Linux necesita JavaScriptCoreGTK y, si falta, se avisa en vez de ir sin proxy en silencio); las demás conexiones de la app (proveedores, IA, avatares, plugins, diccionarios, actualizaciones) usan el mismo | 2 |
 | AUTH-07 | Opción de usar Git Credential Manager | 2 |
-| AUTH-08 | Firma GPG, SSH y X.509: selector de clave, firmar commits y tags por defecto, ruta del programa GPG, allowed-signers, generar clave GPG | 3 |
+| AUTH-08 | Firma GPG, SSH y X.509: selector de clave, firmar commits y tags por defecto, ruta del programa GPG, allowed-signers, generar clave GPG; para todos los repos o para uno | 3 |
 
 ## 14. Submódulos, worktrees, LFS y hooks
 
@@ -240,12 +241,12 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | SUB-01 | Lista de submódulos con su estado (sin inicializar, desincronizado, en conflicto): añadir (URL + ruta), inicializar, actualizar, editar, abrir (y «cerrar submódulo» para volver al padre), borrar | 3 |
 | SUB-02 | Submódulos desincronizados: commitear (registrar el commit actual) o descartar (volver al registrado); opción de mantenerlos siempre actualizados (`submodule.recurse`) | 3 |
-| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en su sitio o en pestaña nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar su rama, la local o también la publicada, si sus commits están en otra) | 3 |
+| WT-01 | Worktrees: crear desde una rama, un commit o un PR; abrir en la pestaña actual o en una nueva; renombrar o mover; bloquear y desbloquear; quitar (y opcionalmente borrar su rama, la local o también la publicada, si sus commits están en otra) | 3 |
 | WT-02 | Selector de worktrees en la barra; estado WIP y ahead/behind por worktree | 3 |
 | LFS-01 | Detectar LFS, inicializarlo (instalar hooks) y actualizar filtros globales desactualizados | 3 |
 | LFS-02 | Seguir un patrón (menú contextual → .gitattributes, o el diálogo Git LFS de la pestaña, que también deja de seguirlos); bloquear y desbloquear archivos (también forzando); pull y prune; etiqueta LFS en archivos; progreso de LFS | 3 |
 | LFS-03 | Aviso de archivos que deberían estar en LFS | 3 |
-| HOOK-01 | Ejecutar hooks (pre-commit, prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-push) con el entorno del shell de login del usuario (opcionalmente cacheado) | 2 |
+| HOOK-01 | Ejecutar hooks (pre-commit, prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-push) con el entorno del shell de login del usuario (se puede releer sin reiniciar) | 2 |
 | HOOK-02 | Progreso en vivo del hook con botón de abortar (la última línea de salida del commit o del push en la barra de estado y la completa en un diálogo); diálogo de fallo (abortar o «Commit sin hooks»); salida en el Activity Log | 2 |
 | HOOK-03 | `core.hooksPath` o ruta de hooks por repo | 2 |
 
@@ -255,7 +256,7 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 |---|---|---|
 | HOST-01 | Proveedores: GitHub (+ Enterprise Server), GitLab (+ self-managed), Bitbucket (Cloud + Data Center), Azure DevOps (+ Server), Forgejo/Gitea | 4 |
 | HOST-02 | Varias cuentas por proveedor; asignación de cuenta por repo; cerrar sesión conservando o borrando asignaciones | 4 |
-| HOST-03 | OAuth (flujo de dispositivo en GitHub, GitLab y Azure DevOps con Microsoft Entra ID; flujo de código con vuelta a loopback en Bitbucket Cloud) o PAT; tokens de vida corta con refresco; diálogos de token inválido o caducado | 4 |
+| HOST-03 | Token personal, u OAuth con una aplicación propia registrada en el proveedor (flujo de dispositivo en GitHub, GitLab y Azure DevOps con Microsoft Entra ID; flujo de código con vuelta a loopback en Bitbucket Cloud); tokens de vida corta con refresco; diálogos de token inválido o caducado | 4 |
 | HOST-04 | Detectar la versión y capacidades de las instancias self-hosted | 4 |
 | HOST-05 | Avatares del proveedor (también los de Bitbucket Data Center, que se piden con la sesión de la cuenta) y logotipo del proveedor en los remotos (Simple Icons; Azure DevOps, con iniciales) | 4 |
 | HOST-06 | «Ver en el proveedor»: repo, rama, commit, archivo, comparar; crear issue en el proveedor; respeta la ruta de contexto de Bitbucket Data Center | 4 |
@@ -263,13 +264,13 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | FORK-02 | Comportamiento del fork: contribuir al padre o uso propio (afecta a la base de los PRs, al autocompletado de issues y a «actualizar desde») | 4 |
 | PR-01 | Sección Pull Requests en el panel izquierdo: «mis PRs», «todos», filtros personalizados (texto, `autor:` y `revisor:`); iconos de CI y review; borrador | 4 |
 | PR-02 | Crear PR: título y descripción (plantillas; IA opcional), revisores, asignados, etiquetas, borrador, aviso de conflictos; PRs apilados | 4 |
-| PR-03 | Vista del PR: editar metadatos, comentarios, estado de los checks, sugerencias de código (de una en una o varias en un solo commit, con confirmación y la oferta de publicar la rama después), merge del PR (merge, squash o rebase) | 4 |
+| PR-03 | Vista del PR: editar título, descripción, rama de destino, borrador, revisores, asignados y etiquetas (lo que la API de cada proveedor admite), comentarios, estado de los checks, sugerencias de código (de una en una o varias en un solo commit, con confirmación y la oferta de publicar la rama después), merge del PR (merge, squash o rebase) | 4 |
 | PR-04 | Previsualizar el PR dentro de la app (diff de la punta del PR contra su base común con la rama destino) | 4 |
 | PR-05 | Checkout de un PR (también desde forks, por URL o por la ref del PR sin remotos temporales; las ramas `pr/N` de PRs que ya no están abiertos se podan) o en un worktree nuevo | 4 |
 | PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos; los pasos en GitHub, GitLab, Bitbucket Pipelines, builds de Azure DevOps y Gitea Actions (no en Bitbucket Data Center, cuya API de builds no los tiene) | 4 |
 | PR-07 | «Ver cambios de #N» y navegación por la pila de PRs (el árbol entero, también cuando sobre un PR hay varios), con «rebasear la pila» (rebase con `--update-refs` sobre la base traída, cada otra cima con `--onto` desde la rama de la que sale, las ramas que falten en local creadas desde el remoto, y push con `--force-with-lease`); al crear se sugiere apilar | 4 |
 | ISS-01 | Sección Issues: GitHub, GitLab, Jira (JQL), Azure Boards, Trello; filtros; preview al hover; crear issues en Jira y tarjetas en Trello desde la app | 4 |
-| ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar | 4 |
+| ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar (también en Jira y Trello) | 4 |
 | ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |
 | LP-01 | **Launchpad**: pestañas PRs, Issues, WIPs, Todo y Pospuestos; columnas (actualizado, estado, título, autor, repo y rama, acciones); fijar y posponer; vistas filtradas guardadas | 4 |
 | NOTIF-01 | Notificaciones del SO, opcionales por tipo: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en mis PRs; opcionalmente también con la ventana cerrada (la app se oculta o minimiza en lugar de salir); al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |
@@ -279,8 +280,8 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 
 | ID | Función | F |
 |---|---|---|
-| CMD-01 | **Paleta de comandos** (Ctrl+P / F1): fuzzy, contextual según el estado del repo, con comandos parametrizados («Checkout <rama>», «Blame <archivo>», «Cambiar a perfil <nombre>») | 1 (completa en 5) |
-| CMD-02 | Buscador de repos (Ctrl+Shift+O dentro de la paleta) y breadcrumb de repo y rama con búsqueda | 1 |
+| CMD-01 | **Paleta de comandos** (Ctrl+Shift+P o F1; Ctrl+P va a una pestaña, un repo o una rama): fuzzy, contextual según el estado del repo, con comandos parametrizados («Checkout <rama>», «Blame <archivo>», «Cambiar a perfil <nombre>») | 1 (completa en 5) |
+| CMD-02 | Buscador de repos (Ctrl+Shift+O) y breadcrumb de repo y rama con búsqueda | 1 |
 | TERM-01 | Terminal integrada por repo o worktree, con pestañas, autocompletado de comandos git (Ctrl+Espacio: subórdenes, ramas, etiquetas y remotos), fuente, cursor y shell configurables, «matar todas»; con lector de pantalla expone el historial y anuncia la salida nueva | 5 |
 | EDIT-01 | Editor integrado: editar, guardar (Ctrl+S), «guardar y stagear», encoding (con detección, y reabrir o guardar con otra elegida a mano), preview de Markdown, crear y borrar archivos; los cambios sin guardar se protegen al abrir otro archivo, cerrar la pestaña o la ventana, cambiar de perfil, reiniciar o salir | 5 |
 | EXT-01 | Editores externos detectados por SO (VS Code, VSCodium, Cursor, Zed, Sublime, JetBrains, Neovim, Kate, GNOME Text Editor, Emacs, Notepad++, Xcode, …) + editor personalizado (ruta + args con `%TARGET_PATH%`); «Abrir con…» | 2 |
@@ -289,8 +290,8 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | CLI-01 | CLI `freekraken [ruta]`, `freekraken open <ruta>`, `freekraken clone [-b rama] <url\|owner/name>` (abre el diálogo de clonado; `owner/name` se busca en las cuentas conectadas); instalación en el PATH (en Windows, desde el instalador o el alias de ejecución del paquete MSIX) | 5 |
 | CLI-02 | Esquema de URL `freekraken://open?repo=…&branch=…&pr=…&file=…` (también `path=`), `clone?url=…&branch=…` y `focus` | 5 |
 | PROF-01 | Perfiles: ajustes, pestañas, integraciones e identidad git separados (un gitconfig global por perfil que incluye el del usuario); nombre, avatar e indicador en la barra de título; cambio rápido y renombrado; llavero propio por perfil (sobrevive al renombrado) | 5 |
-| LOG-01 | **Activity Log**: pestañas Aplicación y Repositorio; timestamp, descripción, duración, salida de hooks; logging extendido | 0/2 |
-| LOG-02 | Ver logs, errores y rendimiento; exportar paquete de soporte | 0 |
+| LOG-01 | **Activity Log**: pestañas Aplicación y Repositorio; hora, descripción, duración y, al desplegar la fila, el comando y su salida | 0/2 |
+| LOG-02 | Ver logs, errores y rendimiento; paquete de soporte sin datos personales; registro de auditoría exportable a JSONL | 0 |
 
 ## 17. IA (opcional, BYOK, desactivada por defecto)
 
@@ -302,35 +303,32 @@ Lista completa de funciones objetivo. La columna **F** indica la fase de la [hoj
 | AI-04 | Generar título y descripción de PR; mensaje de stash | 5 |
 | AI-05 | Componer commits: dividir lo stageado en varios commits con mensajes, que el usuario revisa y edita, también por bloques (hunks) de un mismo archivo; se valida que cada archivo o bloque esté en un solo commit y se aplican sobre un índice temporal, sin tocar lo no stageado | 5 |
 | AI-06 | Ayuda con conflictos (ver CONF-08) | 5 |
-| AI-07 | Vista previa del contenido que se envía, con redacción de secretos; registro de uso local (fecha, función, proveedor, modelo y tamaños; nunca el contenido) | 5 |
+| AI-07 | Vista previa del contenido que se envía, con redacción de secretos (el contenido de `.env`, claves y certificados no se envía nunca); registro de uso local (fecha, función, proveedor, modelo y tamaños; nunca el contenido) | 5 |
 
 ## 18. Preferencias
 
+Cada cambio se aplica y se guarda al momento, en `settings.toml`.
+
 | Sección | Contenido |
 |---|---|
-| General | Idioma, auto-fetch, commits iniciales del grafo, carga perezosa, abrir pestañas al arrancar, poda de ramas, ramas protegidas |
-| Perfiles | Crear, renombrar, avatar, identidad git |
-| Cuentas | Cuentas por proveedor, asignaciones de repos, cerrar sesión |
-| Git | Identidad (global, local o por cuenta), rama por defecto para repos nuevos, hooks (entorno del shell y caché), credential manager, ruta de git, ssh del sistema (Windows) |
-| SSH | Clave por defecto, generar, ssh-agent |
-| Firma | Formato (GPG, SSH, X.509), clave, firmar por defecto, programa |
-| Integraciones | Editor, shell, herramienta de diff, herramienta de merge |
-| Apariencia | Tema (claro, oscuro, alto contraste, sistema), avatares o iniciales, columnas del grafo, etiquetas en la barra, formato de fecha y hora, fechas absolutas, densidad, zoom |
-| Editor y diff | Fuente, tamaño, tabulación, EOL, resaltado, números de línea, ajuste de línea, modo de diff por defecto, ocultar espacios |
-| Terminal | Shell, fuente, tamaño, interlineado, cursor |
-| Notificaciones | SO sí/no, posición de los toasts, tipos |
-| Confirmaciones | Quitar repo, descartar, descartar de forma permanente, descartar stash, checkout de un commit, force push, deshacer commit, sobrescribir mensaje con IA, quitar worktree, commitear archivos ocultos por el filtro; estrategia al cambiar de rama con cambios; aviso de longitud del mensaje |
-| IA | Proveedores, claves, modelos por función, instrucciones, uso |
-| Privacidad | Telemetría (opt-in, ver la cola), crash reports (opt-in), retención de logs y auditoría |
-| Accesibilidad | Subrayar enlaces, marcas en el diff, alto contraste, reducir animaciones |
-| Avanzado | Logging extendido, nivel de log, OTLP endpoint, experimental |
-| Por repo | Encoding, plantilla de commit, hooks, LFS, gitflow, submódulos, sparse, comportamiento de fork, auto-push, rama objetivo para detectar conflictos |
+| General | Idioma, reabrir las pestañas, fetch automático (0 a 240 minutos), commits iniciales del grafo, confirmar al quitar un repo |
+| Perfil | Descripción, avatar e identidad de git del perfil; cambio de perfil |
+| Apariencia | Tema, densidad, avatares o iniciales, fechas absolutas y su formato, zoom, fuente y tamaño del código, nombres en la barra de herramientas, reducir las animaciones, agrupar pestañas de worktrees, posición de las notificaciones |
+| Grafo y diff | Columnas, resaltado, marcas laterales, refs ocultas, firmas; modo de diff, contexto, ajuste y números de línea, tabulación, modo de imagen |
+| Git | Pull por defecto, cambios locales al cambiar de rama, confirmar descartar y force push, firma, signoff, ramas protegidas, aviso de secretos, rama inicial de los repos nuevos, ejecutable de git, fast-forward y poda tras el fetch, herramientas de diff y merge, tags con el push, corrector y diccionarios, entorno del shell |
+| Git › Conexiones seguras y Red | Credenciales guardadas, certificados aceptados, CA propia; proxy y Git Credential Manager |
+| Git › Servicios de hosting y Avisos | Cuentas, claves SSH, frecuencia de refresco, aplicaciones OAuth propias; avisos del sistema por tipo y seguir en segundo plano |
+| Herramientas | Editor, terminal externa, agentes de código; terminal integrada (shell, fuente, tamaño, interlineado, cursor, historial, anuncios) |
+| IA | Proveedor, modelo general y por función, clave, instrucciones, vista previa, redacción de secretos, uso |
+| Plugins | Activar, modo seguro, modo desarrollador, registro y límites |
+| Privacidad | Datos de uso (con su cola a la vista), informes de fallos, avatares remotos, retención y exportación de los registros, actualizaciones, nivel de los logs y paquete de soporte |
+| Por repo | Identidad, firma, remotos, cuenta, uso del fork, hooks, plantilla de commit, gitflow, LFS y sparse checkout, desde el menú de la pestaña |
 
 ## 19. Onboarding y ciclo de vida
 
 | ID | Función | F |
 |---|---|---|
-| ONB-01 | Bienvenida: conectar cuentas (opcional), configurar nombre y email de git, elegir tema y consentimiento de telemetría | 5 |
+| ONB-01 | Bienvenida: configurar nombre y email de git, primeros pasos y consentimiento de telemetría | 5 |
 | ONB-02 | Vista sin repos: clonar, crear, añadir, tutorial | 1 |
 | ONB-03 | Repo tutorial guiado: stagear → commit → merge → push → rama → publicarla → integrarla como un PR, contra un remoto bare local, con la parte de la interfaz resaltada y avance al detectar el paso hecho | 5 |
 | UPD-01 | Auto-update desde la última release estable, verificado con minisign; la variante de la tienda de Microsoft se actualiza por la tienda; en macOS se reemplaza el `.app` entero; aviso con «Reiniciar ahora» tras actualizar; paquete MSIX para la tienda en el flujo de release | 5 |

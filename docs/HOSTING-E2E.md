@@ -137,4 +137,13 @@ publicada distinta de la principal.
 La aceptación de las credenciales de git está en otra prueba ignorada,
 `real_provider_from_environment` (`crates/askpass/tests/remotes.rs`), con
 `FREEKRAKEN_E2E_HTTPS_URL`, `FREEKRAKEN_E2E_USER`, `FREEKRAKEN_E2E_TOKEN` y
-`FREEKRAKEN_E2E_SSH_URL` (ver la Fase 2 en `docs/PLAN.md`).
+`FREEKRAKEN_E2E_SSH_URL`:
+
+```sh
+cargo nextest run -p freekraken-askpass --run-ignored all real_provider
+```
+
+En CI es el flujo `.github/workflows/e2e.yml`, a mano o cada lunes. Necesita
+los secretos `E2E_GITHUB_HTTPS_URL`, `E2E_GITHUB_USER`, `E2E_GITHUB_TOKEN`
+(con `repo`), `E2E_GITHUB_SSH_URL` y `E2E_GITHUB_SSH_KEY`, y los mismos con
+`GITLAB` (token con `write_repository`).

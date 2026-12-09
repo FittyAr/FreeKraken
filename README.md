@@ -4,20 +4,37 @@ Cliente Git de escritorio libre y multiplataforma, escrito en Rust con [GPUI](ht
 
 Une un flujo de trabajo guiado (staging por línea, stash automático, deshacer, integración con PRs) con una interfaz visual centrada en el grafo de commits (pestañas, arrastrar y soltar, rebase interactivo visual, herramienta de conflictos de tres paneles).
 
-> **Estado:** en desarrollo, builds 0.x. Las cinco primeras fases de la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta) (visor, flujo diario, operaciones avanzadas, PRs e issues, y productividad) tienen su base hecha, pero falta completarlas; la sexta (sesiones de agentes en worktrees, minimapa y operadores de búsqueda, Jujutsu y plugins) completa la 1.0. Lo pendiente está en cada fase del plan.
+> **Estado:** versiones 0.x para Linux y Windows. Las funciones previstas para la 1.0 están hechas; lo que falta es validarlas con cuentas reales de los proveedores y volver a publicar para macOS. Ver la [hoja de ruta](docs/PLAN.md#12-hoja-de-ruta).
+
+## Instalar
+
+Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.sh | sh
+```
+
+Windows: el instalador de la [última versión](https://github.com/FittyAr/FreeKraken/releases/latest), o en PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.ps1 | iex
+```
 
 ## Documentación
 
-- [Plan maestro](docs/PLAN.md): arquitectura, stack, persistencia, observabilidad, testing y hoja de ruta.
-- [Catálogo de funciones](docs/FEATURES.md).
-- [Especificación de interfaz](docs/UI.md).
+- [Catálogo de funciones](docs/FEATURES.md)
+- [Interfaz y atajos de teclado](docs/UI.md)
+- [Plugins](docs/PLUGINS.md): usarlos, escribirlos y publicarlos
+- [Privacidad y telemetría](docs/TELEMETRIA.md)
+- [Plan maestro](docs/PLAN.md): arquitectura, decisiones y hoja de ruta
+- [Publicar una versión](docs/RELEASE.md) y [pruebas con cuentas reales](docs/HOSTING-E2E.md)
 
-## Requisitos
+## Requisitos para compilar
 
 - Rust (la versión se fija en `rust-toolchain.toml`; `rustup` la instala sola).
 - `git` ≥ 2.45.
 - Linux: `clang`, `fontconfig`, `wayland`, `libxkbcommon`, `libx11`/`libxcb`, `vulkan-icd-loader` y un driver Vulkan.
-- macOS: Xcode y sus herramientas de línea de comandos.
+- macOS (sin builds publicadas hasta la 1.0): Xcode y sus herramientas de línea de comandos.
 - Windows: MSVC (Visual Studio 2022 con el workload de C++).
 
 ## Compilar y ejecutar
@@ -61,16 +78,22 @@ typos
 | `crates/history_view` | Historial y blame de archivos |
 | `crates/editor_view` | Editor integrado con codificaciones y vista previa de Markdown |
 | `crates/terminal_view` | Terminal integrada sobre un PTY |
+| `crates/jj_view` | Vista de repos Jujutsu |
 | `crates/repo_state` | Estado de cada repo abierto: snapshot, carga en segundo plano y vigilancia |
 | `crates/git` | Tipos de dominio Git, trait de lectura y errores (sin GPUI) |
 | `crates/git_gix` | Lecturas rápidas con gitoxide |
 | `crates/git_cli` | Mutaciones con el binario `git` |
+| `crates/jj_cli` | Operaciones con el binario `jj` |
 | `crates/graph` | Layout de carriles del grafo (puro) |
 | `crates/hosting` | Cuentas, PRs, issues y repos remotos de los proveedores |
+| `crates/net` | Conexiones HTTP con el proxy de las preferencias |
 | `crates/askpass` | Credenciales de git y ssh pedidas a la ventana |
 | `crates/ai` | Asistente de IA opcional con clave propia |
 | `crates/avatars` | Avatares de autores con caché en disco |
 | `crates/fuzzy` | Búsqueda difusa |
+| `crates/complete` | Autocompletado de usuarios, issues y emoji |
+| `crates/spell` | Corrector ortográfico del mensaje de commit |
+| `crates/plugins` | Plugins Lua: registro, permisos y ejecución |
 | `crates/launcher` | Apps externas, enlaces `freekraken://` e instancia única |
 | `crates/settings` | Preferencias en TOML con capas y recarga en caliente |
 | `crates/db` | SQLite con Diesel: repos, Activity Log, auditoría, cola de telemetría |

@@ -6,7 +6,7 @@
 //!
 //! Si la máquina no tiene `git http-backend` o OpenSSH, el test lo dice y
 //! se salta. Lo que falta para validar contra GitHub y GitLab reales está
-//! en `docs/PLAN.md` (Fase 2).
+//! en `docs/HOSTING-E2E.md`.
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
