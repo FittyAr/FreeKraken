@@ -11,6 +11,7 @@ use freekraken_settings::{AiProvider, Settings, TerminalCursor, ThemeChoice};
 use freekraken_ui::ButtonHint as _;
 use freekraken_ui::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::setting::{
     AnySettingField, NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage,
@@ -19,8 +20,8 @@ use gpui::component::setting::{
 use gpui::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, AppContext as _, Axis, Context, Entity, IntoElement, ParentElement as _,
-    SharedString, Styled as _, div,
+    Anchor, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Subscription, div,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -111,14 +112,17 @@ impl Fields {
         })
     }
 
+    /// Campo de texto; `key` es la clave de su título.
     fn text(
         &self,
+        key: &str,
         get: fn(&Settings) -> Option<String>,
         set: fn(&mut Settings, Option<String>),
     ) -> SettingField<SharedString> {
         let read = self.read(get);
         let write = self.write(set);
-        SettingField::input(
+        text_field(
+            t(key),
             move |cx| read(cx).unwrap_or_default().into(),
             move |value: SharedString, cx| {
                 let value = value.trim();
@@ -169,6 +173,81 @@ fn described(key: &str, field: impl AnySettingField + 'static) -> SettingItem {
     SettingItem::new(t(key), field).description(t(&format!("{key}_hint")))
 }
 
+/// Texto de un campo de preferencias y el último valor guardado que se vio.
+struct TextFieldState {
+    input: Entity<InputState>,
+    saved: SharedString,
+    _subscription: Subscription,
+}
+
+/// Campo de texto. Lo que se guarda va sin espacios sobrantes (y las listas,
+/// normalizadas), así que no siempre es igual a lo escrito: el de gpui-kit
+/// pondría el valor guardado con cada tecla y borraría el espacio o la coma
+/// que se acaban de escribir. Aquí el texto solo se sustituye si el valor
+/// cambia por otro lado.
+fn text_field(
+    title: impl Into<SharedString>,
+    read: impl Fn(&App) -> SharedString + 'static,
+    write: impl Fn(SharedString, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let title = title.into();
+    let (read, write) = (Rc::new(read), Rc::new(write));
+    SettingField::render(move |render, window, cx| {
+        let saved = read(cx);
+        let key = format!(
+            "pref-text-{}-{}-{}",
+            render.page_ix(),
+            render.group_ix(),
+            render.item_ix()
+        );
+        let state = window.use_keyed_state(SharedString::from(key), cx, {
+            let (read, write, saved) = (read.clone(), write.clone(), saved.clone());
+            |window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(saved.clone()));
+                let subscription = cx.subscribe(
+                    &input,
+                    move |this: &mut TextFieldState, input, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            write(input.read(cx).value(), cx);
+                            this.saved = read(cx);
+                        }
+                    },
+                );
+                TextFieldState {
+                    input,
+                    saved,
+                    _subscription: subscription,
+                }
+            }
+        });
+        state.update(cx, |state, cx| {
+            if state.saved != saved {
+                state.saved = saved.clone();
+                state
+                    .input
+                    .update(cx, |input, cx| input.set_value(saved, window, cx));
+            }
+        });
+        div()
+            .debug_selector(|| "pref-text".into())
+            .map(|this| {
+                // El título ocupa hasta 3/5 del ancho: con los 16 rem de
+                // gpui-kit, el campo se saldría del panel.
+                if render.layout() == Axis::Vertical {
+                    this.w_full()
+                } else {
+                    this.w_56()
+                }
+            })
+            .child(
+                Input::new(&state.read(cx).input)
+                    .aria_label(title.clone())
+                    .disabled(render.is_disabled())
+                    .with_size(render.size()),
+            )
+    })
+}
+
 /// Desplegable de opciones. El de gpui-kit abre el menú alineado a la
 /// derecha del botón; cuando el campo ocupa todo el ancho (debajo del
 /// título) se abre alineado a la izquierda, justo debajo.
@@ -217,7 +296,13 @@ fn dropdown(
 fn agents_group(ws: &Entity<Workspace>, count: usize) -> SettingGroup {
     let field = |ix: usize, command: bool| {
         let (read, write) = (ws.clone(), ws.clone());
-        SettingField::input(
+        let title = if command {
+            "prefs.tools.agent_command"
+        } else {
+            "prefs.tools.agent_name"
+        };
+        text_field(
+            format!("{} {}", t(title), ix + 1),
             move |cx| {
                 read.read(cx)
                     .settings
@@ -453,11 +538,16 @@ impl Workspace {
                 SettingGroup::new()
                     .item(described(
                         "prefs.profile.avatar",
-                        f.text(|s| s.profile.avatar.clone(), |s, v| s.profile.avatar = v),
+                        f.text(
+                            "prefs.profile.avatar",
+                            |s| s.profile.avatar.clone(),
+                            |s, v| s.profile.avatar = v,
+                        ),
                     ))
                     .item(described(
                         "prefs.profile.git_name",
                         f.text(
+                            "prefs.profile.git_name",
                             |s| s.profile.git_name.clone(),
                             |s, v| s.profile.git_name = v,
                         ),
@@ -465,6 +555,7 @@ impl Workspace {
                     .item(described(
                         "prefs.profile.git_email",
                         f.text(
+                            "prefs.profile.git_email",
                             |s| s.profile.git_email.clone(),
                             |s, v| s.profile.git_email = v,
                         ),
@@ -582,6 +673,7 @@ impl Workspace {
                     .item(described(
                         "prefs.appearance.code_font",
                         f.text(
+                            "prefs.appearance.code_font",
                             |s| s.appearance.code_font_family.clone(),
                             |s, v| s.appearance.code_font_family = v,
                         ),
@@ -853,6 +945,7 @@ impl Workspace {
                     .item(described(
                         "prefs.git.protected",
                         f.text(
+                            "prefs.git.protected",
                             |s| {
                                 (!s.git.protected_branches.is_empty())
                                     .then(|| s.git.protected_branches.join(", "))
@@ -877,7 +970,11 @@ impl Workspace {
                     ))
                     .item(described(
                         "prefs.git.path",
-                        f.text(|s| s.git.git_path.clone(), |s, v| s.git.git_path = v),
+                        f.text(
+                            "prefs.git.path",
+                            |s| s.git.git_path.clone(),
+                            |s, v| s.git.git_path = v,
+                        ),
                     ))
                     .item(described(
                         "prefs.git.prune_gone",
@@ -913,6 +1010,7 @@ impl Workspace {
                     .item(described(
                         "prefs.git.spell_languages",
                         f.text(
+                            "prefs.git.spell_languages",
                             |s| {
                                 (!s.git.spell_languages.is_empty())
                                     .then(|| s.git.spell_languages.join(", "))
@@ -973,7 +1071,11 @@ impl Workspace {
                     ))
                     .item(described(
                         "prefs.network.proxy_url",
-                        f.text(|s| s.git.proxy_url.clone(), |s, v| s.git.proxy_url = v),
+                        f.text(
+                            "prefs.network.proxy_url",
+                            |s| s.git.proxy_url.clone(),
+                            |s, v| s.git.proxy_url = v,
+                        ),
                     ))
                     .item(described(
                         "prefs.network.credential_manager",
@@ -1017,6 +1119,7 @@ impl Workspace {
                     .item(described(
                         "prefs.hosting.github_client",
                         f.text(
+                            "prefs.hosting.github_client",
                             |s| s.hosting.github_client_id.clone(),
                             |s, v| s.hosting.github_client_id = v,
                         ),
@@ -1024,6 +1127,7 @@ impl Workspace {
                     .item(described(
                         "prefs.hosting.gitlab_client",
                         f.text(
+                            "prefs.hosting.gitlab_client",
                             |s| s.hosting.gitlab_client_id.clone(),
                             |s, v| s.hosting.gitlab_client_id = v,
                         ),
@@ -1031,6 +1135,7 @@ impl Workspace {
                     .item(described(
                         "prefs.hosting.azure_client",
                         f.text(
+                            "prefs.hosting.azure_client",
                             |s| s.hosting.azure_client_id.clone(),
                             |s, v| s.hosting.azure_client_id = v,
                         ),
@@ -1038,6 +1143,7 @@ impl Workspace {
                     .item(described(
                         "prefs.hosting.bitbucket_client",
                         f.text(
+                            "prefs.hosting.bitbucket_client",
                             |s| s.hosting.bitbucket_client_id.clone(),
                             |s, v| s.hosting.bitbucket_client_id = v,
                         ),
@@ -1045,6 +1151,7 @@ impl Workspace {
                     .item(described(
                         "prefs.hosting.bitbucket_secret",
                         f.text(
+                            "prefs.hosting.bitbucket_secret",
                             |s| s.hosting.bitbucket_client_secret.clone(),
                             |s, v| s.hosting.bitbucket_client_secret = v,
                         ),
@@ -1124,7 +1231,11 @@ impl Workspace {
                     }))
                     .item(described(
                         "prefs.tools.editor_custom",
-                        f.text(|s| s.tools.editor.clone(), |s, v| s.tools.editor = v),
+                        f.text(
+                            "prefs.tools.editor_custom",
+                            |s| s.tools.editor.clone(),
+                            |s, v| s.tools.editor = v,
+                        ),
                     ))
                     .item(item("prefs.tools.terminal", {
                         let ids: Vec<String> =
@@ -1161,7 +1272,11 @@ impl Workspace {
                     }))
                     .item(described(
                         "prefs.tools.terminal_custom",
-                        f.text(|s| s.tools.terminal.clone(), |s, v| s.tools.terminal = v),
+                        f.text(
+                            "prefs.tools.terminal_custom",
+                            |s| s.tools.terminal.clone(),
+                            |s, v| s.tools.terminal = v,
+                        ),
                     )),
             )
             .group(agents_group(&cx.entity(), self.settings.tools.agents.len()))
@@ -1170,7 +1285,11 @@ impl Workspace {
                     .title(t("prefs.terminal.title"))
                     .item(described(
                         "prefs.terminal.shell",
-                        f.text(|s| s.terminal.shell.clone(), |s, v| s.terminal.shell = v),
+                        f.text(
+                            "prefs.terminal.shell",
+                            |s| s.terminal.shell.clone(),
+                            |s, v| s.terminal.shell = v,
+                        ),
                     ))
                     .item(item(
                         "prefs.terminal.font_size",
@@ -1200,6 +1319,7 @@ impl Workspace {
                     .item(described(
                         "prefs.terminal.font_family",
                         f.text(
+                            "prefs.terminal.font_family",
                             |s| s.terminal.font_family.clone(),
                             |s, v| s.terminal.font_family = v,
                         ),
@@ -1266,11 +1386,19 @@ impl Workspace {
                     ))
                     .item(described(
                         "prefs.ai.model",
-                        f.text(|s| s.ai.model.clone(), |s, v| s.ai.model = v),
+                        f.text(
+                            "prefs.ai.model",
+                            |s| s.ai.model.clone(),
+                            |s, v| s.ai.model = v,
+                        ),
                     ))
                     .item(described(
                         "prefs.ai.base_url",
-                        f.text(|s| s.ai.base_url.clone(), |s, v| s.ai.base_url = v),
+                        f.text(
+                            "prefs.ai.base_url",
+                            |s| s.ai.base_url.clone(),
+                            |s, v| s.ai.base_url = v,
+                        ),
                     ))
                     .item(item(
                         "prefs.ai.key",
@@ -1280,7 +1408,11 @@ impl Workspace {
                     ))
                     .item(described(
                         "prefs.ai.instructions",
-                        f.text(|s| s.ai.instructions.clone(), |s, v| s.ai.instructions = v),
+                        f.text(
+                            "prefs.ai.instructions",
+                            |s| s.ai.instructions.clone(),
+                            |s, v| s.ai.instructions = v,
+                        ),
                     )),
             )
             .group(
@@ -1290,6 +1422,7 @@ impl Workspace {
                     .item(item(
                         "prefs.ai.model_commit",
                         f.text(
+                            "prefs.ai.model_commit",
                             |s| s.ai.models.commit_message.clone(),
                             |s, v| s.ai.models.commit_message = v,
                         ),
@@ -1297,6 +1430,7 @@ impl Workspace {
                     .item(item(
                         "prefs.ai.model_explain",
                         f.text(
+                            "prefs.ai.model_explain",
                             |s| s.ai.models.explain.clone(),
                             |s, v| s.ai.models.explain = v,
                         ),
@@ -1304,6 +1438,7 @@ impl Workspace {
                     .item(item(
                         "prefs.ai.model_pull_request",
                         f.text(
+                            "prefs.ai.model_pull_request",
                             |s| s.ai.models.pull_request.clone(),
                             |s, v| s.ai.models.pull_request = v,
                         ),
@@ -1311,6 +1446,7 @@ impl Workspace {
                     .item(item(
                         "prefs.ai.model_compose",
                         f.text(
+                            "prefs.ai.model_compose",
                             |s| s.ai.models.compose.clone(),
                             |s, v| s.ai.models.compose = v,
                         ),
@@ -1318,6 +1454,7 @@ impl Workspace {
                     .item(item(
                         "prefs.ai.model_conflicts",
                         f.text(
+                            "prefs.ai.model_conflicts",
                             |s| s.ai.models.conflicts.clone(),
                             |s, v| s.ai.models.conflicts = v,
                         ),
@@ -1381,6 +1518,7 @@ impl Workspace {
                     .item(described(
                         "prefs.plugins.registry",
                         f.text(
+                            "prefs.plugins.registry",
                             |s| s.plugins.registry.clone(),
                             |s, v| s.plugins.registry = v,
                         ),
@@ -1483,7 +1621,11 @@ impl Workspace {
                     ))
                     .item(described(
                         "prefs.updates.repo",
-                        f.text(|s| s.updates.repo.clone(), |s, v| s.updates.repo = v),
+                        f.text(
+                            "prefs.updates.repo",
+                            |s| s.updates.repo.clone(),
+                            |s, v| s.updates.repo = v,
+                        ),
                     )),
             )
             .group(
@@ -1583,7 +1725,75 @@ mod tests {
         AiProvider, AvatarStyle, Density, DiffLayout, PullStrategy, TerminalCursor, ThemeChoice,
     };
 
-    use super::{variant_from, variant_key};
+    use gpui::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
+    use gpui::{
+        AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div,
+    };
+
+    use super::{text_field, variant_from, variant_key};
+
+    /// Pantalla con un campo que guarda una lista separada por comas.
+    struct ListPage {
+        saved: gpui::Entity<Vec<String>>,
+    }
+
+    impl Render for ListPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (read, write) = (self.saved.clone(), self.saved.clone());
+            let field = text_field(
+                "Lista",
+                move |cx| read.read(cx).join(", ").into(),
+                move |value, cx| {
+                    write.update(cx, |list, cx| {
+                        *list = value
+                            .split(',')
+                            .map(|v| v.trim().to_owned())
+                            .filter(|v| !v.is_empty())
+                            .collect();
+                        cx.notify();
+                    });
+                },
+            );
+            div().size_full().child(
+                Settings::new("test").page(
+                    SettingPage::new("Página")
+                        .group(SettingGroup::new().item(SettingItem::new("Lista", field))),
+                ),
+            )
+        }
+    }
+
+    /// Lo guardado va normalizado, pero lo que se escribe no se toca:
+    /// si no, no se podría escribir un espacio ni una coma.
+    #[gpui::test]
+    fn text_fields_keep_spaces_and_commas_while_typing(cx: &mut TestAppContext) {
+        cx.update(freekraken_ui::init);
+        let saved = cx.new(|_| Vec::<String>::new());
+        let for_view = saved.clone();
+        let (_, cx) = cx.add_window_view(move |_, cx| {
+            cx.observe(&for_view, |_, _, cx| cx.notify()).detach();
+            ListPage { saved: for_view }
+        });
+        cx.run_until_parked();
+        let field = cx.debug_bounds("pref-text").unwrap();
+        cx.simulate_click(field.center(), Modifiers::default());
+        // Tecla a tecla, dibujando entre una y otra.
+        for key in "una rama, dos,".chars() {
+            cx.simulate_input(&key.to_string());
+            cx.run_until_parked();
+        }
+        saved.read_with(cx, |list, _| assert_eq!(*list, ["una rama", "dos"]));
+        // Un cambio desde fuera sí se ve en el campo.
+        saved.update(cx, |list, cx| {
+            *list = vec!["otra".into()];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_input("s");
+        cx.run_until_parked();
+        saved.read_with(cx, |list, _| assert_eq!(*list, ["otras"]));
+    }
 
     /// Las claves de las listas desplegables son las que serde escribe en
     /// `settings.toml`.

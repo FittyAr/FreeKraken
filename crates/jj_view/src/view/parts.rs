@@ -540,7 +540,7 @@ impl JjView {
         });
         let path = path.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(files))) = chosen.await else {
+            let Some(files) = freekraken_ui::picked(chosen, cx).await else {
                 return;
             };
             let Some(file) = files.into_iter().next() else {

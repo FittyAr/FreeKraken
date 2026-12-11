@@ -165,12 +165,6 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
     let (file_writer, file_guard) = tracing_appender::non_blocking(appender);
 
     let mut layers: Vec<BoxedLayer> = Vec::new();
-    layers.push(
-        tracing_subscriber::fmt::layer()
-            .with_writer(std::io::stderr)
-            .with_target(true)
-            .boxed(),
-    );
     let file_layer = tracing_subscriber::fmt::layer()
         .with_writer(file_writer)
         .with_ansi(false);
@@ -179,6 +173,14 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> {
     } else {
         file_layer.boxed()
     });
+    // Después del archivo: los campos de un span los da formato la primera
+    // capa y los comparten todas, y los de la consola llevan colores.
+    layers.push(
+        tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_target(true)
+            .boxed(),
+    );
     if let Some(sink) = config.activity_sink {
         layers.push(ActivityLayer::new(BoxedSink(sink)).boxed());
     }

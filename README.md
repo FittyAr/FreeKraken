@@ -33,7 +33,7 @@ irm https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.ps
 
 - Rust (la versión se fija en `rust-toolchain.toml`; `rustup` la instala sola).
 - `git` ≥ 2.45.
-- Linux: `clang`, `fontconfig`, `wayland`, `libxkbcommon`, `libx11`/`libxcb`, `vulkan-icd-loader` y un driver Vulkan.
+- Linux: `clang`, `fontconfig`, `wayland`, `libxkbcommon`, `libx11`/`libxcb`, `vulkan-icd-loader` y un driver Vulkan. Para elegir carpetas y archivos, `xdg-desktop-portal` con el portal del escritorio (`-gtk`, `-kde`…).
 - macOS (sin builds publicadas hasta la 1.0): Xcode y sus herramientas de línea de comandos.
 - Windows: MSVC (Visual Studio 2022 con el workload de C++).
 

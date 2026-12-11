@@ -88,6 +88,14 @@ pub fn viewport_span(visible: &Range<f32>, total: usize, height: f32) -> Option<
     Some((top.min(height - span), span))
 }
 
+/// Si la parte visible es la lista entera: entonces no hay nada que ubicar,
+/// y las marcas de tan pocas filas serían bloques enormes.
+pub fn shows_all(visible: &Range<f32>, total: usize) -> bool {
+    #[allow(clippy::cast_precision_loss, reason = "número de filas")]
+    let total = total as f32;
+    visible.start < 0.5 && visible.end >= total
+}
+
 /// Fila bajo la posición `y` de una franja de alto `height`.
 pub fn row_at(y: f32, total: usize, height: f32) -> usize {
     if total == 0 || height <= 0.0 {
@@ -166,7 +174,11 @@ pub fn minimap_live(
                     paint_bounds.set(Some(b));
                     let height = f32::from(b.size.height);
                     let width = b.size.width;
-                    if let Some((y, h)) = visible().and_then(|v| viewport_span(&v, total, height)) {
+                    let visible = visible();
+                    if visible.as_ref().is_some_and(|v| shows_all(v, total)) {
+                        return;
+                    }
+                    if let Some((y, h)) = visible.and_then(|v| viewport_span(&v, total, height)) {
                         window.paint_quad(fill(
                             Bounds::new(point(b.left(), b.top() + px(y)), size(width, px(h))),
                             colors.viewport,
@@ -207,6 +219,14 @@ mod tests {
             color: if strong { white() } else { black() },
             strong,
         }
+    }
+
+    #[test]
+    fn a_list_that_fits_needs_no_minimap() {
+        assert!(shows_all(&(0.0..30.0), 4));
+        assert!(shows_all(&(0.0..4.0), 4));
+        assert!(!shows_all(&(0.0..30.0), 31));
+        assert!(!shows_all(&(1.0..31.0), 31));
     }
 
     #[test]

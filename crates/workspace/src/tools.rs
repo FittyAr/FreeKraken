@@ -47,6 +47,29 @@ pub(crate) fn preferred_app(kind: AppKind, choice: Option<&str>) -> Option<Exter
     }
 }
 
+/// Opciones de una terminal con el shell en `cwd`, según las preferencias.
+fn terminal_options(
+    settings: &freekraken_settings::TerminalSettings,
+    cwd: PathBuf,
+) -> TerminalOptions {
+    TerminalOptions {
+        cwd,
+        shell: settings.shell.clone(),
+        font_size: settings.font_size.clamp(8.0, 32.0),
+        line_height: settings.line_height.clamp(1.0, 2.0),
+        scrollback: usize::try_from(settings.scrollback).unwrap_or(10_000),
+        announce_output: settings.announce_output,
+        command: None,
+        font_family: settings.font_family.clone(),
+        cursor: match settings.cursor {
+            freekraken_settings::TerminalCursor::Block => CursorShape::Block,
+            freekraken_settings::TerminalCursor::Bar => CursorShape::Bar,
+            freekraken_settings::TerminalCursor::Underline => CursorShape::Underline,
+        },
+        shell_after_command: false,
+    }
+}
+
 impl Workspace {
     fn active_root(&self, cx: &gpui::App) -> Option<PathBuf> {
         Some(self.active_tab()?.repo.read(cx).path().to_path_buf())
@@ -414,6 +437,16 @@ impl Workspace {
         }
     }
 
+    /// Aplica las preferencias de la terminal a las que ya están abiertas.
+    pub(crate) fn restyle_terminals(&self, cx: &mut Context<Self>) {
+        for slot in self.tabs.iter().flat_map(|t| &t.terminals) {
+            slot.view.update(cx, |view, cx| {
+                let options = terminal_options(&self.settings.terminal, PathBuf::new());
+                view.restyle(&options, cx);
+            });
+        }
+    }
+
     /// Abre una terminal en la pestaña `ix` y la muestra. Con `agent`
     /// (nombre y programa con sus argumentos), lanza ese programa en lugar
     /// del shell.
@@ -426,22 +459,12 @@ impl Workspace {
     ) {
         let Some(tab) = self.tabs.get(ix) else { return };
         let (agent, command) = agent.unzip();
+        let cwd = tab.repo.read(cx).path().to_path_buf();
         let options = TerminalOptions {
-            cwd: tab.repo.read(cx).path().to_path_buf(),
-            shell: self.settings.terminal.shell.clone(),
-            font_size: self.settings.terminal.font_size.clamp(8.0, 32.0),
-            line_height: self.settings.terminal.line_height.clamp(1.0, 2.0),
-            scrollback: usize::try_from(self.settings.terminal.scrollback).unwrap_or(10_000),
-            announce_output: self.settings.terminal.announce_output,
             // Al terminar el agente, la terminal sigue con el shell.
             shell_after_command: command.is_some(),
             command,
-            font_family: self.settings.terminal.font_family.clone(),
-            cursor: match self.settings.terminal.cursor {
-                freekraken_settings::TerminalCursor::Block => CursorShape::Block,
-                freekraken_settings::TerminalCursor::Bar => CursorShape::Bar,
-                freekraken_settings::TerminalCursor::Underline => CursorShape::Underline,
-            },
+            ..terminal_options(&self.settings.terminal, cwd)
         };
         let spawn = self.services.spawn_shells;
         let repo = tab.repo.downgrade();

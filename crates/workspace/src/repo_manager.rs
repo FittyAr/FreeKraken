@@ -328,7 +328,7 @@ impl Workspace {
             prompt: Some(t("home.locate").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = picked.await else {
+            let Some(mut paths) = freekraken_ui::picked(picked, cx).await else {
                 return;
             };
             let Some(path) = paths.pop() else { return };

@@ -158,14 +158,21 @@ impl Workspace {
             // oculta), el foco vuelve al workspace: sin él, los atajos salen
             // de la raíz de la ventana y no llegan a ningún manejador. Se
             // espera a que el diálogo termine de cerrarse, porque él mismo
-            // devuelve el foco a lo que lo tenía antes.
+            // devuelve el foco a lo que lo tenía antes. Lo que desapareció
+            // puede seguir vivo fuera de la vista (el filtro de un panel
+            // oculto, la búsqueda de las preferencias) y constar como
+            // enfocado: también cuenta como perdido.
             cx.on_focus_lost(window, |_, window, cx| {
+                let lost = window.focused(cx);
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(400))
                         .await;
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if window.focused(cx).is_none() {
+                        let focused = window.focused(cx);
+                        let still_lost =
+                            focused == lost && !this.focus_handle.contains_focused(window, cx);
+                        if focused.is_none() || still_lost {
                             window.focus(&this.focus_handle, cx);
                         }
                     });
@@ -436,6 +443,7 @@ impl Workspace {
         }
         let profile_changed = settings.profile != self.settings.profile;
         let git_changed = settings.git != self.settings.git;
+        let terminal_changed = settings.terminal != self.settings.terminal;
         let want_shell = settings.git.login_shell_env && !self.settings.git.login_shell_env;
         if settings.plugins != self.settings.plugins
             || settings.general.locale != self.settings.general.locale
@@ -443,6 +451,9 @@ impl Workspace {
             self.plugins_settings_changed(&settings, cx);
         }
         self.settings = settings;
+        if terminal_changed {
+            self.restyle_terminals(cx);
+        }
         if profile_changed {
             self.apply_profile_identity(cx);
         }

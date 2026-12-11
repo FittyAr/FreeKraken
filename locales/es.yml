@@ -283,6 +283,8 @@ graph:
   progress_conflicts_other: "%{name} a medias: %{count} archivos en conflicto"
 
 errors:
+  file_picker: "No se pudo abrir el selector de archivos: %{error}"
+  file_picker_linux: "No se pudo abrir el selector de archivos. Comprueba que están instalados xdg-desktop-portal y el portal de tu escritorio (%{error})"
   not_a_repo: "%{path} no es un repositorio Git"
   open_failed: "No se pudo abrir %{path}: %{error}"
   restore_failed: "No se pudo restaurar %{path}: %{error}"

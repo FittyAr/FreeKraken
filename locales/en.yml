@@ -283,6 +283,8 @@ graph:
   progress_conflicts_other: "%{name} in progress: %{count} conflicted files"
 
 errors:
+  file_picker: "The file picker could not be opened: %{error}"
+  file_picker_linux: "The file picker could not be opened. Check that xdg-desktop-portal and the portal for your desktop are installed (%{error})"
   not_a_repo: "%{path} is not a Git repository"
   open_failed: "Could not open %{path}: %{error}"
   restore_failed: "Could not restore %{path}: %{error}"

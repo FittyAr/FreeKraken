@@ -6,12 +6,14 @@
 
 mod a11y;
 mod assets;
+mod file_picker;
 mod minimap;
 mod palette;
 mod theme;
 
 pub use a11y::ButtonHint;
 pub use assets::{AppIcons, FreeKrakenAssets, logo_path};
+pub use file_picker::picked;
 pub use gpui_kit;
 pub use gpui_kit::assets::IconName;
 pub use minimap::{

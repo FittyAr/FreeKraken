@@ -106,6 +106,8 @@ pub(crate) fn format_duration(ms: i64) -> String {
 fn shareable_settings(settings: &Settings) -> Settings {
     let mut git = settings.git.clone();
     git.proxy_url = None;
+    git.git_path = None;
+    git.protected_branches.clear();
     let mut privacy = settings.privacy.clone();
     privacy.collector_dsn = None;
     let mut updates = settings.updates.clone();
@@ -231,7 +233,7 @@ impl Workspace {
         );
         let chosen = cx.prompt_for_new_path(&dir, Some(name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else {
+            let Some(path) = freekraken_ui::picked(chosen, cx).await else {
                 return;
             };
             let result = cx
@@ -538,12 +540,14 @@ mod tests {
     fn the_support_settings_have_nothing_personal() {
         let mut settings = Settings::default();
         settings.git.proxy_url = Some("http://ana:clave@proxy".into());
+        settings.git.git_path = Some("/home/ana/bin/git".into());
+        settings.git.protected_branches = vec!["cliente-secreto".into()];
         settings.profile.git_name = Some("Ana".into());
         settings.tools.editor = Some("/home/ana/bin/ed".into());
         settings.diff.wrap = true;
         let text = freekraken_settings::to_toml(&shareable_settings(&settings)).unwrap();
         assert!(text.contains("wrap = true"), "{text}");
-        for personal in ["Ana", "ana:clave", "/home/ana"] {
+        for personal in ["Ana", "ana:clave", "/home/ana", "cliente-secreto"] {
             assert!(!text.contains(personal), "{text}");
         }
     }

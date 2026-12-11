@@ -289,7 +289,7 @@ impl NewRepoForm {
             prompt: Some(t("init.prompt").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = freekraken_ui::picked(paths, cx).await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {

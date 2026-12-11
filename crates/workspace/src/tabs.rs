@@ -1117,7 +1117,7 @@ impl Workspace {
             prompt: Some(t("empty.open").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = freekraken_ui::picked(paths, cx).await {
                 let _ = this.update_in(cx, |this, window, cx| this.open_paths(paths, window, cx));
             }
         })

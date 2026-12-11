@@ -318,7 +318,7 @@ impl TerminalView {
                 enabled: options.announce_output,
                 ..Speech::default()
             },
-            font_family: options.font_family.clone().filter(|f| !f.trim().is_empty()),
+            font_family: family(options),
             cursor_shape: options.cursor,
             words: None,
             completions: Vec::new(),
@@ -348,7 +348,7 @@ impl TerminalView {
                 enabled: options.announce_output,
                 ..Speech::default()
             },
-            font_family: options.font_family.clone().filter(|f| !f.trim().is_empty()),
+            font_family: family(options),
             cursor_shape: options.cursor,
             words: None,
             completions: Vec::new(),
@@ -434,6 +434,33 @@ impl TerminalView {
             pid,
             events,
         })
+    }
+
+    /// Aplica a una terminal abierta lo que no depende del programa: letra,
+    /// interlineado, cursor, historial y lector de pantalla.
+    pub fn restyle(&mut self, options: &TerminalOptions, cx: &mut Context<Self>) {
+        self.font_size = options.font_size;
+        self.line_ratio = options.line_height;
+        self.font_family = family(options);
+        self.cursor_shape = options.cursor;
+        self.speech.enabled = options.announce_output;
+        if options.scrollback != self.options.scrollback
+            && let Some(session) = &self.session
+        {
+            session.term.lock().set_options(Config {
+                scrolling_history: options.scrollback,
+                ..Config::default()
+            });
+        }
+        // Los mismos valores valen para el shell que sigue a un programa.
+        self.options = TerminalOptions {
+            cwd: self.options.cwd.clone(),
+            shell: self.options.shell.clone(),
+            command: self.options.command.clone(),
+            shell_after_command: self.options.shell_after_command,
+            ..options.clone()
+        };
+        cx.notify();
     }
 
     /// Ramas, etiquetas y remotos que ofrece Ctrl+Espacio tras `git`.
@@ -1067,6 +1094,11 @@ fn announcement_text(said: &a11y::Announcement) -> String {
     }
 }
 
+/// Familia elegida, si no está en blanco.
+fn family(options: &TerminalOptions) -> Option<String> {
+    options.font_family.clone().filter(|f| !f.trim().is_empty())
+}
+
 fn line_height(font_size: f32, ratio: f32) -> f32 {
     (font_size * ratio).round()
 }
@@ -1296,6 +1328,7 @@ fn overlays(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::AppContext as _;
 
     fn options(cwd: &str) -> TerminalOptions {
         TerminalOptions {
@@ -1310,6 +1343,35 @@ mod tests {
             cursor: CursorShape::Block,
             shell_after_command: false,
         }
+    }
+
+    /// Las preferencias cambian una terminal abierta sin tocar lo que corre
+    /// en ella.
+    #[gpui_kit::test]
+    fn an_open_terminal_follows_the_preferences(cx: &mut gpui_kit::TestAppContext) {
+        let first = TerminalOptions {
+            command: Some(vec!["agente".into()]),
+            shell_after_command: true,
+            ..options("/repo")
+        };
+        let view = cx.update(|cx| cx.new(|cx| TerminalView::without_shell(&first, cx)));
+        let next = TerminalOptions {
+            font_size: 16.0,
+            line_height: 1.8,
+            font_family: Some("  ".into()),
+            cursor: CursorShape::Bar,
+            ..options("")
+        };
+        view.update(cx, |view, cx| {
+            view.restyle(&next, cx);
+            assert!((view.font_size - 16.0).abs() < f32::EPSILON);
+            assert!((view.line_ratio - 1.8).abs() < f32::EPSILON);
+            assert_eq!(view.font_family, None);
+            assert_eq!(view.cursor_shape, CursorShape::Bar);
+            assert_eq!(view.options.cwd, first.cwd);
+            assert_eq!(view.options.command, first.command);
+            assert!(view.options.shell_after_command);
+        });
     }
 
     #[test]

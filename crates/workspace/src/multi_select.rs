@@ -316,7 +316,7 @@ impl Workspace {
         };
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(file))) = chosen.await else {
+            let Some(file) = freekraken_ui::picked(chosen, cx).await else {
                 return;
             };
             let result = cx

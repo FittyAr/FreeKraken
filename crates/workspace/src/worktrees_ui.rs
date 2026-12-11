@@ -204,7 +204,7 @@ impl Workspace {
             prompt: Some(t("worktree.move_prompt").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(dirs))) = chosen.await else {
+            let Some(dirs) = freekraken_ui::picked(chosen, cx).await else {
                 return;
             };
             let Some(dir) = dirs.into_iter().next() else {

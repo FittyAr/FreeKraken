@@ -1301,6 +1301,28 @@ fn toolbar_buttons_work_when_nothing_has_focus(cx: &mut TestAppContext) {
     assert!(h.cx.update(|window, cx| window.focused(cx).is_some()));
 }
 
+/// Ocultar el panel donde se está escribiendo no deja sin atajos.
+#[gpui::test]
+fn shortcuts_work_after_hiding_the_focused_panel(cx: &mut TestAppContext) {
+    let repo = sample_repo("foco");
+    let h = open(cx);
+    let ws = h.workspace.clone();
+    let path = repo.path().to_path_buf();
+    ws.update_in(h.cx, |w, window, cx| w.open_paths(vec![path], window, cx));
+    h.cx.run_until_parked();
+
+    h.cx.dispatch_action(freekraken_workspace::actions::FocusFilter);
+    h.cx.run_until_parked();
+    let filter = h.cx.update(|window, cx| window.focused(cx));
+    h.cx.dispatch_action(ToggleLeftPanel);
+    h.cx.run_until_parked();
+    h.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    h.cx.run_until_parked();
+    let focused = h.cx.update(|window, cx| window.focused(cx));
+    assert!(focused.is_some() && focused != filter);
+}
+
 #[gpui::test]
 fn interactive_rebase_stops_to_edit_and_continues_from_the_banner(cx: &mut TestAppContext) {
     use freekraken_repo_state::{Operation, RebaseAction, RebaseStep};

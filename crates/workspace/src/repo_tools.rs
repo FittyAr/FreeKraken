@@ -796,7 +796,7 @@ impl Workspace {
         let dir = repo.path().to_path_buf();
         let chosen = cx.prompt_for_new_path(&dir, Some(&format!("{}.patch", oid.short(7))));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(file))) = chosen.await else {
+            let Some(file) = freekraken_ui::picked(chosen, cx).await else {
                 return;
             };
             let result = cx
@@ -831,7 +831,7 @@ impl Workspace {
             prompt: Some(t("patch.apply").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = freekraken_ui::picked(paths, cx).await else {
                 return;
             };
             if let Some(file) = paths.into_iter().next() {
