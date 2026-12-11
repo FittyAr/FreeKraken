@@ -86,6 +86,8 @@ pub struct RepoSnapshot {
     pub working: Arc<WorkingStatus>,
     pub items: Vec<GraphItem>,
     pub rows: Vec<Row>,
+    /// Carriles máximos entre las filas cargadas (se pide en cada dibujo).
+    lanes: u16,
     /// Para cada fila, la etiqueta de la rama más cercana desde la que se
     /// llega a ella por primeros padres (índice en `owner_labels`). Sirve para
     /// las etiquetas fantasma (GRAPH-09) y el resaltado de rama (GRAPH-10).
@@ -163,6 +165,7 @@ impl RepoSnapshot {
             status,
             working,
             items,
+            lanes: widest(&rows),
             rows,
             owners,
             owner_labels,
@@ -213,8 +216,12 @@ impl RepoSnapshot {
 
     /// Carriles máximos entre las filas cargadas.
     pub fn max_width(&self) -> u16 {
-        self.rows.iter().map(|r| r.width).max().unwrap_or(0)
+        self.lanes
     }
+}
+
+fn widest(rows: &[Row]) -> u16 {
+    rows.iter().map(|r| r.width).max().unwrap_or(0)
 }
 
 /// Opciones de construcción.
@@ -316,6 +323,7 @@ fn build(
         status,
         working,
         items,
+        lanes: widest(&rows),
         rows,
         owners,
         owner_labels,

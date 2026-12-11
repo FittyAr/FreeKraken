@@ -123,41 +123,37 @@ impl AuthorGroup {
 pub fn author_groups(items: &[GraphItem], limit: usize) -> (Vec<AuthorGroup>, Vec<AuthorGroup>) {
     let all = authors(items, usize::MAX);
     let mut people: Vec<AuthorGroup> = Vec::new();
+    let mut domains: Vec<AuthorGroup> = Vec::new();
+    // Posición de cada grupo en su lista: con decenas de miles de autores,
+    // buscarla recorriendo la lista sería cuadrático.
+    let mut people_ix: HashMap<String, usize> = HashMap::new();
+    let mut domains_ix: HashMap<String, usize> = HashMap::new();
+    let add = |groups: &mut Vec<AuthorGroup>,
+               index: &mut HashMap<String, usize>,
+               key: String,
+               label: String,
+               author: &AuthorCount,
+               domain: bool| {
+        let ix = *index.entry(key).or_insert_with(|| {
+            groups.push(AuthorGroup {
+                label,
+                emails: Vec::new(),
+                commits: 0,
+                domain,
+            });
+            groups.len() - 1
+        });
+        groups[ix].emails.push(author.email.clone());
+        groups[ix].commits += author.commits;
+    };
     for author in &all {
         let key = author.name.trim().to_lowercase();
-        match people
-            .iter_mut()
-            .find(|p| p.label.trim().to_lowercase() == key)
-        {
-            Some(person) => {
-                person.emails.push(author.email.clone());
-                person.commits += author.commits;
-            }
-            None => people.push(AuthorGroup {
-                label: author.name.clone(),
-                emails: vec![author.email.clone()],
-                commits: author.commits,
-                domain: false,
-            }),
-        }
-    }
-    let mut domains: Vec<AuthorGroup> = Vec::new();
-    for author in &all {
-        let Some((_, domain)) = author.email.rsplit_once('@') else {
-            continue;
-        };
-        let label = format!("@{domain}");
-        match domains.iter_mut().find(|d| d.label == label) {
-            Some(group) => {
-                group.emails.push(author.email.clone());
-                group.commits += author.commits;
-            }
-            None => domains.push(AuthorGroup {
-                label,
-                emails: vec![author.email.clone()],
-                commits: author.commits,
-                domain: true,
-            }),
+        let name = author.name.clone();
+        add(&mut people, &mut people_ix, key, name, author, false);
+        if let Some((_, domain)) = author.email.rsplit_once('@') {
+            let label = format!("@{domain}");
+            let key = label.clone();
+            add(&mut domains, &mut domains_ix, key, label, author, true);
         }
     }
     domains.retain(|d| d.emails.len() > 1);

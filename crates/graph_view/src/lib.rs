@@ -372,6 +372,12 @@ pub struct GraphView {
     current_match: Option<usize>,
     /// Persona o dominio filtrado.
     author: Option<AuthorGroup>,
+    /// Personas y dominios que se ofrecen en el filtro. Se calculan en
+    /// segundo plano cuando cambia el historial.
+    authors: Arc<(Vec<AuthorGroup>, Vec<AuthorGroup>)>,
+    authors_task: Option<Task<()>>,
+    /// Filas de HEAD y de la selección, para no buscarlas en cada dibujo.
+    marked_rows: std::cell::RefCell<Option<MarkedRows>>,
     hovered_row: Option<usize>,
     /// El usuario descartó la propuesta de generar el commit-graph.
     commit_graph_dismissed: bool,
@@ -390,6 +396,14 @@ pub struct GraphView {
     unpublished: Arc<std::collections::HashSet<freekraken_git::Oid>>,
     remote_tags: Option<Arc<std::collections::BTreeSet<String>>>,
     _subscriptions: [Subscription; 3],
+}
+
+/// Filas que marca el minimapa en un historial y con una selección.
+struct MarkedRows {
+    snapshot: std::sync::Weak<RepoSnapshot>,
+    selected: Option<NodeId>,
+    head_row: Option<usize>,
+    selected_row: Option<usize>,
 }
 
 impl EventEmitter<GraphViewEvent> for GraphView {}
@@ -412,6 +426,7 @@ impl GraphView {
                 }
                 RepoEvent::SnapshotChanged | RepoEvent::WorktreesChanged => {
                     this.refresh_matches(cx);
+                    this.refresh_authors(cx);
                     cx.notify();
                 }
                 RepoEvent::DetailChanged | RepoEvent::HighlightChanged => cx.notify(),
@@ -434,7 +449,7 @@ impl GraphView {
             ),
             cx.observe(&avatars, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut this = Self {
             repo,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -448,6 +463,9 @@ impl GraphView {
             deep_search: None,
             current_match: None,
             author: None,
+            authors: Arc::default(),
+            authors_task: None,
+            marked_rows: std::cell::RefCell::default(),
             hovered_row: None,
             commit_graph_dismissed: false,
             row_menu: None,
@@ -460,11 +478,23 @@ impl GraphView {
             remote_tags: None,
             avatars,
             _subscriptions: subscriptions,
-        }
+        };
+        this.refresh_authors(cx);
+        this
     }
 
     pub fn repo(&self) -> &Entity<Repository> {
         &self.repo
+    }
+
+    /// Filas a la vista (con decimales), o `None` antes del primer dibujo.
+    pub fn visible_rows(&self) -> Option<std::ops::Range<f32>> {
+        let state = self.scroll.0.borrow();
+        let base = &state.base_handle;
+        let height = f32::from(base.bounds().size.height);
+        let row = f32::from(self.row_height).max(1.0);
+        let first = -f32::from(base.offset().y) / row;
+        (height > 0.0).then(|| first..first + height / row)
     }
 
     pub fn set_row_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
@@ -741,6 +771,52 @@ impl GraphView {
     /// ¿Hay una búsqueda profunda en curso?
     pub fn is_searching(&self) -> bool {
         self.deep_search.is_some()
+    }
+
+    /// Recalcula en segundo plano los autores que ofrece el filtro. Hasta
+    /// que termina se ven los anteriores.
+    fn refresh_authors(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.repo.read(cx).snapshot().cloned() else {
+            return;
+        };
+        let groups = cx
+            .background_spawn(async move { search::author_groups(&snapshot.items, AUTHOR_LIMIT) });
+        self.authors_task = Some(cx.spawn(async move |this, cx| {
+            let groups = groups.await;
+            let _ = this.update(cx, |this, cx| {
+                this.authors = Arc::new(groups);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Filas de HEAD y de la selección en `snapshot`.
+    fn marked_rows(
+        &self,
+        snapshot: &Arc<RepoSnapshot>,
+        selected: Option<NodeId>,
+    ) -> (Option<usize>, Option<usize>) {
+        let mut cache = self.marked_rows.borrow_mut();
+        if let Some(rows) = cache.as_ref()
+            && std::ptr::eq(rows.snapshot.as_ptr(), Arc::as_ptr(snapshot))
+            && rows.selected == selected
+        {
+            return (rows.head_row, rows.selected_row);
+        }
+        let head_row = snapshot
+            .refs
+            .head
+            .oid()
+            .and_then(|head| snapshot.row_of(head));
+        let selected_row =
+            selected.and_then(|node| snapshot.items.iter().position(|i| i.node_id() == node));
+        *cache = Some(MarkedRows {
+            snapshot: Arc::downgrade(snapshot),
+            selected,
+            head_row,
+            selected_row,
+        });
+        (head_row, selected_row)
     }
 
     fn refresh_matches(&mut self, cx: &mut Context<Self>) {
@@ -1071,9 +1147,8 @@ impl GraphView {
             )),
         };
         let no_matches = self.matches.is_empty();
-        let (people, domains) = snapshot.map_or_else(Default::default, |s| {
-            search::author_groups(&s.items, AUTHOR_LIMIT)
-        });
+        let authors = self.authors.clone();
+        let (people, _) = &*authors;
         let author_label = self.author.as_ref().map_or_else(
             || t("graph.all_authors"),
             |group| {
@@ -1255,12 +1330,13 @@ impl GraphView {
                                 })
                         };
                         menu = menu.separator();
-                        for person in &people {
+                        let (people, domains) = &*authors;
+                        for person in people {
                             menu = menu.item(item(person));
                         }
                         if !domains.is_empty() {
                             menu = menu.separator().label(t("graph.author_domains"));
-                            for domain in &domains {
+                            for domain in domains {
                                 menu = menu.item(item(domain));
                             }
                         }
@@ -1398,13 +1474,13 @@ impl GraphView {
     /// parte visible (GRAPH-21).
     fn render_minimap(
         &self,
-        snapshot: &RepoSnapshot,
+        snapshot: &Arc<RepoSnapshot>,
         selected: Option<NodeId>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let total = snapshot.items.len();
-        let head = snapshot.refs.head.oid();
+        let (head_row, selected_row) = self.marked_rows(snapshot, selected);
         let mut marks: Vec<MinimapMark> = self
             .matches
             .iter()
@@ -1414,30 +1490,16 @@ impl GraphView {
                 strong: false,
             })
             .collect();
-        for (row, item) in snapshot.items.iter().enumerate() {
-            if head.is_some() && item.oid() == head {
+        for (row, color) in [(head_row, theme.success), (selected_row, theme.primary)] {
+            if let Some(row) = row {
                 marks.push(MinimapMark {
                     row,
-                    color: theme.success,
-                    strong: true,
-                });
-            }
-            if selected == Some(item.node_id()) {
-                marks.push(MinimapMark {
-                    row,
-                    color: theme.primary,
+                    color,
                     strong: true,
                 });
             }
         }
-        let visible = {
-            let state = self.scroll.0.borrow();
-            let base = &state.base_handle;
-            let height = f32::from(base.bounds().size.height);
-            let row = f32::from(self.row_height).max(1.0);
-            let first = -f32::from(base.offset().y) / row;
-            (height > 0.0).then(|| first..first + height / row)
-        };
+        let visible = self.visible_rows();
         let view = cx.entity();
         freekraken_ui::minimap(
             "graph-minimap",
@@ -1470,6 +1532,7 @@ impl GraphView {
                 let title = column_title(&id, &self.extra_columns);
                 let cell = div()
                     .id(SharedString::from(format!("graph-col-{key}")))
+                    .debug_selector(|| format!("graph-col-{key}"))
                     .relative()
                     .h_full()
                     .flex()
@@ -1556,6 +1619,7 @@ impl GraphView {
         let origin_id = id.clone();
         div()
             .id(SharedString::from(format!("graph-col-resize-{key}")))
+            .debug_selector(|| format!("graph-col-resize-{key}"))
             .absolute()
             .top_0()
             .right_0()
@@ -1744,6 +1808,11 @@ impl Render for GraphView {
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_clear_search))
             .on_drop(cx.listener(|this, _: &ResizeColumn, _, cx| this.finish_resize(cx)))
+            // Al cambiar el ancho, el ratón puede soltarse fuera del grafo.
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_resize(cx)),
+            )
             .size_full()
             .bg(cx.theme().background)
             .child(self.render_toolbar(snapshot.as_ref(), cx));
@@ -1999,6 +2068,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
 
     h_flex()
         .id(("graph-row", ix))
+        .debug_selector(move || format!("graph-row-{ix}"))
         .role(gpui::Role::ListBoxOption)
         .aria_label(a11y::row_label(&data.item, &data.labels, ctx.now))
         .aria_selected(data.selected || data.marked)
@@ -2462,6 +2532,7 @@ fn render_labels(
         };
         h_flex()
             .id(("ref-pill", data.ix))
+            .debug_selector(|| format!("ref-pill-{}", data.ix))
             .min_w_0()
             .gap_1()
             .px_1p5()

@@ -13,7 +13,10 @@ use freekraken_repo_state::{
 use gpui::component::button::{Button, ButtonVariants};
 use gpui::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div, px};
+use gpui::{
+    AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window,
+    div, px,
+};
 
 use crate::Workspace;
 
@@ -599,16 +602,21 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _, cx| {
             let buttons = choices.iter().enumerate().map(|(ix, choice)| {
                 let (this, choice) = (this.clone(), choice.clone());
-                Button::new(("drop-choice", ix))
-                    .w_full()
-                    .when(ix == 0, ButtonVariants::primary)
-                    .when(choice.is_dangerous(), ButtonVariants::danger)
-                    .label(choice.label())
-                    .on_click(move |_, window, cx| {
-                        let choice = choice.clone();
-                        window.close_dialog(cx);
-                        let _ = this.update(cx, |this, cx| this.apply_drop(choice, window, cx));
-                    })
+                div()
+                    .debug_selector(move || format!("drop-choice-{ix}"))
+                    .child(
+                        Button::new(("drop-choice", ix))
+                            .w_full()
+                            .when(ix == 0, ButtonVariants::primary)
+                            .when(choice.is_dangerous(), ButtonVariants::danger)
+                            .label(choice.label())
+                            .on_click(move |_, window, cx| {
+                                let choice = choice.clone();
+                                window.close_dialog(cx);
+                                let _ =
+                                    this.update(cx, |this, cx| this.apply_drop(choice, window, cx));
+                            }),
+                    )
             });
             dialog
                 .title(t("menu.drop_title"))

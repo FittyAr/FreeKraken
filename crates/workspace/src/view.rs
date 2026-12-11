@@ -625,6 +625,7 @@ impl Workspace {
             let path: SharedString = tab.repo.read(cx).path().display().to_string().into();
             h_flex()
                 .id(("repo-tab", ix))
+                .debug_selector(move || format!("repo-tab-{ix}"))
                 // En Windows la barra de título responde como zona de
                 // arrastre del sistema salvo donde algo la tapa: sin esto, el
                 // clic movería la ventana en vez de activar la pestaña.

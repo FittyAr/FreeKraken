@@ -221,8 +221,8 @@ Cada perfil tiene su propio directorio, con su base de datos, sus preferencias y
 | Integración con Git | Operaciones reales sobre repos temporales con fechas y autores fijos; remotos HTTP, HTTPS y SSH que corren en la máquina |
 | Proveedores | Servidor HTTP simulado con las respuestas documentadas; las cuentas reales, aparte ([HOSTING-E2E.md](HOSTING-E2E.md)) |
 | Base de datos | Migraciones y consultas en memoria |
-| Interfaz | `#[gpui::test]`: acciones, atajos, plugins, accesibilidad |
-| Rendimiento | `scripts/bench-graph.sh`, a mano |
+| Interfaz | `#[gpui::test]`: acciones, atajos, plugins, accesibilidad y arrastrar y soltar con el gesto completo |
+| Rendimiento | A mano: `scripts/bench-graph.sh` (carga) y `scripts/bench-frames.sh` (fotogramas por segundo en pantalla) |
 
 ---
 
@@ -251,8 +251,7 @@ Las seis fases del plan original (visor, flujo diario, operaciones avanzadas, pr
 - **macOS.** El código se mantiene, pero ni la CI lo compila ni se publica. Falta probar la firma y la notarización con un certificado real y que una actualización conserve la firma.
 - **Proveedores con cuentas reales.** Las pruebas están listas, pero faltan cuentas, repos y secretos a nombre del proyecto. Hasta entonces se validan contra un servidor simulado. Ver [HOSTING-E2E.md](HOSTING-E2E.md).
 - **Aplicaciones OAuth.** Ver la decisión 3 de §14.
-- **Rendimiento en pantalla.** El banco mide CPU; faltan los 60 fps medidos en una pantalla real con un repo muy grande.
-- **Arrastrar y soltar.** Tiene pruebas de su lógica, no del gesto completo en todas las vistas.
+- **Rendimiento en pantalla.** Con linux.git (1,5 millones de commits) el grafo se desplaza a 60 fps en una pantalla virtual de 60 Hz, con GPU y compositor reales (`scripts/bench-frames.sh`). Falta repetirlo en un monitor, sobre todo a más de 60 Hz.
 
 **Descartado:**
 

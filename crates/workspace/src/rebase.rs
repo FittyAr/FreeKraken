@@ -322,6 +322,7 @@ impl Render for RebaseEditor {
             let melded = matches!(row.action, RebaseAction::Squash | RebaseAction::Fixup);
             v_flex()
                 .id(("rebase-row", ix))
+                .debug_selector(move || format!("rebase-row-{ix}"))
                 .when(ix == self.current, |d| d.bg(theme.list_active))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -592,7 +593,7 @@ impl Workspace {
                                 .label(t("wip.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(start),
+                        .child(div().debug_selector(|| "rebase-start".into()).child(start)),
                 )
         });
     }

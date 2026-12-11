@@ -141,6 +141,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Fin de un cambio de alto: se guarda.
+    fn finish_section_resize(&mut self, cx: &mut Context<Self>) {
+        if self.section_resize.take().is_some() {
+            self.left_sections.save(&self.services.db);
+            cx.notify();
+        }
+    }
+
     /// Quita el alto fijo de la sección: vuelve a ocupar lo que necesite.
     pub(crate) fn reset_section_height(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.left_sections.heights.remove(id).is_some() {
@@ -251,6 +259,7 @@ impl Workspace {
             let handle = (expanded && !is_max && count > 0).then(|| {
                 div()
                     .id(SharedString::from(format!("left-section-resize-{id}")))
+                    .debug_selector(move || format!("left-section-resize-{id}"))
                     .h(px(5.))
                     .flex_shrink_0()
                     .cursor_row_resize()
@@ -303,11 +312,13 @@ impl Workspace {
                 },
             ))
             .on_drop(cx.listener(|this, _: &ResizeSection, _, cx| {
-                if this.section_resize.take().is_some() {
-                    this.left_sections.save(&this.services.db);
-                    cx.notify();
-                }
+                this.finish_section_resize(cx);
             }))
+            // El ratón puede soltarse fuera del panel (sobre el grafo).
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_section_resize(cx)),
+            )
             .into_any_element()
     }
 

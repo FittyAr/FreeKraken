@@ -93,6 +93,67 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
     sorted[ix]
 }
 
+/// Lo que el dibujo toma ya calculado (filas marcadas del minimapa y autores
+/// del filtro) sigue a la selección y al historial.
+#[gpui::test]
+fn cached_rows_and_authors_follow_the_repo(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a", "Uno");
+    let first = repo.head().parse().expect("oid");
+    repo.commit("a.txt", "b", "Dos");
+    let reader: Arc<dyn freekraken_git::RepoReader> =
+        Arc::new(freekraken_git_gix::GixRepo::discover(repo.path()).expect("repo"));
+    cx.update(|cx| {
+        freekraken_ui::init(cx);
+        crate::init(cx);
+    });
+    let avatars_dir = tempfile::tempdir().expect("tempdir");
+    let repository = cx.new(|cx| {
+        let mut r = Repository::new(reader, false, cx);
+        r.reload(cx);
+        r
+    });
+    cx.run_until_parked();
+    let avatars = cx.new(|_| AvatarStore::new(avatars_dir.path().to_path_buf(), false, false));
+    let shown = repository.clone();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let settings = GraphSettings::default();
+        GraphView::new(shown, px(28.), settings, avatars, window, cx)
+    });
+    cx.run_until_parked();
+    let marked = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            let repo = v.repo.read(cx);
+            v.marked_rows(repo.snapshot().expect("historial"), repo.selected())
+        })
+    };
+    let people = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            let names = v.authors.0.iter().map(|a| a.label.clone());
+            names.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(people(cx).len(), 1);
+    repository.update(cx, |r, cx| {
+        r.select(freekraken_repo_state::NodeId::Commit(first), cx);
+    });
+    assert_eq!(marked(cx), (Some(0), Some(1)));
+
+    repo.git(&[
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "--author",
+        "Eva <eva@example.com>",
+        "-m",
+        "Tres",
+    ]);
+    repository.update(cx, Repository::reload);
+    cx.run_until_parked();
+    assert_eq!(marked(cx), (Some(0), Some(2)));
+    assert!(people(cx).contains(&"Eva".to_owned()));
+}
+
 #[gpui::test]
 fn frame_cost(cx: &mut TestAppContext) {
     let frames: usize = std::env::var("FREEKRAKEN_FRAME_BENCH")

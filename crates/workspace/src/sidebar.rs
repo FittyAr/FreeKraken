@@ -751,7 +751,8 @@ impl Workspace {
             })
             .children(buttons)
             .when_some(drag_source, |row, source| {
-                row.on_drag(source, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                row.debug_selector(|| format!("left-ref-{}", source.name))
+                    .on_drag(source, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
             .when_some(drop_target, |row, target| {
                 row.drag_over::<DraggedRef>(|style, _, _, cx| style.bg(cx.theme().drop_target))

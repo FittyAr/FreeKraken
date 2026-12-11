@@ -492,6 +492,7 @@ impl Workspace {
                             .child(
                                 h_flex()
                                     .id(("home-section", s))
+                                    .debug_selector(move || format!("home-section-{s}"))
                                     .gap_1()
                                     .min_h_6()
                                     // Los grupos se reordenan arrastrando su
