@@ -19,7 +19,8 @@ runs:
         mkdir -p "$dest"
         if [ "$RUNNER_OS" = "Windows" ]; then
           curl -fsSL --retry 3 -o "$dest/jj.zip" "$base/jj-v${JJ_VERSION}-x86_64-pc-windows-msvc.zip"
-          unzip -o -q "$dest/jj.zip" -d "$dest"
+          # El tar de Windows abre .zip; la imagen ya no trae unzip.
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$dest/jj.zip")" -C "$(cygpath -w "$dest")"
         else
           curl -fsSL --retry 3 -o "$dest/jj.tar.gz" "$base/jj-v${JJ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
           tar -xzf "$dest/jj.tar.gz" -C "$dest"
