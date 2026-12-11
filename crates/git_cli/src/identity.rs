@@ -9,7 +9,7 @@ use freekraken_git::{GitError, Result};
 
 use crate::GitCli;
 
-/// Identidad de una cuenta.
+/// Identidad de una cuenta. Un campo vacío es el de la identidad global.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountIdentity {
     pub name: String,
@@ -30,6 +30,13 @@ pub fn remote_patterns(host: &str, owner: Option<&str>) -> Vec<String> {
 
 fn include_key(pattern: &str) -> String {
     format!("includeIf.hasconfig:remote.*.url:{pattern}.path")
+}
+
+fn remove_if_exists(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(GitError::Io(err)),
+        _ => Ok(()),
+    }
 }
 
 impl GitCli {
@@ -65,18 +72,20 @@ impl GitCli {
             self.run(&["config", "--global", "--unset-all", "--", &key], None)?;
         }
         let Some(identity) = identity else {
-            return match std::fs::remove_file(file) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(GitError::Io(err)),
-                _ => Ok(()),
-            };
+            return remove_if_exists(file);
         };
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // El archivo se escribe de cero: un campo que se vació no queda.
+        remove_if_exists(file)?;
         for (key, value) in [
             ("user.name", &identity.name),
             ("user.email", &identity.email),
         ] {
+            if value.trim().is_empty() {
+                continue;
+            }
             self.run(&["config", "--file", &path, "--", key, value.trim()], None)?;
         }
         for pattern in patterns {

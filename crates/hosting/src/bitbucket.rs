@@ -706,6 +706,11 @@ impl Host for Bitbucket {
             }
             body.insert("reviewers".into(), Value::Array(reviewers));
         }
+        // Cambiar algo exige el título: si no cambia, va el que tenga ahora.
+        if !body.is_empty() && !body.contains_key("title") {
+            let current = self.http.get(&path, &[])?;
+            body.insert("title".into(), current.string("/title").into());
+        }
         let mut v = if body.is_empty() {
             None
         } else {

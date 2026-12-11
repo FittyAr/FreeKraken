@@ -2316,6 +2316,29 @@ fn pull_request_people_labels_target_and_draft_can_change() {
 }
 
 #[test]
+fn bitbucket_edits_carry_the_current_title() {
+    use crate::PullUpdate;
+    use serde_json::json;
+
+    let s = MockServer::start();
+    let path = "/repositories/o/r/pullrequests/3";
+    let pull = r#"{"id":3,"title":"Actual","state":"OPEN"}"#;
+    s.route("GET", path, 200, pull);
+    s.route("PUT", path, 200, pull);
+    let update = PullUpdate {
+        target_branch: Some("estable".into()),
+        ..PullUpdate::default()
+    };
+    connect(&account(ProviderKind::Bitbucket, &s), "t")
+        .update_pull_request(&repo(ProviderKind::Bitbucket, "o", "r"), 3, &update)
+        .unwrap();
+    assert_eq!(
+        sent_to(&s, "PUT", path),
+        json!({ "title": "Actual", "destination": { "branch": { "name": "estable" } } })
+    );
+}
+
+#[test]
 fn draft_prefixes_are_added_once_and_removed() {
     let marks = ["Draft:", "[Draft]"];
     assert_eq!(crate::draft_title("draft: x", &marks, true), "Draft: x");

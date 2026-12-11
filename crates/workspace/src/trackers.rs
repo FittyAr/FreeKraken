@@ -65,6 +65,14 @@ fn tracker_branch(issue: &Issue) -> String {
     }
 }
 
+/// Alguna de las configuraciones guardadas usa el token de `key`.
+fn uses_token(configs: &[String], key: &str) -> bool {
+    configs
+        .iter()
+        .filter_map(|text| serde_json::from_str::<TrackerConfig>(text).ok())
+        .any(|config| config.secret_key() == key)
+}
+
 impl Workspace {
     fn db_id_of(&self, repo: &Entity<Repository>) -> Option<i32> {
         self.tabs
@@ -164,15 +172,15 @@ impl Workspace {
                     .map_err(|err| err.to_string())
             })
         } else {
-            if let Some(previous) = &previous {
-                let _ = self.services.tokens.delete_key(&previous.secret_key());
-            }
             freekraken_db::repo_settings::set(&self.services.db, db_id, SETTING, None)
                 .map_err(|err| err.to_string())
         };
         if let Err(err) = result {
             crate::view::notify_error(window, err, cx);
             return;
+        }
+        if let Some(previous) = &previous {
+            self.forget_tracker_token(&previous.secret_key());
         }
         if let Some((config, _)) = config {
             tracing::info!(
@@ -184,6 +192,16 @@ impl Workspace {
         self.trackers.repos.remove(&repo.entity_id());
         self.sync_tracker(&repo, true, cx);
         cx.notify();
+    }
+
+    /// Borra del llavero el token de un gestor si ya no lo usa ningún repo:
+    /// varios pueden compartir el mismo.
+    fn forget_tracker_token(&self, key: &str) {
+        let configs =
+            freekraken_db::repo_settings::all(&self.services.db, SETTING).unwrap_or_default();
+        if !uses_token(&configs, key) {
+            let _ = self.services.tokens.delete_key(key);
+        }
     }
 
     /// Diálogo para conectar (o cambiar) el gestor externo del repo activo.
@@ -635,8 +653,8 @@ pub(crate) struct TrackerForm {
     user: Entity<InputState>,
     token: Entity<InputState>,
     query: Entity<InputState>,
-    /// Ya hay un token guardado: dejarlo vacío lo conserva.
-    has_token: bool,
+    /// El gestor ya conectado: su token se conserva si se deja vacío.
+    current: Option<TrackerConfig>,
 }
 
 impl TrackerForm {
@@ -653,7 +671,7 @@ impl TrackerForm {
             user,
             token,
             query,
-            has_token: current.is_some(),
+            current: current.cloned(),
         };
         form.set_kind(kind, window, cx);
         form
@@ -682,21 +700,51 @@ impl TrackerForm {
         cx.notify();
     }
 
-    /// Configuración y token escritos; `None` si falta lo imprescindible.
-    fn values(&self, cx: &gpui::App) -> Option<(TrackerConfig, String)> {
+    /// Cambia de gestor: los datos de uno no valen para el otro.
+    fn switch_kind(&mut self, kind: TrackerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == kind {
+            return;
+        }
+        let saved = self.current.as_ref().filter(|c| c.kind == kind);
+        let value = |f: fn(&TrackerConfig) -> &String| saved.map(f).cloned().unwrap_or_default();
+        for (input, text) in [
+            (&self.url, value(|c| &c.url)),
+            (&self.user, value(|c| &c.user)),
+            (&self.query, value(|c| &c.query)),
+            (&self.token, String::new()),
+        ] {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.set_kind(kind, window, cx);
+    }
+
+    /// Lo escrito, sin el token.
+    fn config(&self, cx: &gpui::App) -> TrackerConfig {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let config = TrackerConfig {
+        TrackerConfig {
             kind: self.kind,
             url: text(&self.url),
             user: text(&self.user),
             query: text(&self.query),
-        };
-        let token = text(&self.token);
+        }
+    }
+
+    /// Ya hay un token guardado para lo escrito: dejarlo vacío lo conserva.
+    fn has_token(&self, cx: &gpui::App) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|c| c.secret_key() == self.config(cx).secret_key())
+    }
+
+    /// Configuración y token escritos; `None` si falta lo imprescindible.
+    fn values(&self, cx: &gpui::App) -> Option<(TrackerConfig, String)> {
+        let config = self.config(cx);
+        let token = self.token.read(cx).value().trim().to_owned();
         let missing = match self.kind {
             TrackerKind::Jira => config.url.is_empty(),
             TrackerKind::Trello => config.user.is_empty() || config.query.is_empty(),
         };
-        (!missing && (self.has_token || !token.is_empty())).then_some((config, token))
+        (!missing && (self.has_token(cx) || !token.is_empty())).then_some((config, token))
     }
 }
 
@@ -719,7 +767,7 @@ impl Render for TrackerForm {
                             .selected(self.kind == kind)
                             .when(self.kind == kind, ButtonVariants::primary)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_kind(kind, window, cx);
+                                this.switch_kind(kind, window, cx);
                             }))
                     })),
             )
@@ -734,7 +782,7 @@ impl Render for TrackerForm {
                     .whitespace_normal()
                     .child(t(hint_key)),
             )
-            .when(self.has_token, |this| {
+            .when(self.has_token(cx), |this| {
                 this.child(
                     div()
                         .text_xs()
@@ -776,5 +824,18 @@ mod tests {
             tracker_branch(&issue(5, None, "Nueva tarjeta")),
             "5-nueva-tarjeta"
         );
+    }
+
+    #[test]
+    fn a_token_shared_by_another_repo_is_kept() {
+        let config = |user: &str, query: &str| TrackerConfig {
+            kind: TrackerKind::Jira,
+            url: "https://e.atlassian.net".into(),
+            user: user.into(),
+            query: query.into(),
+        };
+        let saved = [serde_json::to_string(&config("ana", "project = A")).unwrap()];
+        assert!(uses_token(&saved, &config("ana", "").secret_key()));
+        assert!(!uses_token(&saved, &config("luis", "").secret_key()));
     }
 }

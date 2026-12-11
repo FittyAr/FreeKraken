@@ -106,7 +106,7 @@ Lo que hace la aplicación. Todas las funciones son gratuitas. La columna **F** 
 | COMMIT-07 | Editar el mensaje de HEAD en el panel de detalle (amend de solo mensaje) | 2 |
 | COMMIT-08 | Deshacer el último commit (soft reset; el mensaje vuelve al cuadro) | 2 |
 | COMMIT-09 | Avisos: rama protegida en el proveedor o en las preferencias, sin permiso de escritura (ofrecer fork), reglas del repo (patrón de mensaje, email), email que no coincide con ninguna cuenta; en Bitbucket (Cloud y Data Center) por sus restricciones de push y en Azure DevOps por sus directivas de rama y la validación de emails | 4 |
-| COMMIT-10 | Identidad: config global o local, o una identidad por cuenta gestionada por la app (exportable con `includeIf`) | 2/4 |
+| COMMIT-10 | Identidad: config global o local, o una identidad por cuenta gestionada por la app (con `includeIf`; puede cambiar solo el nombre o solo el email, y se quita con la cuenta) | 2/4 |
 | COMMIT-11 | Borradores de mensaje persistidos por repo y rama | 2 |
 | COMMIT-12 | Advertir al commitear archivos que aún tienen marcadores de conflicto, o que añaden un token, una clave privada o un `.env` (se mira en el equipo; desactivable) | 3 |
 | COMMIT-13 | Restaurar uno o varios archivos desde cualquier commit al árbol de trabajo | 3 |
@@ -270,7 +270,7 @@ Lo que hace la aplicación. Todas las funciones son gratuitas. La columna **F** 
 | PR-06 | Insignia del PR de la rama actual con el estado combinado; popover de checks con pasos de los jobs, ver online y relanzar los fallidos o todos; los pasos en GitHub, GitLab, Bitbucket Pipelines, builds de Azure DevOps y Gitea Actions (no en Bitbucket Data Center, cuya API de builds no los tiene) | 4 |
 | PR-07 | «Ver cambios de #N» y navegación por la pila de PRs (el árbol entero, también cuando sobre un PR hay varios), con «rebasear la pila» (rebase con `--update-refs` sobre la base traída, cada otra cima con `--onto` desde la rama de la que sale, las ramas que falten en local creadas desde el remoto, y push con `--force-with-lease`); al crear se sugiere apilar | 4 |
 | ISS-01 | Sección Issues: GitHub, GitLab, Jira (JQL), Azure Boards, Trello; filtros; preview al hover; crear issues en Jira y tarjetas en Trello desde la app | 4 |
-| ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar (también en Jira y Trello) | 4 |
+| ISS-02 | Detalle del issue: editar título, descripción, estado y asignado; comentar. En Jira y Trello el detalle es de lectura, con su descripción en formato, abrir en la web y crear la rama | 4 |
 | ISS-03 | Crear issue; crear una rama para el issue (con icono de vínculo) | 4 |
 | LP-01 | **Launchpad**: pestañas PRs, Issues, WIPs, Todo y Pospuestos; columnas (actualizado, estado, título, autor, repo y rama, acciones); fijar y posponer; vistas filtradas guardadas | 4 |
 | NOTIF-01 | Notificaciones del SO, opcionales por tipo: checks fallidos, reviews (aprobado, comentado, cambios pedidos), comentarios en mis PRs; opcionalmente también con la ventana cerrada (la app se oculta o minimiza en lugar de salir); al hacer clic se abre un diálogo con «ir al PR» y «relanzar checks» | 4 |

@@ -102,6 +102,16 @@ impl SshKeysForm {
         }
     }
 
+    /// Relee lo que hay en la configuración global: pudo cambiar con el
+    /// diálogo abierto, y un `core.sshCommand` propio no se pisa.
+    fn reload_defaults(&mut self, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            self.defaults = workspace.read(cx).base_git_cli().ssh_defaults();
+            self.status = None;
+            cx.notify();
+        }
+    }
+
     /// Guarda el programa y la clave por defecto en la configuración global.
     fn set_defaults(&mut self, defaults: SshDefaults, message: String, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else {
@@ -123,6 +133,7 @@ impl SshKeysForm {
 
     /// Usa siempre `key`, o deja de hacerlo si ya era la elegida.
     fn toggle_default(&mut self, key: &SshKey, cx: &mut Context<Self>) {
+        self.reload_defaults(cx);
         let Ok(current) = self.defaults.clone() else {
             return;
         };
@@ -282,7 +293,12 @@ impl Render for SshKeysForm {
                                         .ghost()
                                         .xsmall()
                                         .selected(chosen)
-                                        .icon(Icon::new(IconName::Check))
+                                        .when(chosen, |b| b.icon(Icon::new(IconName::Check)))
+                                        .label(t(if chosen {
+                                            "ssh.is_default_label"
+                                        } else {
+                                            "ssh.use_default_label"
+                                        }))
                                         .hint(t(if chosen {
                                             "ssh.is_default"
                                         } else {
@@ -352,9 +368,13 @@ impl Render for SshKeysForm {
                             .label(t("ssh.windows_ssh"))
                             .checked(on)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.reload_defaults(cx);
+                                let Ok(current) = this.defaults.clone() else {
+                                    return;
+                                };
                                 let defaults = SshDefaults {
                                     program: checked.then(|| WINDOWS_SSH.to_owned()),
-                                    ..defaults.clone()
+                                    ..current
                                 };
                                 this.set_defaults(defaults, t("ssh.windows_ssh"), cx);
                             })),

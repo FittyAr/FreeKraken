@@ -31,6 +31,7 @@ pub(crate) struct PullEditForm {
 impl PullEditForm {
     fn new(
         kind: ProviderKind,
+        original: &PullRequest,
         pr: &PullRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -49,7 +50,7 @@ impl PullEditForm {
         window.focus(&handle, cx);
         Self {
             kind,
-            original: pr.clone(),
+            original: original.clone(),
             title,
             body,
             target,
@@ -60,44 +61,43 @@ impl PullEditForm {
         }
     }
 
-    /// Los cambios; `None` si falta el título o la rama destino.
-    fn build(&self, cx: &App) -> Option<PullUpdate> {
+    /// El PR como quedaría; `None` si falta el título o la rama destino.
+    fn build(&self, cx: &App) -> Option<PullRequest> {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         let (title, target) = (text(&self.title), text(&self.target));
         if title.is_empty() || target.is_empty() {
             return None;
         }
-        Some(changes(
-            &self.original,
-            PullRequest {
-                title,
-                body: self.body.read(cx).value().trim().to_owned(),
-                target_branch: target,
-                reviewers: split_list(&text(&self.reviewers)),
-                assignees: split_list(&text(&self.assignees)),
-                labels: split_list(&text(&self.labels)),
-                draft: self.draft,
-                ..self.original.clone()
-            },
-        ))
+        Some(PullRequest {
+            title,
+            body: self.body.read(cx).value().trim().to_owned(),
+            target_branch: target,
+            reviewers: split_list(&text(&self.reviewers)),
+            assignees: split_list(&text(&self.assignees)),
+            labels: split_list(&text(&self.labels)),
+            draft: self.draft,
+            ..self.original.clone()
+        })
     }
 }
 
-/// Lo que cambia de `old` a `new`. El título y la descripción van siempre:
-/// hay proveedores que los exigen en cualquier cambio.
-fn changes(old: &PullRequest, new: PullRequest) -> PullUpdate {
-    fn changed<T: PartialEq>(old: &T, new: T) -> Option<T> {
-        (*old != new).then_some(new)
+/// Lo que cambia de `old` a `new`. Lo que no se tocó no se manda: pisaría
+/// lo que otra persona haya cambiado entre tanto en la web.
+pub(crate) fn changes(old: &PullRequest, new: &PullRequest) -> PullUpdate {
+    fn changed<T: PartialEq + Clone>(old: &T, new: &T) -> Option<T> {
+        (old != new).then(|| new.clone())
     }
+    // El formulario recorta los extremos, y la web guarda saltos CRLF.
+    let plain = |text: &str| text.replace("\r\n", "\n").trim().to_owned();
     PullUpdate {
-        title: Some(new.title),
-        body: Some(new.body),
+        title: changed(&plain(&old.title), &plain(&new.title)),
+        body: changed(&plain(&old.body), &plain(&new.body)),
         open: None,
-        target_branch: changed(&old.target_branch, new.target_branch),
-        draft: changed(&old.draft, new.draft),
-        reviewers: changed(&old.reviewers, new.reviewers),
-        assignees: changed(&old.assignees, new.assignees),
-        labels: changed(&old.labels, new.labels),
+        target_branch: changed(&old.target_branch, &new.target_branch),
+        draft: changed(&old.draft, &new.draft),
+        reviewers: changed(&old.reviewers, &new.reviewers),
+        assignees: changed(&old.assignees, &new.assignees),
+        labels: changed(&old.labels, &new.labels),
     }
 }
 
@@ -140,10 +140,12 @@ impl Render for PullEditForm {
 }
 
 impl Workspace {
-    /// Formulario para editar `pr`.
+    /// Formulario para editar `pr`. `prefill` devuelve lo escrito si el
+    /// proveedor rechazó el envío.
     pub(crate) fn open_pull_edit(
         &mut self,
         pr: &PullRequest,
+        prefill: Option<&PullRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -153,8 +155,7 @@ impl Workspace {
         let Some(kind) = self.active_hosting().map(|h| h.repo.kind) else {
             return;
         };
-        let number = pr.number;
-        let form = cx.new(|cx| PullEditForm::new(kind, pr, window, cx));
+        let form = cx.new(|cx| PullEditForm::new(kind, pr, prefill.unwrap_or(pr), window, cx));
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let submit = {
@@ -163,13 +164,15 @@ impl Workspace {
                     .primary()
                     .label(t("issues.save"))
                     .on_click(move |_, window, cx| {
-                        let Some(update) = form.read(cx).build(cx) else {
+                        let form = form.read(cx);
+                        let Some(new) = form.build(cx) else {
                             return;
                         };
-                        let _ = this.update(cx, |this, cx| {
-                            this.update_pull(number, update, window, cx);
-                        });
+                        let old = form.original.clone();
                         window.close_dialog(cx);
+                        let _ = this.update(cx, |this, cx| {
+                            this.save_pull(old, new, window, cx);
+                        });
                     })
             };
             dialog
@@ -202,7 +205,7 @@ mod tests {
         let old = PullRequest {
             number: 1,
             title: "t".into(),
-            body: "b".into(),
+            body: "b\r\nc\n".into(),
             state: PrState::Open,
             draft: true,
             author: "ana".into(),
@@ -220,9 +223,12 @@ mod tests {
         let new = PullRequest {
             draft: false,
             reviewers: Vec::new(),
+            // Como lo devuelve el formulario.
+            body: "b\nc".into(),
             ..old.clone()
         };
-        let update = changes(&old, new);
+        let update = changes(&old, &new);
+        assert_eq!((update.title, update.body), (None, None));
         assert_eq!(update.draft, Some(false));
         assert_eq!(update.reviewers, Some(Vec::new()));
         assert_eq!(

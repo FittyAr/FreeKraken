@@ -53,20 +53,48 @@ pub(crate) struct Http {
 
 /// Mensaje de error de la API, si lo trae.
 fn error_message(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| {
-            ["message", "error_description", "error", "errorMessage"]
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.chars().take(200).collect();
+    };
+    let main = ["message", "error_description", "error", "errorMessage"]
+        .iter()
+        .find_map(|key| v.get(key).map(error_texts).filter(|t| !t.is_empty()))
+        .unwrap_or_default();
+    // «Validation Failed» no dice nada: lo concreto va en `errors`.
+    let mut texts = main;
+    for detail in v.get("errors").map_or_default(error_texts) {
+        if !texts.contains(&detail) {
+            texts.push(detail);
+        }
+    }
+    if texts.is_empty() {
+        return body.chars().take(200).collect();
+    }
+    texts.join(" · ").chars().take(400).collect()
+}
+
+/// Textos de un error: una frase, una lista, un objeto con `message`, uno de
+/// GitHub con `field` y `code`, o los de GitLab (`campo: [motivos]`).
+fn error_texts(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => vec![text.trim().to_owned()],
+        Value::Array(list) => list.iter().flat_map(error_texts).collect(),
+        Value::Object(fields) => {
+            if let Some(message) = fields.get("message") {
+                return error_texts(message);
+            }
+            let text = |key: &str| fields.get(key).and_then(Value::as_str);
+            if let (Some(field), Some(code)) = (text("field"), text("code")) {
+                return vec![format!("{field}: {code}")];
+            }
+            fields
                 .iter()
-                .find_map(|key| match v.get(key) {
-                    Some(Value::String(s)) => Some(s.clone()),
-                    Some(Value::Object(o)) => {
-                        o.get("message").and_then(Value::as_str).map(str::to_owned)
-                    }
-                    _ => None,
-                })
-        })
-        .unwrap_or_else(|| body.chars().take(200).collect())
+                .filter(|(_, reasons)| reasons.is_array())
+                .map(|(field, reasons)| format!("{field}: {}", error_texts(reasons).join(", ")))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Dirección para autorizar el token de una cabecera
@@ -440,5 +468,40 @@ mod tests {
         );
         assert_eq!(missing_scopes(Some(""), Some("repo")), None);
         assert_eq!(missing_scopes(Some("repo"), None), None);
+    }
+
+    #[test]
+    fn errors_say_what_is_wrong() {
+        for (body, expected) in [
+            (r#"{"message":"Not Found"}"#, "Not Found"),
+            // GitHub.
+            (
+                r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","field":"base","code":"invalid"}]}"#,
+                "Validation Failed · base: invalid",
+            ),
+            (
+                r#"{"message":"Validation Failed","errors":[{"message":"No commits between main and x"}]}"#,
+                "Validation Failed · No commits between main and x",
+            ),
+            // GitLab.
+            (
+                r#"{"message":["Branch already exists"]}"#,
+                "Branch already exists",
+            ),
+            (
+                r#"{"message":{"target_branch":["can't be blank"]}}"#,
+                "target_branch: can't be blank",
+            ),
+            // Bitbucket y Bitbucket Data Center.
+            (r#"{"type":"error","error":{"message":"Malo"}}"#, "Malo"),
+            (
+                r#"{"errors":[{"context":null,"message":"El usuario no existe"}]}"#,
+                "El usuario no existe",
+            ),
+            ("<html>", "<html>"),
+            (r#"{"otra":1}"#, r#"{"otra":1}"#),
+        ] {
+            assert_eq!(error_message(body), expected, "{body}");
+        }
     }
 }

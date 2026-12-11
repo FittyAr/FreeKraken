@@ -14,6 +14,7 @@ mod gitea;
 mod github;
 mod gitlab;
 mod http;
+mod jira_markup;
 mod loopback;
 mod merged;
 mod refresh;

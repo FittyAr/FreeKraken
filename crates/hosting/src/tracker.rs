@@ -261,7 +261,7 @@ fn jira_issue(base: &str, v: &Value) -> Issue {
             .and_then(|id| id.parse().ok())
             .unwrap_or_default(),
         title: v.string("/fields/summary"),
-        body: v.string("/fields/description"),
+        body: crate::jira_markup::to_markdown(&v.string("/fields/description")),
         state: if v.str_at("/fields/status/statusCategory/key") == Some("done") {
             IssueState::Closed
         } else {

@@ -389,6 +389,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hosting_call_or(label, fetch_after, call, |_, _, _| {}, window, cx);
+    }
+
+    /// Como [`Self::hosting_call`], con lo que hay que hacer si falla: volver
+    /// a poner lo que se había escrito.
+    fn hosting_call_or(
+        &mut self,
+        label: String,
+        fetch_after: bool,
+        call: impl FnOnce(
+            &dyn freekraken_hosting::Host,
+            &freekraken_hosting::RepoRef,
+        ) -> freekraken_hosting::Result<()>
+        + Send
+        + 'static,
+        on_error: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(view) = &mut self.hosting.view else {
             return;
         };
@@ -424,13 +443,32 @@ impl Workspace {
                             }
                         }
                     }
-                    Err(err) => crate::view::notify_error(window, err.to_string(), cx),
+                    Err(err) => {
+                        crate::view::notify_error(window, err.to_string(), cx);
+                        on_error(this, window, cx);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Devuelve a su caja un comentario que no se pudo enviar, salvo que ya
+    /// se haya escrito otro.
+    fn restore_comment(
+        view: &ItemView,
+        text: String,
+    ) -> impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + use<> {
+        let input = view.comment.clone();
+        move |_, window, cx| {
+            input.update(cx, |input, cx| {
+                if input.value().is_empty() {
+                    input.set_value(text, window, cx);
+                }
+            });
+        }
     }
 
     fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -447,10 +485,12 @@ impl Workspace {
         };
         view.comment
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.hosting_call(
+        let restore = Self::restore_comment(view, body.clone());
+        self.hosting_call_or(
             t("pulls.commented"),
             false,
             move |host, repo| host.comment(repo, thread, &body),
+            restore,
             window,
             cx,
         );
@@ -473,10 +513,12 @@ impl Workspace {
             ReviewVerdict::Comment => "pulls.commented",
         };
         let label = t_with(key, &[("number", &number.to_string())]);
-        self.hosting_call(
+        let restore = Self::restore_comment(view, body.clone());
+        self.hosting_call_or(
             label,
             false,
             move |host, repo| host.submit_review(repo, number, verdict, &body),
+            restore,
             window,
             cx,
         );
@@ -511,6 +553,41 @@ impl Workspace {
             t_with("pulls.updated", &[("number", &number.to_string())]),
             false,
             move |host, repo| host.update_pull_request(repo, number, &update).map(|_| ()),
+            window,
+            cx,
+        );
+    }
+
+    /// Guarda lo editado de `old`. Si el proveedor lo rechaza, el formulario
+    /// vuelve a abrirse con lo escrito; pudo aplicarse una parte, así que el
+    /// panel se recarga igual.
+    pub(crate) fn save_pull(
+        &mut self,
+        old: PullRequest,
+        new: PullRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let number = old.number;
+        let update = crate::pull_edit::changes(&old, &new);
+        if update == PullUpdate::default() {
+            return;
+        }
+        self.hosting_call_or(
+            t_with("pulls.updated", &[("number", &number.to_string())]),
+            false,
+            move |host, repo| host.update_pull_request(repo, number, &update).map(|_| ()),
+            move |this, window, cx| {
+                this.load_item(cx);
+                if let Some(tab) = this.active_tab() {
+                    let repo = tab.repo.clone();
+                    this.sync_hosting(&repo, true, cx);
+                }
+                let open = this.hosting.view.as_ref().map(|v| v.item) == Some(Item::Pull(number));
+                if open {
+                    this.open_pull_edit(&old, Some(&new), window, cx);
+                }
+            },
             window,
             cx,
         );
@@ -1191,7 +1268,7 @@ impl Workspace {
                             .hint(t("pulls.edit"))
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_pull_edit(&edit_pull, window, cx);
+                                this.open_pull_edit(&edit_pull, None, window, cx);
                             })),
                     )
                     .when(!merged, |this| {

@@ -28,6 +28,17 @@ pub fn get(db: &Database, repository_id: i32, setting: &str) -> Result<Option<St
     })
 }
 
+/// Valores de `setting` en todos los repos que lo tienen.
+pub fn all(db: &Database, setting: &str) -> Result<Vec<String>> {
+    db.with(|conn| {
+        repo_settings::table
+            .filter(repo_settings::setting.eq(setting))
+            .select(repo_settings::value)
+            .load(conn)
+            .map_err(Into::into)
+    })
+}
+
 /// Guarda (o, con `None`, borra) `setting` en el repo `repository_id`.
 pub fn set(db: &Database, repository_id: i32, setting: &str, value: Option<&str>) -> Result<()> {
     db.with(|conn| {
@@ -73,6 +84,10 @@ mod tests {
             get(&db, repo.id, PREDICTION_TARGET).unwrap().as_deref(),
             Some("origin/main")
         );
+
+        let mut values = all(&db, PREDICTION_TARGET).unwrap();
+        values.sort();
+        assert_eq!(values, ["main", "origin/main"]);
 
         set(&db, other.id, PREDICTION_TARGET, None).unwrap();
         assert_eq!(get(&db, other.id, PREDICTION_TARGET).unwrap(), None);

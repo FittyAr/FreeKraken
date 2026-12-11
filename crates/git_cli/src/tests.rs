@@ -2338,6 +2338,18 @@ fn an_account_identity_applies_to_its_remotes_only() {
             .count()
     };
     assert_eq!(includes(), patterns.len());
+    // Solo el email: el nombre vuelve a ser el global.
+    let only_email = AccountIdentity {
+        name: String::new(),
+        ..identity
+    };
+    git.set_account_identity(&file, &patterns, Some(&only_email))
+        .unwrap();
+    assert_eq!(git.config_get("user.name").as_deref(), Some("General"));
+    assert_eq!(
+        git.config_get("user.email").as_deref(),
+        Some("ana@empresa.example")
+    );
     git.set_account_identity(&file, &patterns, None).unwrap();
     assert_eq!(includes(), 0);
     assert!(!file.exists());

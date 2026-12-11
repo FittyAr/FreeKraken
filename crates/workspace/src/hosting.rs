@@ -1330,7 +1330,9 @@ impl Workspace {
         if let Some((_, account)) = self.hosting.accounts.iter().find(|(i, _)| *i == id) {
             let _ = self.services.tokens.delete(account);
             let _ = freekraken_hosting::save_refresh(self.services.tokens.as_ref(), account, None);
-            // Lo guardado de la cuenta no debe sobrevivirla.
+            // Lo guardado de la cuenta no debe sobrevivirla: tampoco su
+            // identidad, que sin la cuenta ya no se podría quitar de aquí.
+            self.forget_account_identity(account);
             let prefix = format!("{}|", account.key());
             if let Err(err) = hosting_cache::forget(&self.services.db, &prefix) {
                 tracing::warn!(%err, "no se pudo vaciar la caché de la cuenta");

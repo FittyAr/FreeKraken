@@ -459,6 +459,29 @@ impl Workspace {
         });
     }
 
+    /// Archivo de git con la identidad de `account`.
+    fn identity_file(&self, account: &Account) -> std::path::PathBuf {
+        self.services
+            .paths
+            .config_dir
+            .join("identidades")
+            .join(format!(
+                "{}-{}.gitconfig",
+                file_part(&account.host),
+                file_part(&account.username)
+            ))
+    }
+
+    /// Quita la identidad de una cuenta, si tiene.
+    pub(crate) fn forget_account_identity(&self, account: &Account) {
+        let file = self.identity_file(account);
+        if file.exists()
+            && let Err(err) = self.base_git_cli().set_account_identity(&file, &[], None)
+        {
+            tracing::warn!(%err, "no se pudo quitar la identidad de la cuenta");
+        }
+    }
+
     /// Nombre y email con los que se commitea en los repos de una cuenta.
     /// Vacíos: se quita y vuelve a valer la global.
     pub(crate) fn prompt_account_identity(
@@ -468,16 +491,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let git = self.base_git_cli();
-        let file = self
-            .services
-            .paths
-            .config_dir
-            .join("identidades")
-            .join(format!(
-                "{}-{}.gitconfig",
-                file_part(&account.host),
-                file_part(&account.username)
-            ));
+        let file = self.identity_file(account);
         let current = git.account_identity(&file).unwrap_or_default();
         // Con dos cuentas en el mismo servidor, cada una vale solo para los
         // repos de su dueño.
@@ -507,7 +521,7 @@ impl Workspace {
                     email: values.next().unwrap_or_default(),
                 };
                 let identity =
-                    (!identity.name.is_empty() && !identity.email.is_empty()).then_some(identity);
+                    (!identity.name.is_empty() || !identity.email.is_empty()).then_some(identity);
                 match git.set_account_identity(&file, &patterns, identity.as_ref()) {
                     Ok(()) => crate::view::notify_info(
                         window,
