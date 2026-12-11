@@ -1,6 +1,6 @@
 # FreeKraken — Plan maestro
 
-> Arquitectura y decisiones del proyecto, tal como están en el código (versión 0.4, 2026-12-09).
+> Arquitectura y decisiones del proyecto, tal como están en el código (versión 0.5, 2026-12-11).
 > Documentos relacionados: [FEATURES.md](FEATURES.md) (catálogo de funciones) · [UI.md](UI.md) (interfaz) · [RELEASE.md](RELEASE.md) (publicar versiones) · [PLUGINS.md](PLUGINS.md) · [TELEMETRIA.md](TELEMETRIA.md) · [HOSTING-E2E.md](HOSTING-E2E.md) (pruebas con cuentas reales)
 
 ---
