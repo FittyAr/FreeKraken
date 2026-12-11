@@ -21,12 +21,13 @@ FreeKraken shows the commit graph of your repositories and lets you stage by lin
 - Merge (including squash), rebase, visual interactive rebase, cherry-pick, revert, reset, drag and drop of branches.
 - Conflict prediction with git merge-tree and a conflict tool with current, base and incoming sides, by hunk or line by line.
 - File history (following renames), blame, unified and split diffs with syntax and intra-line highlighting, image diffs.
-- Pull requests and issues for GitHub, GitLab, Bitbucket, Azure DevOps and Forgejo/Gitea; Launchpad with open PRs and issues.
+- Pull requests and issues for GitHub, GitLab, Bitbucket, Azure DevOps and Forgejo/Gitea: create, edit and merge; Jira and Trello tasks; Launchpad with open PRs and issues.
 - Built-in terminal with tabs and a built-in editor with Markdown preview.
 - Coding agents in worktrees: create a task, launch the agent, review the diff, then merge or discard it.
 - Own view for Jujutsu (`jj`) repositories.
 - Sandboxed Lua plugins with permissions and a signed registry.
-- Command palette, profiles, worktrees, submodules, LFS, light, dark and high-contrast themes plus custom JSON themes.
+- A Git identity per hosting account, default SSH key, and GPG, SSH or X.509 signing.
+- Command palette, editable keyboard shortcuts, profiles, worktrees, submodules, LFS, light, dark and high-contrast themes plus custom JSON themes.
 - Optional AI assistant with your own key (Anthropic or OpenAI-compatible servers, including local models), off by default.
 - Mutations go through the system git binary (hooks, signing, credential helpers and includeIf work as expected); reads use gix.
 - Self-updater that verifies minisign signatures.
@@ -43,4 +44,4 @@ curl -fsSL https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/ins
 irm https://raw.githubusercontent.com/FittyAr/FreeKraken/main/scripts/install.ps1 | iex
 ```
 
-Requires git 2.45 or later.
+Requires git 2.45 or later. On Linux, a Vulkan driver and xdg-desktop-portal to pick files.

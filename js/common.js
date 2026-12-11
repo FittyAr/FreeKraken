@@ -86,7 +86,7 @@ async function fetchLatestRelease() {
   } catch (error) {
     console.error('Error fetching release data:', error);
     latestRelease = {
-      tag: 'v0.4.0', // Última versión conocida, por si la API no responde.
+      tag: 'v0.5.0', // Última versión conocida, por si la API no responde.
       url: 'https://github.com/FittyAr/FreeKraken/releases',
       isNew: false,
       pre: false

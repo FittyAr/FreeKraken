@@ -1,6 +1,6 @@
 """Saca las capturas de la galería. Uso: python capture.py <carpeta de make_repo.sh> <carpeta de salida>.
 
-Las coordenadas son relativas a la ventana de 1600 × 1000 al 100 % de escala, con la interfaz posterior a la 0.4.0.
+Las coordenadas son relativas a la ventana de 1600 × 1000 al 100 % de escala, con la interfaz de la 0.5.0.
 Si la interfaz cambia, revisar cada captura y ajustar las coordenadas.
 """
 import sys
