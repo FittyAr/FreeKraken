@@ -19,7 +19,7 @@ Todas las funciones son gratuitas. No existen funciones "pro" ni dependencias de
 1. **No reinventar la rueda.** Para todo lo transversal (ORM, logs, telemetría, auditoría, errores, tests, empaquetado, actualizaciones, fuzzy, i18n) se usa una librería madura del ecosistema.
 2. **Git real como fuente de verdad.** Las mutaciones y la red pasan por el binario `git` del sistema. Así se respetan hooks, firmas, credential helpers, `includeIf` y LFS exactamente como el usuario espera.
 3. **Nada se pierde.** Toda operación que mueva refs queda en un diario de operaciones con deshacer. Descartar envía archivos a la papelera del SO. Los force-push usan `--force-with-lease`.
-4. **Rápido en repos enormes.** Lecturas en Rust puro (gix), listas virtualizadas y carga perezosa del grafo. Objetivo: 60 fps al desplazar.
+4. **Rápido en repos enormes.** Lecturas en Rust puro (gix), listas virtualizadas y carga perezosa del grafo. Objetivo: 60 fps al desplazar. Medido con linux.git (1,5 millones de commits) y el equipo cargado: entre 70 y 88 fps de media en un monitor de 100 Hz (`scripts/bench-frames.sh`).
 5. **Privacidad por defecto.** La telemetría es opt-in, nunca envía rutas, remotos ni contenido, y se puede inspeccionar localmente.
 6. **Capas aisladas.** La lógica Git, la persistencia y las integraciones no dependen de GPUI y se testean sin interfaz.
 
@@ -251,7 +251,6 @@ Las seis fases del plan original (visor, flujo diario, operaciones avanzadas, pr
 - **macOS.** El código se mantiene, pero ni la CI lo compila ni se publica. Falta probar la firma y la notarización con un certificado real y que una actualización conserve la firma.
 - **Proveedores con cuentas reales.** Las pruebas están listas, pero faltan cuentas, repos y secretos a nombre del proyecto. Hasta entonces se validan contra un servidor simulado. Ver [HOSTING-E2E.md](HOSTING-E2E.md).
 - **Aplicaciones OAuth.** Ver la decisión 3 de §14.
-- **Rendimiento en pantalla.** Con linux.git (1,5 millones de commits) el grafo se desplaza a 60 fps en una pantalla virtual de 60 Hz, con GPU y compositor reales (`scripts/bench-frames.sh`). Falta repetirlo en un monitor, sobre todo a más de 60 Hz.
 
 **Descartado:**
 
