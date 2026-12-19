@@ -323,6 +323,17 @@ impl Workspace {
         if window.root::<gpui::base::Root>().flatten().is_none() {
             return;
         }
+        // Con varios campos ya rellenos, el texto de ayuda no se ve: cada
+        // campo lleva entonces su nombre encima.
+        let labels: Vec<gpui::SharedString> =
+            if fields.len() > 1 && fields.iter().any(|(_, initial)| !initial.is_empty()) {
+                fields
+                    .iter()
+                    .map(|(placeholder, _)| placeholder.clone().into())
+                    .collect()
+            } else {
+                Vec::new()
+            };
         let inputs: Vec<Entity<InputState>> = fields
             .into_iter()
             .map(|(placeholder, initial)| {
@@ -372,7 +383,17 @@ impl Workspace {
                 .child(
                     gpui::component::v_flex()
                         .gap_2()
-                        .children(inputs.iter().map(Input::new)),
+                        .children(inputs.iter().enumerate().map(|(ix, input)| {
+                            gpui::component::v_flex()
+                                .gap_1()
+                                .children(labels.get(ix).map(|label| {
+                                    gpui::div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(label.clone())
+                                }))
+                                .child(Input::new(input))
+                        })),
                 )
                 .footer(
                     h_flex()

@@ -123,6 +123,63 @@ fn pinned_branch_stays_in_lane_zero() {
 }
 
 #[test]
+fn hinted_colors_do_not_depend_on_order() {
+    // Dos ramas, 10 y 9, que salen de 1. Con la sugerencia, cada una tiene su
+    // color aunque cambie cuál aparece primero.
+    let hint = |id: u32| match id {
+        10 => Some(7),
+        9 | 8 => Some(3),
+        _ => None,
+    };
+    let run = |nodes: &[Node<u32>]| {
+        let mut graph = GraphLayout::new();
+        nodes
+            .iter()
+            .map(|n| (n.id, graph.push_hinted(n, hint).color))
+            .collect::<Vec<_>>()
+    };
+    let a = run(&[node(10, &[1]), node(9, &[8]), node(8, &[1]), node(1, &[])]);
+    let b = run(&[node(9, &[8]), node(8, &[1]), node(10, &[1]), node(1, &[])]);
+    let color_of = |rows: &[(u32, u32)], id| rows.iter().find(|r| r.0 == id).unwrap().1;
+    for id in [10, 9, 8] {
+        assert_eq!(color_of(&a, id), color_of(&b, id), "commit {id}");
+    }
+    assert_eq!(color_of(&a, 10), 7);
+    assert_eq!(color_of(&a, 8), 3);
+
+    // El segundo padre de un merge abre su carril con el color sugerido.
+    let mut graph = GraphLayout::new();
+    let merge = graph.push_hinted(&node(5, &[4, 3]), |id| (id == 3).then_some(6));
+    assert_eq!(
+        merge
+            .edges
+            .iter()
+            .find(|e| e.bottom == Some(1))
+            .unwrap()
+            .color,
+        6
+    );
+}
+
+#[test]
+fn open_lanes_do_not_share_a_hinted_color() {
+    // 10 y 9 sugieren el mismo color y sus carriles están abiertos a la vez.
+    let mut graph = GraphLayout::new();
+    let a = graph.push_hinted(&node(10, &[1]), |_| Some(4));
+    let b = graph.push_hinted(&node(9, &[1]), |_| Some(4));
+    assert_eq!(a.color, 4);
+    assert_eq!(b.color, 5);
+    // Una sugerencia fuera de la paleta se reduce a ella.
+    let mut graph = GraphLayout::new();
+    assert_eq!(
+        graph
+            .push_hinted(&node(3, &[]), |_| Some(LANE_COLORS + 2))
+            .color,
+        2
+    );
+}
+
+#[test]
 fn missing_parents_keep_their_lane_open() {
     // Página parcial: el padre 1 no está cargado todavía.
     let nodes = [node(3, &[2]), node(2, &[1])];

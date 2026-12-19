@@ -601,7 +601,9 @@ impl GitCli {
         paths: &[PathBuf],
     ) -> Result<bool> {
         let before = self.resolve("refs/stash");
-        let mut args: Vec<OsString> = vec!["stash".into(), "push".into(), "-q".into()];
+        // Sin `-q`: con él, Git calla también el motivo de un fallo (por
+        // ejemplo, que la rama aún no tiene commits).
+        let mut args: Vec<OsString> = vec!["stash".into(), "push".into()];
         if include_untracked {
             args.push("--include-untracked".into());
         }
@@ -640,12 +642,21 @@ impl GitCli {
     }
 
     /// Cambia el mensaje de un stash (se vuelve a guardar arriba del todo).
+    /// Conserva la rama en la que se guardó (`On <rama>: …`), como hace Git.
     pub fn stash_rename(&self, index: usize, message: &str) -> Result<()> {
         let oid = self
             .resolve(&format!("stash@{{{index}}}"))
             .ok_or_else(|| GitError::ObjectNotFound(format!("stash@{{{index}}}")))?;
+        let branch = self
+            .run(&["stash", "list", "--format=%gs"], None)
+            .ok()
+            .and_then(|out| out.stdout.lines().nth(index).and_then(stash_branch));
+        let title = match branch {
+            Some(branch) => format!("On {branch}: {message}"),
+            None => message.to_owned(),
+        };
         self.stash_drop(index)?;
-        self.run(&["stash", "store", "-m", message, &oid.to_string()], None)?;
+        self.run(&["stash", "store", "-m", &title, &oid.to_string()], None)?;
         Ok(())
     }
 
@@ -824,6 +835,14 @@ fn gone_branches(text: &str) -> Vec<String> {
             (track == "[gone]" && head != "*").then(|| name.to_owned())
         })
         .collect()
+}
+
+/// Rama de un asunto de stash: `On main: …` o `WIP on main: …` → `main`.
+fn stash_branch(subject: &str) -> Option<String> {
+    let (head, _) = subject.split_once(": ")?;
+    head.strip_prefix("On ")
+        .or_else(|| head.strip_prefix("WIP on "))
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

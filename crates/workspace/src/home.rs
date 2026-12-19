@@ -1059,10 +1059,15 @@ fn repo_indicators(summary: &freekraken_git_cli::RepoSummary, cx: &gpui::App) ->
             },
         )
         .when(summary.is_dirty(), |this| {
-            this.child(div().text_color(theme.warning).child(t_with(
-                "home.changes",
-                &[("count", &summary.changed.to_string())],
-            )))
+            this.child(
+                div()
+                    .text_color(theme.warning)
+                    .child(freekraken_i18n::t_count(
+                        "home.changes",
+                        summary.total_changes(),
+                        &[],
+                    )),
+            )
         })
         .into_any_element()
 }

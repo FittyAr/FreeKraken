@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+freekraken-graph.workspace = true
 freekraken-i18n.workspace = true
 tracing.workspace = true
 freekraken-settings.workspace = true

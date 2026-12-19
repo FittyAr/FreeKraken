@@ -401,7 +401,8 @@ fn stash_push_apply_pop_rename_and_drop() {
         .unwrap();
 
     git.stash_rename(0, "renombrado").unwrap();
-    assert!(repo.git(&["stash", "list"]).contains("renombrado"));
+    // Conserva la rama en la que se guardó.
+    assert!(repo.git(&["stash", "list"]).contains("On main: renombrado"));
     git.stash_pop(0).unwrap();
     assert!(repo.git(&["stash", "list"]).is_empty());
 
@@ -2028,7 +2029,8 @@ fn summarizes_a_repo_for_the_manager() {
     repo.write("nuevo.txt", "n\n");
     let summary = cli(&repo).repo_summary().unwrap();
     assert_eq!(summary.changed, 1);
-    assert!(summary.untracked);
+    assert_eq!(summary.untracked, 1);
+    assert_eq!(summary.total_changes(), 2);
     assert!(summary.branch.is_some());
     assert_eq!(summary.ahead_behind, None);
 }

@@ -2040,6 +2040,7 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
         .map(|s| signature_mark(ix, s, cx));
     let view = ctx.view.clone();
     let hover_view = ctx.view.clone();
+    let right_view = ctx.view.clone();
     let drop = drop_target(&data.item, &data.labels).map(|target| (target, ctx.view.clone()));
     // Los commits se sueltan sobre cualquier commit: cherry-pick en su
     // rama local o cambiarlos de sitio.
@@ -2124,6 +2125,18 @@ fn render_row(data: &RowData, ctx: &RowContext, cx: &App) -> gpui::AnyElement {
                     this.set_hovered(None, cx);
                 }
             });
+        })
+        // El clic derecho selecciona la fila (salvo que ya forme parte de la
+        // selección), para que el menú y el panel de detalle hablen del mismo
+        // commit.
+        .when(!(data.selected || data.marked), |this| {
+            let view = right_view.clone();
+            this.on_mouse_down(gpui::MouseButton::Right, move |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.select_index(ix, cx);
+                });
+            })
         })
         .on_click(move |event, window, cx| {
             if event.click_count() >= 2 {

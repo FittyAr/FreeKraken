@@ -604,6 +604,8 @@ impl ShortcutsDialog {
             .id(("shortcut", ix))
             .group("shortcut")
             .h(px(32.))
+            // La lista se desplaza: las filas no se encogen para caber.
+            .flex_shrink_0()
             .px_2()
             .gap_2()
             .rounded(cx.theme().radius)
@@ -707,6 +709,7 @@ impl Render for ShortcutsDialog {
             if !found.is_empty() {
                 rows.push(
                     div()
+                        .flex_shrink_0()
                         .px_2()
                         .pt_2()
                         .text_xs()

@@ -170,7 +170,7 @@ impl GitCli {
     /// había nada preparado.
     pub fn stash_staged(&self, message: Option<&str>) -> Result<bool> {
         let before = self.resolve("refs/stash");
-        let mut args = vec!["stash", "push", "-q", "--staged"];
+        let mut args = vec!["stash", "push", "--staged"];
         if let Some(message) = message {
             args.extend(["-m", message]);
         }

@@ -22,8 +22,9 @@ use gpui::component::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EntityId, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 
 use crate::Services;
@@ -125,6 +126,8 @@ pub struct Workspace {
     pub(crate) keymap_watcher: Option<FileWatcher>,
     /// Idioma de los placeholders de los campos.
     placeholder_locale: String,
+    /// Guardado pendiente del tamaño de la ventana.
+    pub(crate) window_save: crate::window_state::PendingSave,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,6 +182,7 @@ impl Workspace {
                 })
                 .detach();
             }),
+            Self::remember_window_bounds(window, cx),
             // Al volver a la ventana se refresca el status (PLAN §4.3).
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active()
@@ -243,6 +247,7 @@ impl Workspace {
             _settings_watcher: watcher,
             keymap_watcher: None,
             placeholder_locale: freekraken_i18n::locale(),
+            window_save: None,
             _subscriptions: subscriptions,
         };
         Self::intercept_window_close(window, cx);
@@ -408,8 +413,8 @@ impl Workspace {
                     .update(cx, |repo, cx| repo.set_commit_limit(limit, cx));
             }
         }
-        if settings.appearance.density != self.settings.appearance.density {
-            let height = freekraken_ui::row_height(settings.appearance.density);
+        let height = graph_row_height(&settings);
+        if height != graph_row_height(&self.settings) {
             for tab in &self.tabs {
                 tab.graph
                     .update(cx, |graph, cx| graph.set_row_height(height, cx));
@@ -827,7 +832,11 @@ impl Workspace {
     /// [`toolbar_needs_compact`]).
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
         // Los botones de la ruta no recortan su texto: un nombre largo de repo,
-        // worktree o rama se acorta aquí.
+        // worktree o rama se acorta aquí. Con la página de inicio delante no
+        // hay repo del que hablar.
+        if self.home.open {
+            return None;
+        }
         let ix = self.active?;
         let tab = self.tabs.get(ix)?;
         let title = self.tab_titles(cx).into_iter().nth(ix)?;
@@ -903,6 +912,10 @@ impl Workspace {
         let dirty = active
             .and_then(|r| r.snapshot())
             .is_some_and(|s| !s.working.is_clean());
+        // Git no guarda stashes hasta el primer commit.
+        let unborn = active
+            .and_then(|r| r.snapshot())
+            .is_some_and(|s| s.refs.head.oid().is_none());
         let breadcrumb = self.render_breadcrumb(cx);
         // Con nombres largos o la ventana estrecha, los botones del centro
         // muestran solo su icono (con el nombre en el tooltip) para dejar
@@ -1020,8 +1033,8 @@ impl Workspace {
                 "stash",
                 IconName::Archive,
                 "toolbar.stash",
-                None,
-                dirty,
+                unborn.then(|| t("toolbar.stash_unborn")),
+                dirty && !unborn,
                 Box::new(StashChanges),
             ))
             .child(tool(
@@ -1575,6 +1588,13 @@ fn dispatch_from(
     }
 }
 
+/// Alto de fila del grafo: el de la densidad, escalado con el zoom para que
+/// el texto no se salga de la fila.
+pub(crate) fn graph_row_height(settings: &Settings) -> Pixels {
+    let height = freekraken_ui::row_height(settings.appearance.density);
+    px((f32::from(height) * settings.appearance.clamped_zoom()).round())
+}
+
 impl Render for Workspace {
     #[allow(
         clippy::too_many_lines,
@@ -1594,13 +1614,17 @@ impl Render for Workspace {
         self.warn_pac_engine_missing(window, cx);
 
         // Los tres paneles están siempre; ocultar uno conserva su sitio y su
-        // ancho, así vuelve igual que estaba.
-        let left: AnyElement = if self.left_open {
+        // ancho, así vuelve igual que estaba. La página de inicio no es de
+        // ningún repo: ocupa el ancho entero.
+        let home =
+            self.is_home_open() && self.preferences.is_none() && !self.hosting.launchpad.open;
+        let (left_open, right_open) = (self.left_open && !home, self.right_open && !home);
+        let left: AnyElement = if left_open {
             self.render_left_panel(cx).into_any_element()
         } else {
             div().into_any_element()
         };
-        let right: AnyElement = if self.right_open {
+        let right: AnyElement = if right_open {
             match self.render_docked_panel(cx) {
                 Some(docked) => v_flex()
                     .size_full()
@@ -1617,7 +1641,7 @@ impl Render for Workspace {
                 resizable_panel()
                     .size(px(240.))
                     .size_range(px(160.)..px(480.))
-                    .visible(self.left_open)
+                    .visible(left_open)
                     .child(left),
             )
             .child(resizable_panel().child(self.render_center(cx).into_any_element()))
@@ -1625,7 +1649,7 @@ impl Render for Workspace {
                 resizable_panel()
                     .size(px(320.))
                     .size_range(px(240.)..px(560.))
-                    .visible(self.right_open)
+                    .visible(right_open)
                     .child(right),
             );
 

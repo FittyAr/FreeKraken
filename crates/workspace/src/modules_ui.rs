@@ -557,8 +557,8 @@ impl Workspace {
                 let rows: Vec<(PathBuf, usize)> = new
                     .worktrees
                     .iter()
-                    .filter(|(_, summary)| summary.changed > 0)
-                    .map(|(path, summary)| (path.clone(), summary.changed))
+                    .filter(|(_, summary)| summary.is_dirty())
+                    .map(|(path, summary)| (path.clone(), summary.total_changes()))
                     .collect();
                 if let Some(tab) = this.tabs.iter().find(|t| t.repo.entity_id() == id) {
                     tab.repo

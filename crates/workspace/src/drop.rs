@@ -94,6 +94,8 @@ pub(crate) fn reorder_plan(snapshot: &RepoSnapshot, moved: &[Oid], onto: Oid) ->
 pub(crate) enum DropChoice {
     /// Fusionar `source` en la rama actual (`into`).
     Merge { source: String, into: String },
+    /// Llevar `source` a la rama actual (`into`) en un solo commit.
+    Squash { source: String, into: String },
     /// Rebase de `branch` (o de la actual, `shown`) sobre `onto`.
     Rebase {
         onto: String,
@@ -155,6 +157,9 @@ impl DropChoice {
         match self {
             DropChoice::Merge { source, into } => {
                 t_with("menu.merge_into", &[("name", source), ("current", into)])
+            }
+            DropChoice::Squash { source, into } => {
+                t_with("menu.squash_into", &[("name", source), ("current", into)])
             }
             DropChoice::Rebase {
                 shown, onto_shown, ..
@@ -350,6 +355,10 @@ fn branch_choices(source: &DraggedRef, target: &DropTarget, ctx: &DropContext) -
                     source: source.name.clone(),
                     into: name.clone(),
                 });
+                choices.push(DropChoice::Squash {
+                    source: source.name.clone(),
+                    into: name.clone(),
+                });
             }
             choices.push(DropChoice::Rebase {
                 onto: source.name.clone(),
@@ -390,6 +399,10 @@ fn branch_choices(source: &DraggedRef, target: &DropTarget, ctx: &DropContext) -
             let is_current = ctx.current.as_deref() == Some(source.name.as_str());
             if is_current {
                 choices.push(DropChoice::Merge {
+                    source: onto.clone(),
+                    into: source.name.clone(),
+                });
+                choices.push(DropChoice::Squash {
                     source: onto.clone(),
                     into: source.name.clone(),
                 });
@@ -653,6 +666,9 @@ impl Workspace {
             DropChoice::Merge { source, .. } => {
                 self.merge_into_current(source, MergeMode::Default, window, cx);
             }
+            DropChoice::Squash { source, .. } => {
+                self.merge_into_current(source, MergeMode::Squash, window, cx);
+            }
             DropChoice::Rebase { onto, branch, .. } => {
                 self.run_operation(Operation::Rebase { onto, branch }, cx);
             }
@@ -764,6 +780,7 @@ mod tests {
             .iter()
             .map(|c| match c {
                 DropChoice::Merge { .. } => "merge",
+                DropChoice::Squash { .. } => "squash",
                 DropChoice::Rebase { .. } => "rebase",
                 DropChoice::RebaseInteractive { .. } => "rebase -i",
                 DropChoice::FastForward { .. } => "ff",
@@ -788,7 +805,15 @@ mod tests {
         let choices = drop_choices(&branch("origin/tema", false), &target, &ctx("main"));
         assert_eq!(
             labels(&choices),
-            ["merge", "rebase", "rebase -i", "reset", "reset", "reset"]
+            [
+                "merge",
+                "squash",
+                "rebase",
+                "rebase -i",
+                "reset",
+                "reset",
+                "reset"
+            ]
         );
         assert_eq!(
             choices[0],
@@ -798,7 +823,7 @@ mod tests {
             }
         );
         assert_eq!(
-            choices[1],
+            choices[2],
             DropChoice::Rebase {
                 onto: "origin/tema".into(),
                 branch: None,
@@ -818,6 +843,7 @@ mod tests {
             labels(&choices),
             [
                 "merge",
+                "squash",
                 "rebase",
                 "rebase -i",
                 "ff",
@@ -866,7 +892,15 @@ mod tests {
         let current = drop_choices(&branch("main", true), &target, &ctx("main"));
         assert_eq!(
             labels(&current),
-            ["merge", "rebase", "rebase -i", "reset", "reset", "reset"]
+            [
+                "merge",
+                "squash",
+                "rebase",
+                "rebase -i",
+                "reset",
+                "reset",
+                "reset"
+            ]
         );
         let other = DropContext {
             fast_forward: true,

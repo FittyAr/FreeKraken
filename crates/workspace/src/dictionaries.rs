@@ -465,12 +465,16 @@ pub(crate) fn dictionaries_field(ws: &Entity<Workspace>) -> SettingField<SharedS
             t_with("dictionaries.loaded", &[("languages", &loaded.join(", "))])
         };
         let ws = ws.clone();
-        h_flex()
-            .gap_2()
-            .items_center()
+        // En columna y alineado a la derecha: en una ventana estrecha, el
+        // texto junto al botón lo empujaba fuera del panel.
+        v_flex()
+            .gap_1()
+            .items_end()
+            .max_w(px(260.))
             .child(
                 div()
                     .text_xs()
+                    .text_right()
                     .text_color(cx.theme().muted_foreground)
                     .child(text),
             )
@@ -478,6 +482,7 @@ pub(crate) fn dictionaries_field(ws: &Entity<Workspace>) -> SettingField<SharedS
                 Button::new("prefs-dictionaries")
                     .outline()
                     .small()
+                    .flex_shrink_0()
                     .icon(Icon::new(IconName::Download))
                     .label(t("dictionaries.open"))
                     .on_click(move |_, window, cx| {

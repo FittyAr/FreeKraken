@@ -7,6 +7,13 @@
 //!
 //! Reglas:
 //! - Un carril conserva su color mientras sigue la cadena de primeros padres.
+//! - [`GraphLayout::push_hinted`] admite un color sugerido por commit (la UI
+//!   lo deriva del nombre de la rama de cada punta, así una rama no cambia de
+//!   color al recargar). Un commit con sugerencia se pinta de ese color y lo
+//!   pasa a su primer padre; un carril nuevo hacia un padre con sugerencia la
+//!   usa. Si otro carril abierto ya tiene ese color (módulo
+//!   [`LANE_COLORS`]), se toma el siguiente que no esté en uso; sin
+//!   sugerencia, igual, a partir del siguiente de la secuencia.
 //! - Si varios hijos esperan al mismo padre, sus carriles convergen en él.
 //! - Un padre que ya tiene carril reutiliza ese carril (no se duplican líneas),
 //!   salvo el primer padre cuando ese carril está a la derecha: entonces la
@@ -16,6 +23,10 @@
 //!   recortan, así que los carriles existentes nunca se desplazan de columna.
 
 use std::fmt::Write as _;
+
+/// Colores de la paleta de carriles de la UI. Con sugerencias de color, dos
+/// carriles abiertos a la vez no comparten color mientras quede alguno libre.
+pub const LANE_COLORS: u32 = 10;
 
 /// Commit de entrada.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,11 +102,13 @@ impl<Id: Copy + Eq> GraphLayout<Id> {
     /// Layout con el carril 0 reservado para la cadena de primeros padres de
     /// `tip` (rama fijada a la izquierda).
     pub fn with_pinned(tip: Id) -> Self {
+        Self::with_pinned_color(tip, 0)
+    }
+
+    /// Como [`GraphLayout::with_pinned`], con el color del carril 0.
+    pub fn with_pinned_color(tip: Id, color: u32) -> Self {
         Self {
-            lanes: vec![Some(Lane {
-                expect: tip,
-                color: 0,
-            })],
+            lanes: vec![Some(Lane { expect: tip, color })],
             next_color: 1,
             pinned: true,
             pinned_waiting: true,
@@ -107,10 +120,37 @@ impl<Id: Copy + Eq> GraphLayout<Id> {
         self.lanes.len()
     }
 
-    fn new_color(&mut self) -> u32 {
+    fn new_color(&mut self, hint: Option<u32>, avoid: bool) -> u32 {
+        if let Some(color) = hint {
+            return if avoid {
+                self.unused_color(color)
+            } else {
+                color
+            };
+        }
         let color = self.next_color;
         self.next_color = self.next_color.wrapping_add(1);
-        color
+        if avoid {
+            self.unused_color(color)
+        } else {
+            color
+        }
+    }
+
+    /// `color` (en la paleta) o, si ya lo usa un carril abierto, el
+    /// siguiente libre. Con todos en uso, `color`.
+    fn unused_color(&self, color: u32) -> u32 {
+        let start = color % LANE_COLORS;
+        let used = |c: u32| {
+            self.lanes
+                .iter()
+                .flatten()
+                .any(|lane| lane.color % LANE_COLORS == c)
+        };
+        (0..LANE_COLORS)
+            .map(|step| (start + step) % LANE_COLORS)
+            .find(|&c| !used(c))
+            .unwrap_or(start)
     }
 
     fn free_slot(&mut self) -> usize {
@@ -133,6 +173,22 @@ impl<Id: Copy + Eq> GraphLayout<Id> {
 
     /// Procesa el siguiente commit y devuelve su fila.
     pub fn push(&mut self, node: &Node<Id>) -> Row {
+        self.push_inner(node, &|_| None, false)
+    }
+
+    /// Como [`GraphLayout::push`], pero el commit toma el color que `hint`
+    /// sugiere para él (y lo pasa a su primer padre), y un carril nuevo hacia
+    /// otro padre, el que sugiere para ese padre.
+    pub fn push_hinted(&mut self, node: &Node<Id>, hint: impl Fn(Id) -> Option<u32>) -> Row {
+        self.push_inner(node, &hint, true)
+    }
+
+    fn push_inner(
+        &mut self,
+        node: &Node<Id>,
+        hint: &dyn Fn(Id) -> Option<u32>,
+        avoid: bool,
+    ) -> Row {
         let width_before = self.lanes.len();
         let mut edges = Vec::with_capacity(width_before + node.parents.len());
 
@@ -173,9 +229,10 @@ impl<Id: Copy + Eq> GraphLayout<Id> {
             Some(lane) => lane,
             None => self.free_slot(),
         };
-        let color = match color {
-            Some(c) => c,
-            None => self.new_color(),
+        let color = match (hint(node.id), color) {
+            (Some(c), _) => self.new_color(Some(c), avoid),
+            (None, Some(c)) => c,
+            (None, None) => self.new_color(None, avoid),
         };
 
         for (n, parent) in node.parents.iter().enumerate() {
@@ -205,7 +262,7 @@ impl<Id: Copy + Eq> GraphLayout<Id> {
                     (node_lane, color)
                 } else {
                     let slot = self.free_slot();
-                    (slot, self.new_color())
+                    (slot, self.new_color(hint(*parent), avoid))
                 };
             self.lanes[slot] = Some(Lane {
                 expect: *parent,

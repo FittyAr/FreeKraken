@@ -1513,6 +1513,7 @@ impl DiffView {
                         Button::new("diff-split")
                             .icon(Icon::new(IconName::Columns2))
                             .label(t("diff.split"))
+                            .hint(t("diff.split_hint"))
                             .selected(layout == DiffLayout::Split),
                     )
                     .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {

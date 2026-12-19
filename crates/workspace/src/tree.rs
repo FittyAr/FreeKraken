@@ -77,9 +77,11 @@ fn walk(
     rows: &mut Vec<TreeRow>,
 ) {
     // Primero las carpetas, luego las ramas sueltas (como un explorador).
-    let (folders, leaves): (Vec<_>, Vec<_>) = node
-        .children
-        .iter()
+    // Orden alfabético sin distinguir mayúsculas (`Feature` junto a `fix`).
+    let mut children: Vec<_> = node.children.iter().collect();
+    children.sort_by_cached_key(|(name, _)| (name.to_lowercase(), (*name).clone()));
+    let (folders, leaves): (Vec<_>, Vec<_>) = children
+        .into_iter()
         .partition(|(_, child)| !child.children.is_empty());
     for (name, child) in folders {
         let full = if path.is_empty() {
@@ -170,6 +172,20 @@ mod tests {
                 "dev #4",
                 "main #0",
             ]
+        );
+    }
+
+    #[test]
+    fn sorts_ignoring_case() {
+        let rows = flatten(
+            &["main", "Feature-nueva", "conflicto", "Zeta"],
+            &HashSet::new(),
+            "local",
+            "",
+        );
+        assert_eq!(
+            render(&rows),
+            vec!["conflicto #2", "Feature-nueva #1", "main #0", "Zeta #3"]
         );
     }
 

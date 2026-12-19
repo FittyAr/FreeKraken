@@ -47,10 +47,10 @@ pub struct RepoSummary {
     pub branch: Option<String>,
     /// Commits por delante y por detrás del upstream, si tiene.
     pub ahead_behind: Option<(u32, u32)>,
-    /// Archivos con cambios (sin contar los no seguidos).
+    /// Archivos seguidos con cambios.
     pub changed: usize,
-    /// Hay archivos no seguidos.
-    pub untracked: bool,
+    /// Archivos no seguidos.
+    pub untracked: usize,
 }
 
 impl RepoSummary {
@@ -72,7 +72,7 @@ impl RepoSummary {
                     summary.ahead_behind = Some((a, b));
                 }
             } else if line.starts_with('?') {
-                summary.untracked = true;
+                summary.untracked += 1;
             } else if !line.starts_with('#') && !line.starts_with('!') && !line.is_empty() {
                 summary.changed += 1;
             }
@@ -80,8 +80,13 @@ impl RepoSummary {
         summary
     }
 
+    /// Archivos con cambios, contando los no seguidos.
+    pub fn total_changes(&self) -> usize {
+        self.changed + self.untracked
+    }
+
     pub fn is_dirty(&self) -> bool {
-        self.changed > 0 || self.untracked
+        self.total_changes() > 0
     }
 }
 
@@ -480,7 +485,7 @@ mod summary_tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((2, 1)),
                 changed: 1,
-                untracked: true,
+                untracked: 1,
             }
         );
         let detached = RepoSummary::parse("# branch.oid abc\n# branch.head (detached)\n");

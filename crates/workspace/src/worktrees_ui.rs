@@ -38,7 +38,7 @@ pub(crate) fn worktree_status_label(
         parts.push(branch.to_owned());
     }
     if let Some(summary) = summary {
-        let changes = summary.changed + usize::from(summary.untracked && summary.changed == 0);
+        let changes = summary.total_changes();
         parts.push(if summary.is_dirty() {
             t_count("worktree.changes", changes, &[])
         } else {
@@ -329,7 +329,7 @@ mod tests {
             branch: Some("tema".into()),
             ahead_behind: Some((2, 1)),
             changed: 3,
-            untracked: false,
+            untracked: 0,
         };
         assert_eq!(
             worktree_status_label("repo-tema", None, Some(&summary)),
@@ -344,9 +344,9 @@ mod tests {
             worktree_status_label("repo", Some("main"), Some(&clean)),
             "repo · main · sin cambios"
         );
-        // Solo archivos nuevos: cuenta como un cambio.
+        // Los archivos nuevos también cuentan.
         let untracked = RepoSummary {
-            untracked: true,
+            untracked: 1,
             ..RepoSummary::default()
         };
         assert_eq!(

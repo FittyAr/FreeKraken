@@ -228,7 +228,7 @@ impl Workspace {
             self.apply_session_trust(&mut repo);
             repo
         });
-        let row_height = freekraken_ui::row_height(self.settings.appearance.density);
+        let row_height = crate::view::graph_row_height(&self.settings);
         let graph_settings = self.settings.graph.clone();
         let repo_id = repo.entity_id();
         let avatars = self.avatars.clone();

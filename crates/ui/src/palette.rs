@@ -2,7 +2,8 @@
 
 use gpui_kit::{Hsla, rgb};
 
-pub const LANE_COUNT: usize = 10;
+/// Los colores que el layout del grafo reparte entre carriles.
+pub const LANE_COUNT: usize = freekraken_graph::LANE_COLORS as usize;
 
 #[allow(clippy::unreadable_literal, reason = "colores hexadecimales RGB")]
 const DARK: [u32; LANE_COUNT] = [

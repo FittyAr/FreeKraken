@@ -175,13 +175,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Con tags de versión, se propone el siguiente parche y
-        // el título dice el último y las otras opciones.
+        // El título dice dónde se crea. Con tags de versión, se propone el
+        // siguiente parche y el título dice el último y las otras opciones.
+        let place = self.describe_target(&target, cx);
         let (title, suggested) = match self.next_tag_suggestion(cx) {
             Some(next) => (
                 t_with(
                     "ops.new_tag_title_next",
                     &[
+                        ("target", &place),
                         ("latest", &next.latest),
                         ("patch", &next.patch),
                         ("minor", &next.minor),
@@ -190,7 +192,10 @@ impl Workspace {
                 ),
                 next.patch,
             ),
-            None => (t("ops.new_tag_title"), String::new()),
+            None => (
+                t_with("ops.new_tag_title", &[("target", &place)]),
+                String::new(),
+            ),
         };
         self.prompt_fields(
             title,
@@ -219,6 +224,37 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// Texto para un destino de rama o de tag: el nombre de la rama, o el
+    /// SHA corto y el resumen del commit.
+    pub(crate) fn describe_target(&self, target: &str, cx: &App) -> String {
+        let snapshot = self.active_snapshot(cx);
+        let oid = match target.parse::<Oid>() {
+            Ok(oid) => Some(oid),
+            Err(_) if target == "HEAD" => {
+                if let Some(branch) = self.current_branch(cx) {
+                    return branch;
+                }
+                snapshot.as_ref().and_then(|s| s.refs.head.oid())
+            }
+            Err(_) => return target.to_owned(),
+        };
+        let Some(oid) = oid else {
+            return target.to_owned();
+        };
+        let summary = snapshot.and_then(|s| {
+            s.items.iter().find_map(|item| match item {
+                freekraken_repo_state::GraphItem::Commit(c) if c.oid == oid => {
+                    Some(c.summary.clone())
+                }
+                _ => None,
+            })
+        });
+        match summary {
+            Some(summary) => format!("{} «{summary}»", oid.short(7)),
+            None => oid.short(7),
+        }
     }
 
     /// Si hay cambios sin commitear y la ventana puede mostrar diálogos,

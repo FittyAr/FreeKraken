@@ -34,7 +34,7 @@ pub struct WorktreeWip {
     pub path: PathBuf,
     pub branch: Option<String>,
     pub head: Oid,
-    /// Archivos con cambios, sin contar los que no se siguen.
+    /// Archivos con cambios, contando los que no se siguen.
     pub changed: usize,
 }
 
@@ -156,8 +156,9 @@ impl RepoSnapshot {
         working: Arc<WorkingStatus>,
         in_progress: Option<InProgress>,
     ) -> Self {
-        let rows = layout_items(&items, self.refs.head.oid(), self.pinned);
         let (owners, owner_labels) = compute_owners(&items, &self.labels);
+        let hints = color_hints(&items, &self.labels, &self.refs);
+        let rows = layout_items(&items, self.refs.head.oid(), self.pinned, &hints);
         Self {
             info: self.info.clone(),
             refs: self.refs.clone(),
@@ -312,9 +313,10 @@ fn build(
         .as_ref()
         .and_then(|key| key.target(&refs))
         .filter(|oid| items.iter().any(|i| i.oid() == Some(*oid)));
-    let rows = layout_items(&items, refs.head.oid(), pinned);
     let labels = visible.labels();
     let (owners, owner_labels) = compute_owners(&items, &labels);
+    let hints = color_hints(&items, &labels, &refs);
+    let rows = layout_items(&items, refs.head.oid(), pinned, &hints);
 
     Ok(RepoSnapshot {
         info,
@@ -452,18 +454,102 @@ fn parents_of(item: &GraphItem, head: Option<Oid>) -> Vec<NodeId> {
     }
 }
 
-fn layout_items(items: &[GraphItem], head: Option<Oid>, pinned: Option<Oid>) -> Vec<Row> {
+/// Color de las puntas de rama: el de la rama, derivado de su nombre, para
+/// que conserve su color al recargar o al cambiar el orden de las demás. La
+/// rama remota comparte color con la local del mismo nombre, y los cambios
+/// sin commitear, con la rama actual.
+fn color_hints(
+    items: &[GraphItem],
+    labels: &HashMap<Oid, Vec<RefLabel>>,
+    refs: &RefsSnapshot,
+) -> HashMap<NodeId, u32> {
+    let mut hints = HashMap::new();
+    for item in items {
+        let hint = match item {
+            GraphItem::Commit(commit) => labels.get(&commit.oid).and_then(|labels| {
+                let branches = || {
+                    labels.iter().filter(|l| {
+                        matches!(
+                            l.kind,
+                            freekraken_git::RefKind::LocalBranch
+                                | freekraken_git::RefKind::RemoteBranch
+                        )
+                    })
+                };
+                branches()
+                    .find(|l| l.is_head)
+                    .or_else(|| branches().find(|l| l.kind == freekraken_git::RefKind::LocalBranch))
+                    .or_else(|| branches().next())
+                    .map(|label| branch_color(local_name(label, refs)))
+            }),
+            GraphItem::Stash(stash) => Some(branch_color(&stash.oid.to_string())),
+            GraphItem::Worktree(w) => w.branch.as_deref().map(branch_color),
+            GraphItem::Wip(_) => None,
+        };
+        if let Some(hint) = hint {
+            hints.insert(item.node_id(), hint);
+        }
+    }
+    if let Some(head) = refs.head.oid()
+        && let Some(&hint) = hints.get(&NodeId::Commit(head))
+    {
+        hints.insert(NodeId::Wip, hint);
+    }
+    hints
+}
+
+/// Nombre de la rama sin el remoto: `origin/main` → `main`.
+fn local_name<'a>(label: &'a RefLabel, refs: &RefsSnapshot) -> &'a str {
+    if label.kind != freekraken_git::RefKind::RemoteBranch {
+        return &label.name;
+    }
+    refs.remotes
+        .iter()
+        .find_map(|remote| {
+            label
+                .name
+                .strip_prefix(remote.name.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+        })
+        .unwrap_or(&label.name)
+}
+
+/// Índice de color estable para un nombre de rama (FNV-1a). El primer color
+/// de la paleta queda para `main`, `master` y `trunk`; el resto de ramas se
+/// reparten entre los demás.
+fn branch_color(name: &str) -> u32 {
+    if matches!(name, "main" | "master" | "trunk") {
+        return 0;
+    }
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    1 + hash % (freekraken_graph::LANE_COLORS - 1)
+}
+
+fn layout_items(
+    items: &[GraphItem],
+    head: Option<Oid>,
+    pinned: Option<Oid>,
+    hints: &HashMap<NodeId, u32>,
+) -> Vec<Row> {
     let mut graph = match pinned {
-        Some(oid) => GraphLayout::with_pinned(NodeId::Commit(oid)),
+        Some(oid) => {
+            let id = NodeId::Commit(oid);
+            GraphLayout::with_pinned_color(id, hints.get(&id).copied().unwrap_or(0))
+        }
         None => GraphLayout::new(),
     };
     items
         .iter()
         .map(|item| {
-            graph.push(&Node {
-                id: item.node_id(),
-                parents: parents_of(item, head),
-            })
+            graph.push_hinted(
+                &Node {
+                    id: item.node_id(),
+                    parents: parents_of(item, head),
+                },
+                |id| hints.get(&id).copied(),
+            )
         })
         .collect()
 }
@@ -642,6 +728,40 @@ mod tests {
             }],
         }));
         assert_eq!(lane_of(&dirty, "Feature dos"), 0);
+    }
+
+    #[test]
+    fn branch_colors_survive_new_branches() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "Base");
+        let main = repo.current_branch();
+        repo.branch("feature");
+        repo.checkout("feature");
+        repo.commit("f", "1\n", "Feature uno");
+        repo.checkout(&main);
+        repo.commit("a", "2\n", "Main dos");
+        let color_of = |snapshot: &RepoSnapshot, message: &str| {
+            let ix = snapshot
+                .items
+                .iter()
+                .position(|i| matches!(i, GraphItem::Commit(c) if c.summary == message))
+                .unwrap();
+            snapshot.rows[ix].color
+        };
+        let before = build(&repo);
+        let feature = color_of(&before, "Feature uno");
+        assert_eq!(color_of(&before, "Main dos"), 0);
+
+        // Una rama nueva, más reciente, aparece antes en el grafo: las demás
+        // no cambian de color.
+        repo.branch("otra");
+        repo.checkout("otra");
+        repo.commit("o", "1\n", "Otra uno");
+        repo.checkout(&main);
+        let after = build(&repo);
+        assert_eq!(color_of(&after, "Feature uno"), feature);
+        assert_eq!(color_of(&after, "Main dos"), 0);
+        assert_eq!(branch_color("feature"), feature);
     }
 
     #[test]

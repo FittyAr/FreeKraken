@@ -22,8 +22,7 @@ use freekraken_telemetry::{
 use freekraken_workspace::{ProfileHost, Profiles, Services, Workspace};
 use gpui::component::TitleBar;
 use gpui::{
-    AppContext as _, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    AppContext as _, WindowBackgroundAppearance, WindowDecorations, WindowOptions, px, size,
 };
 
 mod console;
@@ -270,11 +269,14 @@ fn keyring_stores(
 
 /// Ventana principal: barra de título propia y, en Linux, fondo transparente
 /// para la franja de sombra y redimensionado que deja el marco.
-fn window_options(cx: &gpui::App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+/// Abre con el tamaño y la posición de la última sesión, si caben.
+fn window_options(db: &Database, cx: &gpui::App) -> WindowOptions {
+    let min = size(px(800.), px(500.));
+    let bounds =
+        freekraken_workspace::initial_window_bounds(db, size(px(1280.), px(800.)), min, cx);
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(800.), px(500.))),
+        window_bounds: Some(bounds),
+        window_min_size: Some(min),
         app_id: Some("dev.freekraken.FreeKraken".into()),
         // La barra de título la dibuja la app (pestañas, menú).
         window_decorations: Some(WindowDecorations::Client),
@@ -397,7 +399,7 @@ fn main() -> anyhow::Result<()> {
         freekraken_workspace::init(cx);
         apply_startup_theme(&services, &settings, cx);
 
-        let options = window_options(cx);
+        let options = window_options(&services.db, cx);
         let services = services.clone();
         let settings = settings.clone();
         let requests = requests.clone();

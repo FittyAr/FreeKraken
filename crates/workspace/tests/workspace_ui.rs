@@ -688,6 +688,11 @@ fn command_palette_runs_actions_and_jumps_to_branches(cx: &mut TestAppContext) {
     h.cx.simulate_keystrokes("escape");
     h.cx.run_until_parked();
     assert!(ws.read_with(h.cx, |w, _| !w.is_palette_open()));
+
+    // Tras cerrarla, los atajos siguen llegando: F1 la vuelve a abrir.
+    h.cx.simulate_keystrokes("f1");
+    h.cx.run_until_parked();
+    assert!(ws.read_with(h.cx, |w, _| w.is_palette_open()));
 }
 
 /// Ctrl+Mayús+H busca un archivo y abre su historial (HIST-03).

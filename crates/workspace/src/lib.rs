@@ -86,6 +86,7 @@ mod trackers;
 mod tree;
 mod tutorial;
 mod view;
+mod window_state;
 mod wip;
 mod worktrees_ui;
 
@@ -106,4 +107,5 @@ pub use services::{
 };
 pub use tutorial::{TutorialProbe, TutorialStep, TutorialTarget};
 pub use view::Workspace;
+pub use window_state::initial_window_bounds;
 pub use wip::ChangeKind;

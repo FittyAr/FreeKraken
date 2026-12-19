@@ -343,8 +343,8 @@ fn a_branch_is_dropped_on_a_remote_one(cx: &mut TestAppContext) {
     let tip = repo.commit("otro.txt", "otro\n", "Sin publicar");
     let mut h = open(cx, &[&repo]);
     h.drag("left-ref-main", "left-ref-origin/main");
-    // Tras fusionar, los dos rebase y los tres reset: publicar.
-    h.click("drop-choice-6");
+    // Tras fusionar, el squash, los dos rebase y los tres reset: publicar.
+    h.click("drop-choice-7");
     h.assert_ok();
     assert_eq!(upstream.git(&["rev-parse", "main"]), tip);
 }
