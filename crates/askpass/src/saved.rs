@@ -49,8 +49,8 @@ impl KeyringSecrets {
         }
     }
 
-    fn entry(&self, name: &str) -> Result<keyring::Entry, KeyringError> {
-        keyring::Entry::new(&self.service, name).map_err(|err| KeyringError(err.to_string()))
+    fn entry(&self, name: &str) -> Result<freekraken_keychain::Entry, KeyringError> {
+        freekraken_keychain::entry(&self.service, name).map_err(|err| KeyringError(err.to_string()))
     }
 }
 
@@ -58,7 +58,7 @@ impl SecretStore for KeyringSecrets {
     fn get(&self, name: &str) -> Result<Option<String>, KeyringError> {
         match self.entry(name)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(freekraken_keychain::Error::NoEntry) => Ok(None),
             Err(err) => Err(KeyringError(err.to_string())),
         }
     }
@@ -71,7 +71,7 @@ impl SecretStore for KeyringSecrets {
 
     fn delete(&self, name: &str) -> Result<(), KeyringError> {
         match self.entry(name)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(freekraken_keychain::Error::NoEntry) => Ok(()),
             Err(err) => Err(KeyringError(err.to_string())),
         }
     }

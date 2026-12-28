@@ -49,29 +49,31 @@ impl KeyringStore {
     }
 }
 
-fn keyring_error(err: &keyring::Error) -> HostError {
+fn keyring_error(err: &freekraken_keychain::Error) -> HostError {
     match err {
-        keyring::Error::NoEntry => HostError::MissingToken,
+        freekraken_keychain::Error::NoEntry => HostError::MissingToken,
         other => HostError::Keyring(other.to_string()),
     }
 }
 
 impl TokenStore for KeyringStore {
     fn get_key(&self, key: &str) -> Result<String> {
-        keyring::Entry::new(&self.service, key)
+        freekraken_keychain::entry(&self.service, key)
             .and_then(|entry| entry.get_password())
             .map_err(|err| keyring_error(&err))
     }
 
     fn set_key(&self, key: &str, token: &str) -> Result<()> {
-        keyring::Entry::new(&self.service, key)
+        freekraken_keychain::entry(&self.service, key)
             .and_then(|entry| entry.set_password(token))
             .map_err(|err| keyring_error(&err))
     }
 
     fn delete_key(&self, key: &str) -> Result<()> {
-        match keyring::Entry::new(&self.service, key).and_then(|entry| entry.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        match freekraken_keychain::entry(&self.service, key)
+            .and_then(|entry| entry.delete_credential())
+        {
+            Ok(()) | Err(freekraken_keychain::Error::NoEntry) => Ok(()),
             Err(err) => Err(keyring_error(&err)),
         }
     }

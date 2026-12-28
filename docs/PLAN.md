@@ -55,7 +55,7 @@ Las versiones están en `[workspace.dependencies]` de `Cargo.toml`.
 | Errores | `thiserror` en las librerías, `anyhow` en la app | |
 | HTTP | `ureq` con rustls | Síncrono, en hilos de fondo: no hace falta un runtime asíncrono aparte. El proxy lo pone el crate `net` |
 | Proveedores y OAuth | clientes propios pequeños sobre `ureq` | Un solo trait para todos (crate `hosting`) |
-| Credenciales | `keyring` | Secret Service, Keychain y Credential Manager |
+| Credenciales | `keyring-core` y sus almacenes | Secret Service, Keychain y Credential Manager |
 | Proxy del sistema | `proxyres` | Incluye PAC y WPAD |
 | Archivos | `notify-debouncer-full`, `trash` | Vigilancia y papelera |
 | Búsqueda difusa | `nucleo-matcher` | |
@@ -90,6 +90,7 @@ Las versiones están en `[workspace.dependencies]` de `Cargo.toml`.
 | `git_gix` | `RepoReader` con gitoxide |
 | `git_cli` | Ejecutor de `git`: operaciones, progreso, entorno, firma, credenciales |
 | `jj_cli` | Jujutsu por el binario `jj` |
+| `keychain` | Llavero del sistema; abre el almacén en cada operación |
 | `askpass` | Preguntas de credenciales, llavero y credential helper |
 | `hosting` | Trait `HostingProvider`, proveedores, gestores de tareas y OAuth |
 | `net` | Cliente HTTP común con el proxy de las preferencias |

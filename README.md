@@ -87,6 +87,7 @@ typos
 | `crates/graph` | Layout de carriles del grafo (puro) |
 | `crates/hosting` | Cuentas, PRs, issues y repos remotos de los proveedores |
 | `crates/net` | Conexiones HTTP con el proxy de las preferencias |
+| `crates/keychain` | Llavero del sistema (Secret Service, Keychain, Credential Manager) |
 | `crates/askpass` | Credenciales de git y ssh pedidas a la ventana |
 | `crates/ai` | Asistente de IA opcional con clave propia |
 | `crates/avatars` | Avatares de autores con caché en disco |

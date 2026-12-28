@@ -33,6 +33,7 @@ freekraken-jj-view = { path = "crates/jj_view" }
 freekraken-ai = { path = "crates/ai" }
 freekraken-updater = { path = "crates/updater" }
 freekraken-net = { path = "crates/net" }
+freekraken-keychain = { path = "crates/keychain" }
 freekraken-launcher = { path = "crates/launcher" }
 freekraken-plugins = { path = "crates/plugins" }
 freekraken-repo-state = { path = "crates/repo_state" }
@@ -100,7 +101,10 @@ minisign = "0.10"
 self-replace = "1"
 base64 = "0.22"
 # Llavero del sistema para los tokens de las cuentas.
-keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+windows-native-keyring-store = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
 nucleo-matcher = "0.3"
 # Emoji con sus códigos cortos (`:tada:`) para el autocompletado.
 emojis = "0.9"
