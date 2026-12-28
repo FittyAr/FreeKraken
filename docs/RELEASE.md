@@ -84,6 +84,8 @@ El flujo compila para Linux (x86_64 y aarch64) y Windows x86_64 (macOS aarch64, 
 - Prueba `install.sh` en Linux, incluido que rechaza un paquete alterado (y en macOS cuando vuelvan sus builds).
 - Prueba `install.ps1` y el instalador en Windows: el ejecutable, el enlace `freekraken://` y la versión registrada.
 
+Los artefactos intermedios del flujo (`dist-*` y `release`) se borran solos a los 7 días; los archivos publicados en la release no caducan. El paquete de la tienda (`msstore-*`) conserva el plazo por defecto de GitHub, porque no se publica en ningún otro sitio.
+
 ## Variante para la tienda de Microsoft
 
 ```sh

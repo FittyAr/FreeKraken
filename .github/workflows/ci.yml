@@ -92,3 +92,4 @@ jobs:
         with:
           name: lcov
           path: lcov.info
+          retention-days: 7
